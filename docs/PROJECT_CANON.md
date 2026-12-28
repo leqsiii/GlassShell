@@ -5,6 +5,7 @@ The rules every change follows, and the order in which to work. Values live in t
 | Question | Source |
 |---|---|
 | **How to add anything, and how it must look** | [DESIGN_CODE.md](DESIGN_CODE.md) |
+| **Who tells whom: config, theme, popups, commands** | [INTERFACE_LOGIC.md](INTERFACE_LOGIC.md) |
 | Where things are | [CODEBASE_MAP.md](CODEBASE_MAP.md) |
 | What the product promises | `REQUIREMENTS.md` (local, not in git) |
 | Glass, color, type, radii, icons, components | [design/DESIGN.md](design/DESIGN.md) |

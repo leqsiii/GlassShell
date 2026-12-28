@@ -7,11 +7,12 @@ use crate::island_tabs::TabState;
 use crate::notch_island::NotchHitAction;
 use glass_core::Spring;
 use glass_gfx::{
-    color_with_alpha, draw_device_glyph, draw_vec_battery_glyph, draw_vec_bell, draw_vec_check,
-    draw_vec_close_x, draw_vec_speaker, draw_vec_sun, FontWeight, TextAlign,
+    color_with_alpha, draw_device_glyph, draw_vec_battery_glyph, draw_vec_bell, draw_vec_close_x,
+    draw_vec_speaker, draw_vec_sun, FontWeight, TextAlign,
 };
 use glass_powertools::{
-    IslandBluetoothCard, IslandLevelCard, IslandNote, IslandNoteQueue, IslandPowerCard,
+    draw_status_icon, IslandBluetoothCard, IslandLevelCard, IslandNote, IslandNoteQueue,
+    IslandPowerCard, IslandToast,
 };
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -27,7 +28,7 @@ const HELD_FOR: Duration = Duration::from_millis(900);
 
 pub(crate) enum Notice {
     App(IslandNote),
-    Message(String),
+    Message(IslandToast),
     Device(IslandBluetoothCard),
     Power(IslandPowerCard),
     Level(IslandLevelCard),
@@ -229,7 +230,17 @@ impl NoticeStrip {
         };
         let glyph = match notice {
             Notice::App(_) => draw_vec_bell(surface, glyph_x, cy, GLYPH, accent),
-            Notice::Message(_) => draw_vec_check(surface, glyph_x, cy, GLYPH, accent),
+            Notice::Message(toast) => {
+                draw_status_icon(
+                    surface,
+                    toast.kind,
+                    (glyph_x, cy),
+                    GLYPH,
+                    accent,
+                    &toast.title,
+                );
+                Ok(())
+            }
             Notice::Device(card) => {
                 let color = if card.connected { accent } else { fg_secondary };
                 draw_device_glyph(surface, glyph_x, cy, GLYPH, color, card.glyph)
@@ -266,7 +277,7 @@ impl NoticeStrip {
                     (format!("{app} · {}", note.title), note.body.clone())
                 }
             }
-            Notice::Message(text) => (text.clone(), String::new()),
+            Notice::Message(toast) => (toast.title.clone(), toast.subtitle.clone()),
             Notice::Device(card) => {
                 let status = lang.t(if card.connected {
                     "bt.connected"
@@ -409,7 +420,12 @@ mod tests {
         assert_eq!(strip.note_id(), Some(1));
         assert!(strip.grown(200.0) > 200.0);
 
-        strip.show(Notice::Message("Copied".into()), Duration::ZERO, &mut notes);
+        let copied = IslandToast {
+            kind: glass_powertools::StatusEventKind::Clipboard,
+            title: "Copied".into(),
+            subtitle: String::new(),
+        };
+        strip.show(Notice::Message(copied), Duration::ZERO, &mut notes);
         assert_eq!(strip.note_id(), None);
         assert!(
             !strip.advance(true, STAY, &mut notes),

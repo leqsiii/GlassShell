@@ -31,7 +31,7 @@ pub(super) unsafe extern "system" fn win_event_callback(
 }
 
 /// The command queue waits until Settings closes; the Dock and the bars must not.
-fn queue_waits_for_settings() -> bool {
+pub(super) fn queue_waits_for_settings() -> bool {
     IN_SETTINGS_MODAL.load(Ordering::Acquire) && !BG_POWER_PAUSED.load(Ordering::Acquire)
 }
 

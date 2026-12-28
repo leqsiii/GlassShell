@@ -22,6 +22,7 @@ use glass_core::footprint::{FootprintEntry, OwnershipStatus};
 use glass_core::meta::{has_release_signing_public_key, APP_NAME, APP_VERSION};
 use glass_core::paths;
 use glass_core::updater::UpdateCheckResult;
+use glass_core::ClockDateStyle;
 use glass_core::IslandScreen;
 use glass_core::WinKeyTarget;
 use glass_core::{
@@ -31,9 +32,9 @@ use glass_core::{
 use glass_core::{
     AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset,
     DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
-    PerformanceProfile, SemanticBadgeTone, SpaceZoneRect, SurfaceRole, ThemeMode, TopBarModuleId,
-    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperFit,
-    WallpaperMode, CURRENT_HIGHLIGHTS, WALLPAPER_SLIDESHOW_INTERVALS,
+    SemanticBadgeTone, SpaceZoneRect, SurfaceRole, ThemeMode, TopBarModuleId, TopBarMonitorMode,
+    UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
+    CURRENT_HIGHLIGHTS, WALLPAPER_SLIDESHOW_INTERVALS,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
@@ -88,6 +89,7 @@ const SIDE_LABEL_W: f32 = 172.0;
 
 /// Width of the sidebar. Larger text widens the column with the page names.
 pub(crate) fn side_w(text_scale: f32) -> f32 {
+    let text_scale = glass_gfx::global_accessibility().effective_text_scale(text_scale);
     SIDE_W + (SIDE_LABEL_W * (text_scale - 1.0)).max(0.0).round()
 }
 pub const HEADER_H: f32 = 50.0;
@@ -276,6 +278,7 @@ fn title_is_enough(id: &str) -> bool {
             | "topbar.global_menu"
             | "topbar.clock_24h"
             | "topbar.clock_date"
+            | "topbar.clock_date_style"
             | "topbar.clock_seconds"
             | "topbar.clock_centered"
             | "topbar.weather_enabled"
@@ -297,7 +300,6 @@ fn title_is_enough(id: &str) -> bool {
             | "anim.enabled"
             | "anim.respect_os"
             | "bat.show_topbar"
-            | "bat.reduce_blur"
             | "notif.enabled"
             | "notif.updates"
             | "notif.media"
@@ -534,6 +536,7 @@ const NEW_SETTINGS: &[&str] = &[
     "general.layout_assist",
     "dock.reveal_width",
     "dock.glint",
+    "topbar.clock_date_style",
     "topbar.cursor_light",
     "anim.cursor_blur",
 ];

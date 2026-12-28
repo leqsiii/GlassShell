@@ -27,7 +27,7 @@ mod tabs;
 mod trigger;
 
 use crate::island_common::{
-    draw_compact_transport, draw_text_solid, fmt_mmss, IslandPaint, LayerMaskGuard,
+    draw_compact_transport, draw_text_solid, fmt_mmss, IslandPaint, LayerMaskGuard, TrackSwap,
 };
 use crate::island_mixer::{self, Mixer, MixerHit, MixerStyle};
 use crate::island_notice::{Notice, NoticeStrip};
@@ -50,10 +50,11 @@ use glass_gfx::{
 };
 use glass_gfx::{ControlLight, HoverFade};
 use glass_powertools::{
-    get_glass_island_bt_devices_snapshot, get_glass_island_transfer_snapshot,
+    draw_status_icon, get_glass_island_bt_devices_snapshot, get_glass_island_transfer_snapshot,
     glass_island_shelf_add_paths, glass_island_shelf_items, glass_island_shelf_remove,
     sanitize_layout_tag, IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote,
-    IslandNoteQueue, IslandPowerCard, IslandShelfItem, IslandTimerSnapshot, IslandTransferSnapshot,
+    IslandNoteQueue, IslandPowerCard, IslandShelfItem, IslandTimerSnapshot, IslandToast,
+    IslandTransferSnapshot,
 };
 use glass_win_shell::{
     audio_viz_frame, cached_mic_muted, control_media_session_async,
@@ -66,8 +67,8 @@ use glass_win_shell::{lyrics_for, LyricsState};
 pub(crate) use header::{draw_island_header, glyph_tip, IslandHeader};
 pub(crate) use inline::{
     compute_inline_capsule_width, connected_chips, draw_inline_bt_card, draw_inline_level_card,
-    draw_inline_power_card, draw_layout_inline_badge, layout_inline_island_slots,
-    safe_layout_badge_width, InlineIslandSlotWidths,
+    draw_inline_power_card, draw_inline_toast, draw_layout_inline_badge,
+    layout_inline_island_slots, safe_layout_badge_width, toast_size, InlineIslandSlotWidths,
 };
 use palette::readable_notch_accent_on;
 pub(crate) use palette::{compute_adaptive_notch_palette, NotchPalette};
@@ -180,9 +181,7 @@ pub enum NotchView {
     Resting,
     HoverPeek,
     Expanded,
-    HudToast {
-        message: String,
-    },
+    HudToast(IslandToast),
     BluetoothCard(IslandBluetoothCard),
     PowerCard(IslandPowerCard),
     LevelCard(IslandLevelCard),
@@ -318,6 +317,8 @@ struct TriggerWave {
 
 pub struct NotchIsland {
     pub view: NotchView,
+    /// The last open view: a card keeps its content while it fades away.
+    shown: NotchView,
     pub hovered: bool,
     pub hover_action: Option<NotchHitAction>,
     pub pressed_action: Option<NotchHitAction>,
@@ -379,6 +380,7 @@ pub struct NotchIsland {
     pub last_art_key: String,
     pub art_retry_after: Option<Instant>,
     pub art_bitmap: Option<IconBitmap>,
+    swap: TrackSwap,
     pub art_accent: Option<D2D1_COLOR_F>,
     pub camera_active: bool,
     pub last_cam_check: Option<Instant>,
@@ -403,6 +405,7 @@ impl NotchIsland {
     pub fn new() -> Self {
         Self {
             view: NotchView::Resting,
+            shown: NotchView::Resting,
             hovered: false,
             hover_action: None,
             pressed_action: None,
@@ -460,6 +463,7 @@ impl NotchIsland {
             last_art_key: String::new(),
             art_retry_after: None,
             art_bitmap: None,
+            swap: TrackSwap::default(),
             art_accent: None,
             camera_active: false,
             last_cam_check: None,
@@ -681,8 +685,9 @@ impl NotchIsland {
                 self.retarget();
                 return true;
             }
-            // Pause transient auto-revert while cursor rests on an open notch/toast.
-            if self.revert_at.is_some() {
+            // Pause transient auto-revert while cursor rests on an open notch/toast. A new track
+            // keeps its time: a pointer that only passes by does not cut it short.
+            if self.revert_at.is_some() && !matches!(self.view, NotchView::HoverPeek) {
                 self.revert_at = None;
             }
             return false;
@@ -697,13 +702,20 @@ impl NotchIsland {
         if matches!(self.view, NotchView::Resting) {
             return had_rim || (was_hovered && self.click_only_expand);
         }
+        // The pointer moves elsewhere: only a card it has left closes sooner.
+        if !was_hovered {
+            return had_rim;
+        }
         if matches!(self.view, NotchView::HoverPeek) {
+            if self.revert_at.is_some() {
+                return true;
+            }
             self.hover_leave_at = Some(Instant::now() + HOVER_LEAVE_GRACE);
             return true;
         }
         if matches!(
             self.view,
-            NotchView::HudToast { .. }
+            NotchView::HudToast(_)
                 | NotchView::BluetoothCard(_)
                 | NotchView::PowerCard(_)
                 | NotchView::LevelCard(_)
@@ -738,8 +750,9 @@ impl NotchIsland {
         self.content_alpha.value = self.content_alpha.value.min(0.45);
         self.content_alpha.set_target(1.0);
         self.pulse_scale.target = 1.0;
+        self.pulse_scale.config = glass_gfx::paced_spring(SpringConfig::CARD_PULSE);
         let kick =
-            pulse_velocity_for_peak(SpringConfig::CARD_PULSE.stiffness, CARD_PULSE_PEAK_DELTA);
+            pulse_velocity_for_peak(self.pulse_scale.config.stiffness, CARD_PULSE_PEAK_DELTA);
         self.pulse_scale.velocity = self.pulse_scale.velocity.max(0.0) + kick;
     }
 
@@ -753,7 +766,17 @@ impl NotchIsland {
     }
 
     fn view_dims(&self) -> (f32, f32, f32) {
-        match self.view {
+        self.dims_of(&self.view)
+    }
+
+    /// A card, not the opened Island, is on its way out.
+    fn card_leaving(&self) -> bool {
+        matches!(self.view, NotchView::Resting)
+            && !matches!(self.shown, NotchView::Resting | NotchView::Expanded)
+    }
+
+    fn dims_of(&self, view: &NotchView) -> (f32, f32, f32) {
+        match *view {
             NotchView::Resting => (220.0, 0.0, 0.0),
             NotchView::HoverPeek => (356.0, 58.0, 1.0),
             NotchView::Expanded => match self.active_tab {
@@ -792,7 +815,10 @@ impl NotchIsland {
                 IslandTab::Notifications => (404.0, island_notifications::expanded_height(), 1.0),
                 IslandTab::Mixer => (404.0, island_mixer::expanded_height(), 1.0),
             },
-            NotchView::HudToast { .. } => (272.0, 40.0, 1.0),
+            NotchView::HudToast(ref toast) => {
+                let (w, h) = toast_size(toast);
+                (w, h, 1.0)
+            }
             NotchView::BluetoothCard(_) => (320.0, 56.0, 1.0),
             NotchView::PowerCard(_) => (284.0, 52.0, 1.0),
             NotchView::LevelCard(_) => (256.0, 44.0, 1.0),
@@ -811,18 +837,21 @@ impl NotchIsland {
             self.mixer.rewind();
             self.browse = LyricsBrowse::default();
             self.backdrop = None;
+        } else {
+            self.shown = self.view.clone();
         }
-        self.width.config = if closing {
-            glass_gfx::morph_spring(false)
+        // Nobody asked a card to go, so it leaves softly.
+        let soft = self.card_leaving();
+        let shape = if soft {
+            glass_gfx::global_motion().layout_spring
         } else {
-            glass_gfx::morph_spring(true)
+            glass_gfx::morph_spring(!closing)
         };
-        self.ext_h.config = if closing {
-            glass_gfx::morph_spring(false)
-        } else {
-            glass_gfx::morph_spring(true)
-        };
-        self.content_alpha.config = glass_gfx::paced_spring(if closing {
+        self.width.config = shape;
+        self.ext_h.config = shape;
+        self.content_alpha.config = glass_gfx::paced_spring(if soft {
+            SpringConfig::MACOS_FADE
+        } else if closing {
             NOTCH_CONTENT_CLOSE
         } else {
             NOTCH_CONTENT_OPEN
@@ -984,6 +1013,7 @@ impl NotchIsland {
         }
 
         active |= self.browse.step(dt, !reduced_motion);
+        active |= self.swap.step(dt);
 
         let eq_changed = self.step_eq(dt, reduced_motion, media_playing);
         if !media_playing && eq_changed {
@@ -1110,13 +1140,15 @@ impl NotchIsland {
         self.last_art_key = key;
         self.art_retry_after = None;
         self.art_accent = crate::media_banner::extract_cover_accent_bgra(w, h, bgra);
-        self.art_bitmap = surface.create_icon_bitmap(w, h, bgra).ok();
+        let cover = surface.create_icon_bitmap(w, h, bgra).ok();
+        self.swap.set_cover(&mut self.art_bitmap, cover);
     }
 
     pub fn clear_artwork(&mut self) {
         self.last_art_key.clear();
         self.art_retry_after = None;
         self.art_bitmap = None;
+        self.swap.drop_cover();
         self.art_accent = None;
     }
 
@@ -1229,6 +1261,7 @@ impl NotchIsland {
             None
         };
         self.sync_has_active_media(media_live.is_some());
+        self.swap.follow(media_live);
 
         let rtl = lang.is_rtl();
         let ts = tokens.text_scale.clamp(0.85, 1.25);
@@ -1298,7 +1331,13 @@ impl NotchIsland {
         let glass_idle = pal.glass_idle;
 
         let _ = pal;
-        let target_rad = match self.view {
+        let leaving = self.card_leaving();
+        let view = if leaving {
+            self.shown.clone()
+        } else {
+            self.view.clone()
+        };
+        let target_rad = match view {
             NotchView::Expanded => R_HERO,
             NotchView::HoverPeek
             | NotchView::BluetoothCard(_)
@@ -1344,9 +1383,8 @@ impl NotchIsland {
                 draw_specular_rim(surface, body_rect, bot_r, &glass_tokens, 0.92 * alpha);
                 // 3. Calm beat-reactive optical edge strictly on active media surfaces
                 //    (Compact Media / HoverPeek / Expanded `Home` tab only - NEVER Shelf/Devices!).
-                let media_rim_scope = matches!(self.view, NotchView::HoverPeek)
-                    || (matches!(self.view, NotchView::Expanded)
-                        && self.active_tab == IslandTab::Home);
+                let media_rim_scope = matches!(view, NotchView::HoverPeek)
+                    || (matches!(view, NotchView::Expanded) && self.active_tab == IslandTab::Home);
                 draw_beat_reactive_rim_duo_intensity(
                     surface,
                     body_rect,
@@ -1386,6 +1424,14 @@ impl NotchIsland {
             let _content_clip = ClipGuard(ctx);
             let _layer = LayerMaskGuard::push(ctx, self.last_notch_rect, mask_opt, mask_xf, alpha);
 
+            // A leaving card keeps its layout and is cut by the shrinking body.
+            let (left, right, bottom) = if leaving {
+                let (card_w, card_h, _) = self.dims_of(&view);
+                let half = card_w.min(max_w) * 0.5;
+                (cx - half, cx + half, top + card_h)
+            } else {
+                (left, right, bottom)
+            };
             let content = D2D_RECT_F {
                 left: left + 16.0,
                 top: top + 10.0 + y_settle,
@@ -1393,7 +1439,6 @@ impl NotchIsland {
                 bottom: (bottom - 10.0).max(top + 14.0) + y_settle,
             };
 
-            let view_clone = self.view.clone();
             let paint = IslandPaint {
                 surface,
                 tokens: &glass_tokens,
@@ -1408,18 +1453,18 @@ impl NotchIsland {
                 viz_start,
                 viz_end,
             };
-            match view_clone {
+            match view {
                 NotchView::Resting => {}
-                NotchView::HudToast { message } => {
-                    draw_text_solid(
+                NotchView::HudToast(toast) => {
+                    draw_inline_toast(
                         surface,
-                        &message,
-                        (glass_core::T_BODY * ts).min(15.0),
-                        FontWeight::SemiBold,
-                        TextAlign::Center,
-                        rtl,
                         content,
+                        &toast,
                         fg_primary,
+                        fg_secondary,
+                        accent,
+                        rtl,
+                        ts,
                     );
                 }
                 NotchView::BluetoothCard(card) => {
@@ -1568,6 +1613,10 @@ impl NotchIsland {
                 }
             }
         }
+        if leaving {
+            // Its buttons are only a picture now.
+            self.hit_rects.clear();
+        }
     }
 
     fn draw_artwork(
@@ -1577,19 +1626,38 @@ impl NotchIsland {
         rad: f32,
         accent: D2D1_COLOR_F,
     ) {
+        if self.swap.art_mix < 1.0 {
+            let prev = self.swap.prev_art.take();
+            self.paint_artwork(surface, prev.as_ref(), r, rad, accent);
+            self.swap.prev_art = prev;
+        }
+        let cover = self.art_bitmap.take();
+        let _fade = surface.push_opacity_layer(self.swap.art_mix, r);
+        self.paint_artwork(surface, cover.as_ref(), r, rad, accent);
+        self.art_bitmap = cover;
+    }
+
+    fn paint_artwork(
+        &mut self,
+        surface: &GfxSurface,
+        cover: Option<&IconBitmap>,
+        r: D2D_RECT_F,
+        rad: f32,
+        accent: D2D1_COLOR_F,
+    ) {
         let rr = D2D1_ROUNDED_RECT {
             rect: r,
             radiusX: rad,
             radiusY: rad,
         };
-        let clip_geom = if self.art_bitmap.is_some() {
+        let clip_geom = if cover.is_some() {
             self.get_or_build_art_clip(surface, r, rad)
         } else {
             None
         };
         unsafe {
             let ctx = &surface.d2d_ctx;
-            if let (Some(ref bmp), Some(geo)) = (&self.art_bitmap, clip_geom) {
+            if let (Some(bmp), Some(geo)) = (cover, clip_geom) {
                 {
                     let _layer =
                         LayerMaskGuard::push(ctx, r, Some(geo), Matrix3x2::identity(), 1.0);
@@ -1769,6 +1837,35 @@ mod tests {
     }
 
     #[test]
+    fn a_new_track_stays_while_the_pointer_moves_elsewhere_or_passes_by() {
+        let song = MediaTrackInfo {
+            title: "Song".into(),
+            is_playing: true,
+            ..Default::default()
+        };
+        let changed = || IslandEvent::MediaUpdate {
+            track_changed: true,
+        };
+        let mut notch = NotchIsland::new();
+        notch.show_media = true;
+        notch.handle_event(changed(), Some(&song));
+        assert_eq!(notch.view, NotchView::HoverPeek);
+        notch.set_hovered(false);
+        notch.set_hovered(true);
+        notch.set_hovered(false);
+        assert!(notch.hover_leave_at.is_none() && notch.revert_at.is_some());
+
+        // The pointer had just left a peek of its own when the next track came.
+        let mut notch = NotchIsland::new();
+        notch.show_media = true;
+        notch.set_hovered(true);
+        notch.set_hovered(false);
+        assert!(notch.hover_leave_at.is_some(), "a plain peek closes soon");
+        notch.handle_event(changed(), Some(&song));
+        assert!(notch.hover_leave_at.is_none() && notch.revert_at.is_some());
+    }
+
+    #[test]
     fn adaptive_notch_palette_syncs_dark_light_neon_and_high_contrast() {
         let theme = glass_core::ThemeConfig::default();
         let tokens = DesignTokens::from_theme(&theme);
@@ -1800,8 +1897,8 @@ mod tests {
             false,
             glass_gfx::SystemAccessibilityPrefs {
                 high_contrast: true,
-                reduced_transparency: false,
                 hc_palette: Some(glass_gfx::HighContrastPalette::default_dark()),
+                ..Default::default()
             },
         );
         let hc_pal = compute_adaptive_notch_palette(neon_pink, &hc_tok);

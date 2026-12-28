@@ -43,8 +43,8 @@ pub use hardware::{
     detect_device_preset_input, detect_hardware_capabilities, get_system_high_contrast_colors,
     get_system_specs, get_windows_build_number, has_app_registry_key, is_os_reduced_motion_enabled,
     is_windows_dark_theme_enabled, is_windows_transparency_enabled,
-    parse_smbios_memory_speed_and_type, set_windows_dark_theme_enabled, HardwareProfile,
-    SystemHighContrastColors, SystemSpecs, MIN_SUPPORTED_WINDOWS_BUILD,
+    parse_smbios_memory_speed_and_type, set_windows_dark_theme_enabled, windows_text_scale,
+    HardwareProfile, SystemHighContrastColors, SystemSpecs, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 pub(crate) use hardware::{read_reg_dword, read_reg_string};
 pub use keys::{focus_and_send_shortcut, send_ctrl_shift_vk, send_ctrl_vk};
@@ -1517,21 +1517,31 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
             second: 9,
         };
         assert_eq!(
-            dt.format_topbar_configured(glass_core::UiLang::En, true, false, true),
+            dt.format_topbar_configured(
+                glass_core::UiLang::En,
+                true,
+                false,
+                Some(Default::default())
+            ),
             "Dec 6 Sun 00:05"
         );
         assert_eq!(
-            dt.format_topbar_configured(glass_core::UiLang::En, false, true, false),
+            dt.format_topbar_configured(glass_core::UiLang::En, false, true, None),
             "12:05:09 AM"
         );
         assert_eq!(
-            dt.format_topbar_configured(glass_core::UiLang::Uk, true, true, true),
+            dt.format_topbar_configured(
+                glass_core::UiLang::Uk,
+                true,
+                true,
+                Some(Default::default())
+            ),
             "6 гру, Нд 00:05:09"
         );
 
         let noon = LocalDateTime { hour: 12, ..dt };
         assert_eq!(
-            noon.format_topbar_configured(glass_core::UiLang::En, false, false, false),
+            noon.format_topbar_configured(glass_core::UiLang::En, false, false, None),
             "12:05 PM"
         );
     }

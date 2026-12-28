@@ -56,35 +56,33 @@ impl NotchIsland {
                     content.right - 84.0,
                 )
             };
-            draw_text_solid(
+            self.swap.draw_lines(
                 surface,
-                &m.title,
-                (glass_core::T_BODY * ts).min(14.5),
-                FontWeight::SemiBold,
-                TextAlign::Leading,
                 rtl,
-                D2D_RECT_F {
-                    left: tx_l,
-                    top: art_r.top + 1.0,
-                    right: tx_r,
-                    bottom: art_r.top + 19.0,
-                },
-                fg_primary,
-            );
-            draw_text_solid(
-                surface,
-                &media_artist_display(m),
-                (glass_core::T_CAPTION * ts).min(13.0),
-                FontWeight::Regular,
-                TextAlign::Leading,
-                rtl,
-                D2D_RECT_F {
-                    left: tx_l,
-                    top: art_r.top + 19.0,
-                    right: tx_r,
-                    bottom: art_r.bottom,
-                },
-                fg_secondary,
+                &[
+                    (
+                        (glass_core::T_BODY * ts).min(14.5),
+                        FontWeight::SemiBold,
+                        D2D_RECT_F {
+                            left: tx_l,
+                            top: art_r.top + 1.0,
+                            right: tx_r,
+                            bottom: art_r.top + 19.0,
+                        },
+                        fg_primary,
+                    ),
+                    (
+                        (glass_core::T_CAPTION * ts).min(13.0),
+                        FontWeight::Regular,
+                        D2D_RECT_F {
+                            left: tx_l,
+                            top: art_r.top + 19.0,
+                            right: tx_r,
+                            bottom: art_r.bottom,
+                        },
+                        fg_secondary,
+                    ),
+                ],
             );
             let cy = (art_r.top + art_r.bottom) * 0.5;
             let buttons = [

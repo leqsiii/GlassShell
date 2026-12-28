@@ -4,11 +4,11 @@ use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::WinKeyTarget;
 use glass_core::{
-    AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset, DockConfig,
-    DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
-    NotificationBannerPosition, PerformanceProfile, SpacesStore, SplitCenter, Spring, ThemeMode,
-    TopBarConfig, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
-    VisualizerPalette, WallpaperFit, WallpaperMode,
+    AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, ClockDateStyle,
+    CornerPreset, DockConfig, DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset,
+    LogLevel, ModuleVisibility, NotificationBannerPosition, SpacesStore, SplitCenter, Spring,
+    ThemeMode, TopBarConfig, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
+    UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
 };
 use glass_gfx::{FontWeight, GfxSurface, IconBitmap, MotionTokens, TextAlign};
 use glass_win_shell::{
@@ -405,8 +405,6 @@ pub fn reset_section_to_defaults(
         }
         SettingsTab::Battery => {
             cfg.battery.low_battery_alert_pct = def.battery.low_battery_alert_pct;
-            cfg.battery.reduce_effects_on_battery_saver =
-                def.battery.reduce_effects_on_battery_saver;
         }
         SettingsTab::PowerTools => {
             cfg.powertools = def.powertools;
@@ -773,6 +771,7 @@ pub enum ControlAction {
     OpenWindowsTaskbarSettings,
     SetDockVisibility(DockVisibility),
     SetDockGlint(DockGlintStyle),
+    SetClockDateStyle(ClockDateStyle),
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
     ToggleDockReserveWorkArea,
@@ -876,12 +875,10 @@ pub enum ControlAction {
     ToggleCursorBlurFullscreen,
     ToggleHaptics,
     // Performance
-    SetPerfProfile(PerformanceProfile),
     ToggleHardwareAccel,
     // Battery
     SetBatDisplayMode(BatteryDisplayMode),
     ToggleBatColorize,
-    ToggleBatReduceEffects,
     SetPowerMode(PowerMode),
     GenerateBatteryReport,
     OpenWinPowerSettings,

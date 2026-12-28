@@ -236,6 +236,77 @@ pub(crate) fn connected_chips(
         .collect()
 }
 
+/// Size of a status toast: taller when it carries a preview line.
+pub(crate) fn toast_size(toast: &IslandToast) -> (f32, f32) {
+    if toast.subtitle.is_empty() {
+        (272.0, 40.0)
+    } else {
+        (320.0, 52.0)
+    }
+}
+
+/// Icon at the leading edge, then the title, with the preview line under it when there is one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn draw_inline_toast(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    toast: &IslandToast,
+    fg_primary: D2D1_COLOR_F,
+    fg_secondary: D2D1_COLOR_F,
+    accent: D2D1_COLOR_F,
+    rtl: bool,
+    ts: f32,
+) {
+    let mid = (rect.top + rect.bottom) * 0.5;
+    let ix = if rtl {
+        rect.right - 20.0
+    } else {
+        rect.left + 20.0
+    };
+    draw_status_icon(surface, toast.kind, (ix, mid), 16.5, accent, &toast.title);
+    let two_lines = !toast.subtitle.is_empty();
+    // One line stays centred on the pill, so the icon's room is kept on both sides.
+    let (left, right, align) = if !two_lines {
+        (rect.left + 36.0, rect.right - 36.0, TextAlign::Center)
+    } else if rtl {
+        (rect.left + 14.0, rect.right - 38.0, TextAlign::Leading)
+    } else {
+        (rect.left + 38.0, rect.right - 14.0, TextAlign::Leading)
+    };
+    let row = |top: f32, bottom: f32| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    draw_text_solid(
+        surface,
+        &toast.title,
+        (glass_core::T_SECONDARY * ts).min(13.5),
+        FontWeight::SemiBold,
+        align,
+        rtl,
+        if two_lines {
+            row(rect.top + 4.0, mid + 1.0)
+        } else {
+            row(rect.top, rect.bottom)
+        },
+        fg_primary,
+    );
+    if two_lines {
+        draw_text_solid(
+            surface,
+            &toast.subtitle,
+            (glass_core::T_CAPTION * ts).min(12.5),
+            FontWeight::Medium,
+            align,
+            rtl,
+            row(mid, rect.bottom - 4.0),
+            fg_secondary,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn draw_inline_bt_card(
     surface: &GfxSurface,

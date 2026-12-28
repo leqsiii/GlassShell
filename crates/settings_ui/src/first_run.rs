@@ -4,16 +4,13 @@
 //! and pre-configured module toggles (e.g. Battery, Wi-Fi, Bluetooth, Keyboard Layout hidden
 //! automatically when absent on a desktop PC). Releases `GfxSurface` & trims GPU memory on exit.
 
-use glass_core::{
-    DevicePresetInput, FirstRunPresetSelection, PerformanceProfile, SurfaceRole, ThemeConfig,
-    UiLang,
-};
+use glass_core::{DevicePresetInput, FirstRunPresetSelection, SurfaceRole, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_inset_row_divider, draw_segmented_control_animated, draw_toggle,
-    is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
-    ControlAnims, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    draw_focus_ring, draw_inset_row_divider, draw_toggle, is_device_loss_hr, monitor_from_cursor,
+    os_backdrop_tier, ActiveModalGuard, ButtonVariant, ControlAnims, ControlState, DesignTokens,
+    FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier, PopupAlignX, PopupAlignY,
+    RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -38,11 +35,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const MODAL_W_DIP: f32 = 548.0;
-const MODAL_H_DIP: f32 = 552.0;
+const MODAL_H_DIP: f32 = 502.0;
 const PAD_DIP: f32 = 24.0;
 const ROW_H_DIP: f32 = 38.0;
-/// Spring key of the profile selector, past every `HitId` discriminant.
-const PERF_ANIM: u32 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitId {
@@ -54,7 +49,6 @@ enum HitId {
     ToggleKeyboard,
     ToggleGlassIsland,
     ToggleAutostart,
-    Perf(usize),
     Skip,
     Apply,
 }
@@ -68,9 +62,6 @@ const FOCUS_ORDER: &[HitId] = &[
     HitId::ToggleKeyboard,
     HitId::ToggleGlassIsland,
     HitId::ToggleAutostart,
-    HitId::Perf(0),
-    HitId::Perf(1),
-    HitId::Perf(2),
     HitId::Skip,
     HitId::Apply,
 ];
@@ -125,13 +116,6 @@ fn apply_hit_action(st: &mut FirstRunState, hit: HitId) {
         HitId::ToggleKeyboard => st.sel.show_keyboard_layout = !st.sel.show_keyboard_layout,
         HitId::ToggleGlassIsland => st.sel.glass_island_enabled = !st.sel.glass_island_enabled,
         HitId::ToggleAutostart => st.sel.autostart = !st.sel.autostart,
-        HitId::Perf(i) => {
-            st.sel.perf_profile = match i {
-                0 => PerformanceProfile::LowResource,
-                2 => PerformanceProfile::HighQuality,
-                _ => PerformanceProfile::Balanced,
-            };
-        }
         HitId::Skip => {
             st.outcome = Outcome::UseRecommended;
             st.closed = true;
@@ -259,7 +243,7 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
 
         let group_top = 92.0;
         // Short screens clamp the window: the rows give way, the footer stays clear.
-        let rows_room = h - PAD_DIP - 36.0 - 12.0 - 32.0 - 18.0 - group_top;
+        let rows_room = h - PAD_DIP - 36.0 - 12.0 - group_top;
         let row_h = (rows_room / rows.len() as f32).clamp(26.0, ROW_H_DIP);
         let group_r = D2D_RECT_F {
             left: PAD_DIP,
@@ -386,50 +370,6 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                 );
             }
             st.hits.push((row_rect, *hit));
-        }
-
-        // Performance Profile selector
-        let seg_top = group_r.bottom + 18.0;
-        let seg_r = D2D_RECT_F {
-            left: PAD_DIP,
-            top: seg_top,
-            right: w - PAD_DIP,
-            bottom: seg_top + 32.0,
-        };
-        let perf_labels = [
-            st.lang.t("perf.low"),
-            st.lang.t("perf.balanced"),
-            st.lang.t("perf.high"),
-        ];
-        let sel_idx = match st.sel.perf_profile {
-            PerformanceProfile::LowResource => 0,
-            PerformanceProfile::Balanced => 1,
-            PerformanceProfile::HighQuality => 2,
-        };
-        let hov_idx = match st.hovered {
-            Some(HitId::Perf(i)) => Some(i),
-            _ => None,
-        };
-        let perf_pos = st
-            .anims
-            .value(PERF_ANIM, sel_idx as f32, t.motion.snappy_spring);
-        let seg_rects = draw_segmented_control_animated(
-            surface,
-            seg_r,
-            &perf_labels,
-            sel_idx,
-            Some(perf_pos),
-            hov_idx,
-            false,
-            t,
-            1.0,
-            rtl,
-        );
-        for (i, r) in seg_rects.into_iter().enumerate() {
-            if st.kb_nav && st.focused == Some(HitId::Perf(i)) {
-                draw_focus_ring(surface, r, t.radii.sm, t, 1.0);
-            }
-            st.hits.push((r, HitId::Perf(i)));
         }
 
         // One primary action; the alternative is a quiet link under it.
@@ -1052,7 +992,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_run_actions_toggle_switch_perf_and_commit() {
+    fn first_run_actions_toggle_and_commit() {
         let input = DevicePresetInput {
             has_battery: true,
             has_wifi: true,
@@ -1094,13 +1034,6 @@ mod tests {
         let init_dock = st.sel.dock_enabled;
         apply_hit_action(&mut st, HitId::ToggleDock);
         assert_eq!(st.sel.dock_enabled, !init_dock);
-
-        apply_hit_action(&mut st, HitId::Perf(0));
-        assert_eq!(st.sel.perf_profile, PerformanceProfile::LowResource);
-        apply_hit_action(&mut st, HitId::Perf(2));
-        assert_eq!(st.sel.perf_profile, PerformanceProfile::HighQuality);
-        apply_hit_action(&mut st, HitId::Perf(1));
-        assert_eq!(st.sel.perf_profile, PerformanceProfile::Balanced);
 
         apply_hit_action(&mut st, HitId::Skip);
         assert!(st.closed);

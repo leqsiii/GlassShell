@@ -244,16 +244,23 @@ pub(super) fn draw_dock_live_preview(p: &PageCtx, rect: D2D_RECT_F) {
                 bottom: bottom - pad,
             };
             preview_app_tile(p, tile, app);
-            // Dots mark running apps, as in the Dock itself.
-            if app < 3 {
-                let mid = x + s * 0.5;
-                let dot = D2D_RECT_F {
-                    left: mid - 1.3,
-                    top: bottom - 5.0,
-                    right: mid + 1.3,
-                    bottom: bottom - 2.4,
-                };
-                fill_round(p, dot, 1.3, p.glass.text);
+            // Marks of running apps, as in the Dock itself: the first one is in front.
+            if app < 3 && cfg.show_running_indicators {
+                let mark = glass_gfx::StateMark::at_level(if app == 0 { 3.0 } else { 2.0 });
+                if let Err(e) = glass_gfx::draw_state_mark(
+                    &p.st.surface,
+                    x + s * 0.5,
+                    bottom - 3.7,
+                    mark.scaled(SCALE),
+                    p.glass,
+                    1.0,
+                ) {
+                    glass_core::logging::log_msg(
+                        LogLevel::Warn,
+                        "settings",
+                        &format!("Cannot draw Dock mark: {e}"),
+                    );
+                }
             }
             x += s + gap;
         }
@@ -317,9 +324,21 @@ pub(super) fn draw_bar_with_island(p: &PageCtx, rect: D2D_RECT_F) {
     } else {
         "10:41 PM"
     };
-    // The date is in digits, so it needs no translation.
+    // A fixed date, Wednesday 23 December, in the chosen style.
     let clk = if tb.clock_show_date {
-        format!("23.12  {clk}")
+        let date = glass_win_shell::LocalDateTime {
+            day: 23,
+            month: 12,
+            weekday_idx: 3,
+            month_short: "Dec",
+            weekday_short: "Wed",
+            ..glass_win_shell::LocalDateTime::now()
+        }
+        .format_topbar_configured(p.lang, true, false, Some(tb.clock_date_style));
+        let date = date
+            .rsplit_once(' ')
+            .map_or(date.as_str(), |(date, _)| date);
+        format!("{date}  {clk}")
     } else {
         clk.to_string()
     };

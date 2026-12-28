@@ -469,6 +469,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "clock seconds секунди",
     },
     SearchEntry {
+        id: "topbar.clock_date_style",
+        tab: SettingsTab::TopBar,
+        title_key: "clock.date_format",
+        fallback_title: None,
+        desc_key: "clock.date_format",
+        keywords: "clock date format дата формат годинник",
+    },
+    SearchEntry {
         id: "topbar.clock_date",
         tab: SettingsTab::TopBar,
         title_key: "clock.show_date",
@@ -1018,14 +1026,6 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     // Performance
     SearchEntry {
-        id: "perf.profile",
-        tab: SettingsTab::Performance,
-        title_key: "perf.profile",
-        fallback_title: None,
-        desc_key: "tab.performance_desc",
-        keywords: "performance profile low balanced high ram cpu gpu продуктивність",
-    },
-    SearchEntry {
         id: "perf.gpu",
         tab: SettingsTab::Performance,
         title_key: "perf.gpu_title",
@@ -1105,14 +1105,6 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         fallback_title: None,
         desc_key: "bat.colorize_desc",
         keywords: "battery colorize icon",
-    },
-    SearchEntry {
-        id: "bat.reduce_blur",
-        tab: SettingsTab::Battery,
-        title_key: "bat.reduce_blur",
-        fallback_title: None,
-        desc_key: "bat.reduce_blur_desc",
-        keywords: "battery saver reduce blur effects",
     },
     // PowerTools
     SearchEntry {

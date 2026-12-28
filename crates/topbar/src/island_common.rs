@@ -1,9 +1,12 @@
 //! Drawing shared by the TopBar notch and the standalone Glass Island.
 
+use crate::media_banner::{text_swap_alphas, SWAP_SLIDE_DIP};
+use crate::notch_island::media_artist_display;
 use glass_gfx::{
     color_with_alpha, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
-    draw_vec_media_prev, ControlLight, DesignTokens, FontWeight, GfxSurface, TextAlign,
+    draw_vec_media_prev, ControlLight, DesignTokens, FontWeight, GfxSurface, IconBitmap, TextAlign,
 };
+use glass_win_shell::MediaTrackInfo;
 use std::mem::ManuallyDrop;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
@@ -28,6 +31,146 @@ pub(crate) struct IslandPaint<'a> {
     pub(crate) glass_hover: D2D1_COLOR_F,
     pub(crate) viz_start: D2D1_COLOR_F,
     pub(crate) viz_end: D2D1_COLOR_F,
+}
+
+/// One track making way for another, with the motion of the track banner.
+pub(crate) struct TrackSwap {
+    /// Title and second line on screen.
+    shown: Option<(String, String)>,
+    /// The lines being replaced, and how visible they were at that moment.
+    prev: Option<(String, String, f32)>,
+    text_mix: f32,
+    /// The cover being replaced, under the new one while `art_mix` goes to 1.
+    pub(crate) prev_art: Option<IconBitmap>,
+    pub(crate) art_mix: f32,
+    /// 1 when the lines travel to the left (next track), -1 to the right (previous one).
+    pub(crate) dir: f32,
+}
+
+impl Default for TrackSwap {
+    fn default() -> Self {
+        Self {
+            shown: None,
+            prev: None,
+            text_mix: 1.0,
+            prev_art: None,
+            art_mix: 1.0,
+            dir: 1.0,
+        }
+    }
+}
+
+impl TrackSwap {
+    /// Takes the track there is now. Another title starts the swap, new details do not.
+    pub(crate) fn follow(&mut self, media: Option<&MediaTrackInfo>) {
+        let next = media
+            .filter(|m| m.has_track())
+            .map(|m| (m.title.clone(), media_artist_display(m)));
+        if next == self.shown {
+            return;
+        }
+        match (self.shown.take(), &next) {
+            (Some((title, second)), Some(new)) if title != new.0 => {
+                let visible = text_swap_alphas(self.text_mix).1;
+                self.prev = Some((title, second, visible));
+                self.text_mix = 0.0;
+            }
+            (Some(_), Some(_)) => {}
+            _ => {
+                self.prev = None;
+                self.text_mix = 1.0;
+            }
+        }
+        self.shown = next;
+    }
+
+    /// Puts the new cover into `slot`; the old one stays under it until it has faded in.
+    pub(crate) fn set_cover(&mut self, slot: &mut Option<IconBitmap>, cover: Option<IconBitmap>) {
+        self.prev_art = std::mem::replace(slot, cover);
+        self.art_mix = 0.0;
+    }
+
+    /// The covers are gone, or belong to a device that is.
+    pub(crate) fn drop_cover(&mut self) {
+        self.prev_art = None;
+        self.art_mix = 1.0;
+    }
+
+    pub(crate) fn is_moving(&self) -> bool {
+        self.text_mix < 1.0 || self.art_mix < 1.0
+    }
+
+    /// Returns `true` while a frame is due, the last one of the swap included.
+    pub(crate) fn step(&mut self, dt: f32) -> bool {
+        if !self.is_moving() {
+            return false;
+        }
+        let motion = glass_gfx::global_motion();
+        let mix = |v| motion.crossfade(v, 1.0, dt, motion.emphasized_ms).0;
+        self.text_mix = mix(self.text_mix);
+        self.art_mix = mix(self.art_mix);
+        if self.art_mix >= 1.0 {
+            self.prev_art = None;
+        }
+        if self.text_mix >= 1.0 && self.prev.take().is_some() {
+            self.dir = 1.0;
+        }
+        true
+    }
+
+    /// Draws the title and, if there is a place for it, the second line: size, weight, place and
+    /// color of each.
+    ///
+    /// # Safety
+    /// Call between `BeginDraw` and `EndDraw` of `surface`.
+    pub(crate) unsafe fn draw_lines(
+        &self,
+        surface: &GfxSurface,
+        rtl: bool,
+        lines: &[(f32, FontWeight, D2D_RECT_F, D2D1_COLOR_F)],
+    ) {
+        let (Some((title, second)), Some(first), Some(last)) =
+            (&self.shown, lines.first(), lines.last())
+        else {
+            return;
+        };
+        let block = D2D_RECT_F {
+            bottom: last.2.bottom,
+            ..first.2
+        };
+        let draw = |title: &str, second: &str, dx: f32, opacity: f32| {
+            if opacity <= 0.0 {
+                return;
+            }
+            let _fade = surface.push_opacity_layer(opacity, block);
+            for (text, (size, weight, r, color)) in [title, second].into_iter().zip(lines) {
+                let r = D2D_RECT_F {
+                    left: r.left + dx,
+                    right: r.right + dx,
+                    ..*r
+                };
+                draw_text_solid(
+                    surface,
+                    text,
+                    *size,
+                    *weight,
+                    TextAlign::Leading,
+                    rtl,
+                    r,
+                    *color,
+                );
+            }
+        };
+        let motion = glass_gfx::global_motion();
+        let (leaving, coming) = text_swap_alphas(self.text_mix);
+        let way = self.dir * SWAP_SLIDE_DIP;
+        let done = motion.travel(self.text_mix);
+        if let Some((title, second, visible)) = &self.prev {
+            let dx = if motion.enabled { -way * done } else { 0.0 };
+            draw(title, second, dx, leaving * visible);
+        }
+        draw(title, second, way * (1.0 - done), coming);
+    }
 }
 
 /// Clips drawing to a rounded mask until it is dropped.
@@ -153,5 +296,36 @@ pub(crate) unsafe fn draw_text_solid(
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             DWRITE_MEASURING_MODE_NATURAL,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_another_title_starts_the_swap_and_it_comes_to_an_end() {
+        let song = |title: &str, artist: &str| MediaTrackInfo {
+            title: title.into(),
+            artist: artist.into(),
+            ..Default::default()
+        };
+        let mut swap = TrackSwap::default();
+        swap.follow(Some(&song("One", "A")));
+        assert!(!swap.is_moving(), "nothing to replace yet");
+        swap.follow(Some(&song("One", "B")));
+        assert!(!swap.is_moving(), "only the artist came later");
+
+        swap.dir = -1.0;
+        swap.follow(Some(&song("Two", "C")));
+        assert_eq!(swap.prev, Some(("One".into(), "B".into(), 1.0)));
+        let frames = (0..600).take_while(|_| swap.step(1.0 / 60.0)).count();
+        assert!(frames > 1 && frames < 600);
+        assert!(swap.prev.is_none() && !swap.is_moving());
+        assert_eq!(swap.dir, 1.0, "the way back counts once");
+
+        swap.follow(None);
+        swap.follow(Some(&song("Three", "D")));
+        assert!(!swap.is_moving(), "after silence the track is just there");
     }
 }

@@ -5,14 +5,15 @@ use glass_gfx::{
     draw_synchronized_soundwave, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
     draw_vec_media_prev, draw_vec_music_note, monitor_from_cursor, os_backdrop_tier,
     relative_luminance, DesignTokens, FontWeight, FrameClock, GfxSurface, GlassBackdropWindow,
-    IconBitmap, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
-    REDUCED_MOTION_FADE_MS, VIZ_FALLBACK_END, VIZ_FALLBACK_START,
+    HoverFade, IconBitmap, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop,
+    TextAlign, POPOVER_ENTER_SLIDE_DIP, VIZ_FALLBACK_END, VIZ_FALLBACK_START, WINDOW_ENTER_SCALE,
 };
 use glass_win_shell::{
     control_media_session_async, focus_media_source_window, query_primary_media_with_artwork,
     sample_viz_bars, MediaControlCmd, MediaThumbnail, MediaTrackInfo,
 };
 use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -41,7 +42,15 @@ const BANNER_LEAVE_GRACE_MS: u64 = 1400;
 const TIMER_BANNER_ANIM_ID: usize = 91;
 const WM_APP_BANNER_ART_READY: u32 = WM_APP + 91;
 
-static PENDING_BANNER_ART: Mutex<Option<(String, MediaThumbnail)>> = Mutex::new(None);
+/// Idle ink of the previous and next buttons; the one under the pointer gets the full ink.
+const SIDE_BUTTON_INK: f32 = 0.72;
+/// How far the texts travel when one track replaces another.
+pub(crate) const SWAP_SLIDE_DIP: f32 = 8.0;
+
+/// The cover for the request with this number, `None` for a track without one.
+static PENDING_BANNER_ART: Mutex<Option<(u64, Option<MediaThumbnail>)>> = Mutex::new(None);
+/// The newest cover request: a slow answer to an older one is dropped.
+static BANNER_ART_REQUEST: AtomicU64 = AtomicU64::new(0);
 
 struct MediaBanner {
     hwnd: HWND,
@@ -77,20 +86,32 @@ struct MediaBanner {
     tokens: DesignTokens,
     visible: bool,
     hiding: bool,
+    /// The user closed it, so the pointer does not bring it back.
+    closed: bool,
     hovered: bool,
     tracking_mouse: bool,
     hovered_btn: Option<u8>,
+    hover: HoverFade<u8>,
     /// The pointer moved over a lit button: paint on the next frame.
     glint_moved: bool,
     pressed_btn: Option<u8>,
     track: MediaTrackInfo,
     artwork: Option<IconBitmap>,
     art_accent: Option<D2D1_COLOR_F>,
+    /// The cover being replaced, under the new one while `art_mix` goes to 1.
+    prev_artwork: Option<IconBitmap>,
+    art_mix: f32,
+    /// Title and second line being replaced, and how visible they were at that moment.
+    prev_text: Option<(String, String, f32)>,
+    text_mix: f32,
+    /// 1 when the texts travel to the left (next track), -1 to the right (previous one).
+    swap_dir: f32,
+    /// 1 for the pause icon, 0 for the play icon.
+    pause_mix: f32,
     anim: Spring,
     /// Visualizer snapshot on screen, 0 for none.
     drawn_snapshot: u64,
     timer_interval_ms: Option<u32>,
-    shown_at: Instant,
     dismiss_at: Instant,
     frame_clock: FrameClock,
 }
@@ -327,8 +348,33 @@ pub(crate) fn media_banner_surface_and_ink(
     (bg, fg, sub)
 }
 
+/// Whether the banner is due, and whether the track still waits for it: players often report a new
+/// track a moment before they report that it plays.
+pub(crate) fn banner_due(waiting: bool, track_changed: bool, playing: bool) -> (bool, bool) {
+    let waiting = waiting || track_changed;
+    (waiting && playing, waiting && !playing)
+}
+
+/// Artist, else album, else the name of the player.
+fn banner_second_line(track: &MediaTrackInfo) -> String {
+    [&track.artist, &track.album]
+        .into_iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .map_or_else(|| track.pretty_source_app(), str::to_string)
+}
+
+/// Opacity of the leaving and of the coming text at `mix`: the first is gone before the second is
+/// readable, so the two never blend into one.
+pub(crate) fn text_swap_alphas(mix: f32) -> (f32, f32) {
+    (
+        (1.0 - mix * 2.5).clamp(0.0, 1.0),
+        ((mix - 0.3) / 0.7).clamp(0.0, 1.0),
+    )
+}
+
 fn banner_button_at(w: f32, x: f32, y: f32) -> Option<u8> {
-    if (y - 27.0).abs() > 16.5 {
+    if (y - BANNER_H_DIP * 0.5).abs() > 16.5 {
         return None;
     }
     if (x - (w - 76.0)).abs() <= 12.0 {
@@ -347,43 +393,27 @@ pub(crate) struct MediaBannerGeometry {
     pub outer_radius: f32,
     pub art_inset: f32,
     pub art_radius: f32,
-    pub progress_left: f32,
-    pub progress_right: f32,
-    pub progress_top: f32,
-    pub progress_bottom: f32,
 }
 
-/// Computes mathematically concentric corner radii and corner-safe progress bar bounds
+/// Computes mathematically concentric corner radii
 /// for the floating Media Track Banner across all `CornerPreset` scales.
-pub(crate) fn compute_media_banner_geometry(
-    width: f32,
-    height: f32,
-    radii_scale: f32,
-) -> MediaBannerGeometry {
+pub(crate) fn compute_media_banner_geometry(height: f32, radii_scale: f32) -> MediaBannerGeometry {
     let max_outer = ((height - 4.0) * 0.5).clamp(8.0, 20.0);
     let outer_radius = (R_COMPACT * radii_scale).clamp(6.0, max_outer);
     let art_inset = 8.0_f32;
     let art_radius = concentric_radius(outer_radius, art_inset).clamp(4.0, 12.0);
-    let progress_left = 58.0_f32;
-    // Keep right end strictly before the bottom-right corner arc begins to curve upward.
-    let progress_right = (width - outer_radius.max(16.0) - 2.0).max(progress_left + 24.0);
-    let progress_top = height - 7.0;
-    let progress_bottom = height - 5.0;
     MediaBannerGeometry {
         outer_radius,
         art_inset,
         art_radius,
-        progress_left,
-        progress_right,
-        progress_top,
-        progress_bottom,
     }
 }
 
 impl MediaBanner {
     fn sync_positions(&mut self) {
         let t = self.anim.value.clamp(0.0, 1.0);
-        let y_off = ((1.0 - t) * -22.0 * self.dpi / 96.0).round() as i32;
+        let left = 1.0 - self.tokens.motion.travel(t);
+        let y_off = (left * -POPOVER_ENTER_SLIDE_DIP * self.dpi / 96.0).round() as i32;
         let y_px = self.target_y_px + y_off;
         let alpha = t.clamp(0.0, 1.0);
         let alpha_q = (alpha * 100.0).round() as i32;
@@ -392,7 +422,7 @@ impl MediaBanner {
         }
         self.last_win_y_px = y_px;
         self.last_alpha_q = alpha_q;
-        let geom = compute_media_banner_geometry(self.width, self.height, self.tokens.radii.scale);
+        let geom = compute_media_banner_geometry(self.height, self.tokens.radii.scale);
         let radius_dip = geom.outer_radius;
         let r_px = (radius_dip * self.dpi / 96.0).round() as i32;
         if let Some(ref mut cb) = self.comp_blur {
@@ -473,7 +503,92 @@ impl MediaBanner {
         }
     }
 
+    /// The cover, the texts, the play icon or a button light is on its way.
+    fn content_moving(&self) -> bool {
+        self.art_mix < 1.0
+            || self.text_mix < 1.0
+            || self.pause_mix != self.pause_target()
+            || self.hover.is_moving()
+    }
+
+    fn pause_target(&self) -> f32 {
+        f32::from(u8::from(self.track.is_playing))
+    }
+
+    fn step_content(&mut self, dt: f32) {
+        let motion = self.tokens.motion;
+        self.art_mix = motion
+            .crossfade(self.art_mix, 1.0, dt, motion.emphasized_ms)
+            .0;
+        self.text_mix = motion
+            .crossfade(self.text_mix, 1.0, dt, motion.emphasized_ms)
+            .0;
+        let pause = self.pause_target();
+        self.pause_mix = motion
+            .crossfade(self.pause_mix, pause, dt, motion.fast_ms)
+            .0;
+        if self.art_mix >= 1.0 {
+            self.prev_artwork = None;
+        }
+        if self.text_mix >= 1.0 && self.prev_text.take().is_some() {
+            self.swap_dir = 1.0;
+        }
+    }
+
+    /// Takes the newest state of the player. Another track slides in over the one on screen and
+    /// asks for its cover; the same one only updates its details.
+    fn adopt_track(&mut self, track: MediaTrackInfo) {
+        let same = self.visible
+            && self.track.title == track.title
+            && self.track.source_app == track.source_app;
+        let same_artist = self.track.artist == track.artist;
+        if self.visible && !same {
+            let shown = text_swap_alphas(self.text_mix).1;
+            let old = std::mem::replace(&mut self.track, track);
+            let second = banner_second_line(&old);
+            self.prev_text = Some((old.title, second, shown));
+            self.text_mix = 0.0;
+        } else {
+            self.track = track;
+        }
+        if !same || !same_artist {
+            self.request_art();
+        }
+    }
+
+    /// Reads the cover on a worker. The old one stays until the answer, so skipping through tracks
+    /// does not flash.
+    fn request_art(&self) {
+        let request = BANNER_ART_REQUEST.fetch_add(1, Ordering::AcqRel) + 1;
+        let hwnd_val = self.hwnd.0 as isize;
+        let source = self.track.source_app.clone();
+        let title = self.track.title.clone();
+        std::thread::spawn(move || {
+            let thumb = query_primary_media_with_artwork()
+                .filter(|item| item.info.source_app == source && item.info.title == title)
+                .and_then(|item| item.thumbnail);
+            let Ok(mut slot) = PENDING_BANNER_ART.lock() else {
+                return;
+            };
+            if BANNER_ART_REQUEST.load(Ordering::Acquire) != request {
+                return;
+            }
+            *slot = Some((request, thumb));
+            drop(slot);
+            // SAFETY: posting to a window that is already gone only returns an error.
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_val as *mut _),
+                    WM_APP_BANNER_ART_READY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
     fn sync_timer(&mut self) {
+        self.hover.follow(self.hovered_btn, &self.tokens.motion);
         let viz_on = BANNER_VIZ_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
         let want_capture = self.visible
             && !self.hiding
@@ -485,6 +600,7 @@ impl MediaBanner {
         let wants_clock = self.visible
             && (self.hiding
                 || self.glint_moved
+                || self.content_moving()
                 || !self.anim.is_settled()
                 || (!self.tokens.motion.enabled
                     && (self.anim.target - self.anim.value).abs() > 0.005)
@@ -551,6 +667,13 @@ impl MediaBanner {
         self.pressed_btn = None;
         self.artwork = None;
         self.art_accent = None;
+        self.prev_artwork = None;
+        self.prev_text = None;
+        self.art_mix = 1.0;
+        self.text_mix = 1.0;
+        self.swap_dir = 1.0;
+        // A cover still being read is for a banner that is gone.
+        BANNER_ART_REQUEST.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut fc) = self.font_cache.try_borrow_mut() {
             fc.take();
         }
@@ -568,7 +691,9 @@ impl MediaBanner {
         glass_gfx::trim_gpu_memory();
     }
 
-    fn begin_hide(&mut self) {
+    /// `closed`: for good, not because its time ran out.
+    fn begin_hide(&mut self, closed: bool) {
+        self.closed |= closed;
         if !self.visible || self.hiding {
             return;
         }
@@ -577,7 +702,12 @@ impl MediaBanner {
             None,
         );
         self.hiding = true;
-        self.anim.config = self.tokens.motion.popover_preset(false);
+        // A click is answered at once; leaving by itself is a soft fade.
+        self.anim.config = if self.closed {
+            self.tokens.motion.popover_preset(false)
+        } else {
+            self.tokens.motion.paced(SpringConfig::MACOS_FADE)
+        };
         self.anim.target = 0.0;
         self.frame_clock.arm(Instant::now());
         glass_powertools::wake_overlay_frame_clock();
@@ -609,27 +739,17 @@ impl MediaBanner {
         };
 
         if !self.hiding && !self.hovered && now >= self.dismiss_at {
-            self.begin_hide();
+            self.begin_hide(false);
             if !self.visible {
                 return false;
             }
         }
 
         let was_settled = self.anim.is_settled();
-        let anim_still = if self.tokens.motion.enabled {
-            self.tokens.motion.step_spring(&mut self.anim, dt)
-        } else {
-            let step_a = (dt * 1000.0) / REDUCED_MOTION_FADE_MS.max(1.0);
-            let diff = self.anim.target - self.anim.value;
-            if diff.abs() <= step_a {
-                self.anim.snap(self.anim.target);
-                false
-            } else {
-                self.anim.value = (self.anim.value + diff.signum() * step_a).clamp(0.0, 1.0);
-                self.anim.velocity = 0.0;
-                true
-            }
-        };
+        let anim_still = self.tokens.motion.step_presence(&mut self.anim, dt);
+        // Asked before the step, so the last frame of a fade is painted too.
+        let content_moving = self.content_moving();
+        self.step_content(dt);
         let viz_on = BANNER_VIZ_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
         let playing_anim = self.track.is_playing && viz_on && self.tokens.motion.enabled;
 
@@ -649,7 +769,8 @@ impl MediaBanner {
         let viz_changed = snapshot != self.drawn_snapshot;
         self.drawn_snapshot = snapshot;
         let glint_moved = std::mem::take(&mut self.glint_moved);
-        if anim_still || !was_settled || viz_changed || glint_moved || self.hiding {
+        if anim_still || !was_settled || viz_changed || glint_moved || content_moving || self.hiding
+        {
             self.sync_positions();
             self.render();
         }
@@ -685,7 +806,7 @@ impl MediaBanner {
             let ctx = &surface.d2d_ctx;
             let t = &self.tokens;
             let dark = t.dark;
-            let geom = compute_media_banner_geometry(self.width, self.height, t.radii.scale);
+            let geom = compute_media_banner_geometry(self.height, t.radii.scale);
             let radius = geom.outer_radius;
 
             let bounds = D2D_RECT_F {
@@ -695,11 +816,7 @@ impl MediaBanner {
                 bottom: self.height,
             };
             let _opacity_layer = surface.push_opacity_layer(a, bounds);
-            let scale_anim = if t.motion.enabled && (1.0 - a).abs() > 0.002 {
-                0.96 + 0.04 * a
-            } else {
-                1.0
-            };
+            let scale_anim = t.motion.enter_scale(WINDOW_ENTER_SCALE, a);
             let need_xf = (scale_anim - 1.0).abs() > 0.0005;
             let _xf_reset = TransformReset(ctx, need_xf);
             if need_xf {
@@ -723,57 +840,9 @@ impl MediaBanner {
             // vibrant pink browser tabs (`#F4A7C3` / `#F878A8`) and mid-fade.
             let (bot_c, text_c, sub_c) = media_banner_surface_and_ink(t);
             let hover_c = color_with_alpha(t.surface_hover, if dark { 1.35 } else { 1.25 });
-            let bar_track_c = if dark {
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.14,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.11,
-                }
-            };
             let cover_accent = self
                 .art_accent
                 .and_then(|c| restrained_cover_accent(c, bot_c, t.effects.high_contrast));
-            let bar_fill_c = if let Some(cov) = cover_accent {
-                color_with_alpha(cov, 0.90)
-            } else {
-                color_with_alpha(t.accent, 0.88)
-            };
-
-            let mut hash: u32 = 2166136261;
-            for b in self
-                .track
-                .title
-                .as_bytes()
-                .iter()
-                .chain(self.track.artist.as_bytes())
-            {
-                hash = hash.wrapping_mul(16777619) ^ (*b as u32);
-            }
-            const PALETTES: [([f32; 3], [f32; 3]); 6] = [
-                ([0.96, 0.28, 0.48], [0.46, 0.22, 0.94]),
-                ([0.08, 0.52, 1.00], [0.16, 0.84, 0.72]),
-                ([1.00, 0.54, 0.16], [0.92, 0.20, 0.36]),
-                ([0.38, 0.32, 0.96], [0.84, 0.26, 0.78]),
-                ([0.14, 0.76, 0.54], [0.06, 0.44, 0.78]),
-                ([0.88, 0.32, 0.24], [0.42, 0.18, 0.56]),
-            ];
-            let (c1, c2) = if let Some(cov) = cover_accent {
-                (
-                    [cov.r, cov.g, cov.b],
-                    [cov.r * 0.65, cov.g * 0.65, cov.b * 0.65],
-                )
-            } else {
-                PALETTES[(hash as usize) % PALETTES.len()]
-            };
-
             let Ok(bg_b) = surface.get_or_create_brush(bot_c) else {
                 return;
             };
@@ -781,20 +850,6 @@ impl MediaBanner {
                 return;
             };
             let Ok(sub_b) = surface.get_or_create_brush(sub_c) else {
-                return;
-            };
-            let Ok(bar_track_b) = surface.get_or_create_brush(bar_track_c) else {
-                return;
-            };
-            let Ok(bar_fill_b) = surface.get_or_create_brush(bar_fill_c) else {
-                return;
-            };
-            let Ok(_unused_white_b) = surface.get_or_create_brush(D2D1_COLOR_F {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.96,
-            }) else {
                 return;
             };
 
@@ -826,7 +881,23 @@ impl MediaBanner {
                 radiusX: art_rad,
                 radiusY: art_rad,
             };
-            if let Some(ref bmp) = self.artwork {
+            let draw_cover = |cover: Option<&IconBitmap>, opacity: f32| {
+                let _fade = surface.push_opacity_layer(opacity, art_r);
+                let Some(bmp) = cover else {
+                    // No cover: a quiet tile with a note.
+                    if let Ok(tile_b) = surface.get_or_create_brush(hover_c) {
+                        ctx.FillRoundedRectangle(&art_rr, &bg_b);
+                        ctx.FillRoundedRectangle(&art_rr, &tile_b);
+                    }
+                    let _ = draw_vec_music_note(
+                        surface,
+                        (art_r.left + art_r.right) * 0.5,
+                        (art_r.top + art_r.bottom) * 0.5,
+                        17.0,
+                        sub_c,
+                    );
+                    return;
+                };
                 let clip_key = (
                     surface.generation(),
                     (art_r.right - art_r.left).round() as i32,
@@ -881,40 +952,11 @@ impl MediaBanner {
                     ctx.PopLayer();
                     std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
                 }
-            } else {
-                let art_top = D2D1_COLOR_F {
-                    r: c1[0],
-                    g: c1[1],
-                    b: c1[2],
-                    a: 0.92,
-                };
-                let art_bot = D2D1_COLOR_F {
-                    r: c2[0],
-                    g: c2[1],
-                    b: c2[2],
-                    a: 0.92,
-                };
-                if let Ok(gb) = surface.get_or_create_vertical_gradient(
-                    art_top,
-                    art_bot,
-                    art_r.top,
-                    art_r.bottom,
-                ) {
-                    ctx.FillRoundedRectangle(&art_rr, &gb);
-                }
-                let _ = draw_vec_music_note(
-                    surface,
-                    (art_r.left + art_r.right) * 0.5,
-                    (art_r.top + art_r.bottom) * 0.5,
-                    17.0,
-                    D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: 0.96,
-                    },
-                );
+            };
+            if self.art_mix < 1.0 {
+                draw_cover(self.prev_artwork.as_ref(), 1.0);
             }
+            draw_cover(self.artwork.as_ref(), self.art_mix);
             draw_specular_rim(surface, art_r, art_rad, &self.tokens, 0.62);
 
             // 5-bar micro-visualizer aligned inline right of the text block (collapses to 5 calm 3 DIP dots when paused).
@@ -941,9 +983,9 @@ impl MediaBanner {
                     surface,
                     D2D_RECT_F {
                         left: self.width - 118.0,
-                        top: 20.0,
+                        top: 21.0,
                         right: self.width - 94.0,
-                        bottom: 34.0,
+                        bottom: 35.0,
                     },
                     &bars5,
                     1.0,
@@ -955,7 +997,7 @@ impl MediaBanner {
                 );
             }
 
-            // Minimalist 2-line text block (Title + Artist • App)
+            // Two lines, centered: the title and who plays it.
             let text_left = 58.0_f32;
             let text_right = if viz_on {
                 self.width - 124.0
@@ -995,52 +1037,54 @@ impl MediaBanner {
                 }
             };
             if let Some((font_title, font_sub)) = fonts_opt {
-                let tw: Vec<u16> = self.track.title.encode_utf16().collect();
-                ctx.DrawText(
-                    &tw,
-                    &font_title,
-                    &D2D_RECT_F {
+                let draw_lines = |title: &str, second: &str, dx: f32, opacity: f32| {
+                    if opacity <= 0.0 {
+                        return;
+                    }
+                    let block = D2D_RECT_F {
                         left: text_left,
-                        top: 9.0,
+                        top: 0.0,
                         right: text_right,
-                        bottom: 27.0,
-                    },
-                    &text_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-
-                let app_lbl = self.track.pretty_source_app();
-                let artist_txt = if !self.track.artist.is_empty() {
-                    self.track.artist.as_str()
-                } else if !self.track.album.is_empty() {
-                    self.track.album.as_str()
-                } else {
-                    ""
+                        bottom: self.height,
+                    };
+                    let _fade = surface.push_opacity_layer(opacity, block);
+                    for (text, font, brush, top, bottom) in [
+                        (title, &font_title, &text_b, 11.0, 29.0),
+                        (second, &font_sub, &sub_b, 28.5, 45.0),
+                    ] {
+                        let wide: Vec<u16> = text.encode_utf16().collect();
+                        ctx.DrawText(
+                            &wide,
+                            font,
+                            &D2D_RECT_F {
+                                left: text_left + dx,
+                                top,
+                                right: text_right + dx,
+                                bottom,
+                            },
+                            brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
                 };
-                let sub_line = if artist_txt.is_empty() {
-                    app_lbl
-                } else {
-                    format!("{artist_txt} • {app_lbl}")
-                };
-                let sw: Vec<u16> = sub_line.encode_utf16().collect();
-                ctx.DrawText(
-                    &sw,
-                    &font_sub,
-                    &D2D_RECT_F {
-                        left: text_left,
-                        top: 26.5,
-                        right: text_right,
-                        bottom: 43.0,
-                    },
-                    &sub_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                let (leaving, coming) = text_swap_alphas(self.text_mix);
+                let way = self.swap_dir * SWAP_SLIDE_DIP;
+                let done = t.motion.travel(self.text_mix);
+                if let Some((title, second, shown)) = &self.prev_text {
+                    let dx = if t.motion.enabled { -way * done } else { 0.0 };
+                    draw_lines(title, second, dx, leaving * shown);
+                }
+                draw_lines(
+                    &self.track.title,
+                    &banner_second_line(&self.track),
+                    way * (1.0 - done),
+                    coming,
                 );
             }
 
-            // Unified circular Liquid Glass transport controls (soft hover fill without harsh outline rings)
-            let cy = 27.0_f32;
+            // Bare icons; the circle comes with the pointer.
+            let cy = self.height * 0.5;
             let btns = [
                 (1u8, self.width - 76.0, 11.5_f32),
                 (2u8, self.width - 48.0, 13.0_f32),
@@ -1048,10 +1092,10 @@ impl MediaBanner {
             ];
             for (id, bx, rad) in btns {
                 let is_pressed = self.pressed_btn == Some(id);
-                let is_hovered = self.hovered_btn == Some(id);
-                if is_pressed || is_hovered || id == 2 {
+                let lit = self.hover.level(id);
+                if is_pressed || lit > 0.0 {
                     let light = ControlLight {
-                        hover: if is_hovered { 1.0 } else { 0.0 },
+                        hover: lit,
                         pressed: is_pressed,
                     };
                     let place = D2D_RECT_F {
@@ -1060,84 +1104,35 @@ impl MediaBanner {
                         right: bx + rad,
                         bottom: cy + rad,
                     };
-                    let idle = color_with_alpha(t.surface_hover, if id == 2 { 0.48 } else { 0.0 });
+                    let idle = color_with_alpha(t.surface_hover, 0.0);
                     let drawn = light.draw_fill(surface, place, rad, idle, hover_c, t, 1.0);
                     let drawn_r = (drawn.bottom - drawn.top) * 0.5;
-                    if id == 2 {
-                        draw_specular_rim(
-                            surface,
-                            drawn,
-                            drawn_r,
-                            t,
-                            if is_hovered || is_pressed { 0.30 } else { 0.22 },
-                        );
-                    }
                     light.draw_glint(surface, drawn, drawn_r, t, 1.0);
                 }
             }
-            let prev_fg = if self.hovered_btn == Some(1) || self.pressed_btn == Some(1) {
-                text_c
-            } else {
-                color_with_alpha(text_c, 0.84)
+            let side_ink = |id: u8| {
+                let lit = if self.pressed_btn == Some(id) {
+                    1.0
+                } else {
+                    self.hover.level(id)
+                };
+                color_with_alpha(text_c, SIDE_BUTTON_INK + (1.0 - SIDE_BUTTON_INK) * lit)
             };
-            let next_fg = if self.hovered_btn == Some(3) || self.pressed_btn == Some(3) {
-                text_c
-            } else {
-                color_with_alpha(text_c, 0.84)
-            };
-            let _ = draw_vec_media_prev(surface, self.width - 76.0, cy, 12.2, prev_fg);
-            if self.track.is_playing {
-                let _ = draw_vec_media_pause(surface, self.width - 48.0, cy, 13.6, text_c);
-            } else {
-                let _ = draw_vec_media_play(surface, self.width - 47.4, cy, 13.6, text_c);
+            let _ = draw_vec_media_prev(surface, self.width - 76.0, cy, 12.2, side_ink(1));
+            // One icon shrinks into the other. In steps, so the fade does not fill the brush cache.
+            let pause = (self.pause_mix * 16.0).round() / 16.0;
+            let icon_size = |k: f32| 13.6 * if t.motion.enabled { 0.6 + 0.4 * k } else { 1.0 };
+            if pause > 0.0 {
+                let ink = color_with_alpha(text_c, pause);
+                let _ = draw_vec_media_pause(surface, self.width - 48.0, cy, icon_size(pause), ink);
             }
-            let _ = draw_vec_media_next(surface, self.width - 20.0, cy, 12.2, next_fg);
+            if pause < 1.0 {
+                let play = 1.0 - pause;
+                let ink = color_with_alpha(text_c, play);
+                let _ = draw_vec_media_play(surface, self.width - 47.4, cy, icon_size(play), ink);
+            }
+            let _ = draw_vec_media_next(surface, self.width - 20.0, cy, 12.2, side_ink(3));
 
-            // Sleek inset progress pill cleanly separated from bottom-right rounded corner
-            let now = Instant::now();
-            let total = (self.dismiss_at.saturating_duration_since(self.shown_at))
-                .as_secs_f32()
-                .max(0.5);
-            let rem = if self.hovered {
-                1.0
-            } else {
-                (self.dismiss_at.saturating_duration_since(now).as_secs_f32() / total)
-                    .clamp(0.0, 1.0)
-            };
-            if rem > 0.01 && !self.hiding {
-                let bar_l = geom.progress_left;
-                let bar_r = geom.progress_right;
-                let bar_top = geom.progress_top;
-                let bar_bot = geom.progress_bottom;
-                let bar_rad = (bar_bot - bar_top) * 0.5;
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: bar_l,
-                            top: bar_top,
-                            right: bar_r,
-                            bottom: bar_bot,
-                        },
-                        radiusX: bar_rad,
-                        radiusY: bar_rad,
-                    },
-                    &bar_track_b,
-                );
-                let fill_r = (bar_l + (bar_r - bar_l) * rem).max(bar_l + 3.0);
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: bar_l,
-                            top: bar_top,
-                            right: fill_r,
-                            bottom: bar_bot,
-                        },
-                        radiusX: bar_rad,
-                        radiusY: bar_rad,
-                    },
-                    &bar_fill_b,
-                );
-            }
             drop(_opacity_layer);
         }
         let _ = frame.finish_immediate(surface);
@@ -1165,6 +1160,8 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         if let Some(ref mut surface) = st.surface {
                             if surface.recover_from_device_loss(hwnd, "media_banner") {
                                 st.artwork = None;
+                                st.prev_artwork = None;
+                                st.request_art();
                                 st.render();
                             }
                         }
@@ -1186,7 +1183,7 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 && !b.hovered
                                 && Instant::now() >= b.dismiss_at
                             {
-                                b.begin_hide();
+                                b.begin_hide(false);
                             } else {
                                 b.sync_timer();
                             }
@@ -1197,24 +1194,29 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             LRESULT(0)
         }
         WM_APP_BANNER_ART_READY => {
-            if let Some((key, (aw, ah, pixels))) =
-                PENDING_BANNER_ART.lock().ok().and_then(|mut g| g.take())
-            {
+            let answer = PENDING_BANNER_ART.lock().ok().and_then(|mut g| g.take());
+            if let Some((request, thumb)) = answer {
                 BANNER.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(b) = guard.as_mut() {
-                            let cur_key = format!(
-                                "{}|{}|{}",
-                                b.track.source_app, b.track.title, b.track.artist
-                            );
-                            if b.visible && cur_key == key {
-                                b.art_accent = extract_cover_accent_bgra(aw, ah, &pixels);
-                                b.artwork = b
-                                    .surface
-                                    .as_ref()
-                                    .and_then(|s| s.create_icon_bitmap(aw, ah, &pixels).ok());
-                                b.render();
+                            if !b.visible || request != BANNER_ART_REQUEST.load(Ordering::Acquire) {
+                                return;
                             }
+                            let cover = thumb.as_ref().and_then(|(aw, ah, pixels)| {
+                                b.surface
+                                    .as_ref()?
+                                    .create_icon_bitmap(*aw, *ah, pixels)
+                                    .ok()
+                            });
+                            b.art_accent = thumb
+                                .as_ref()
+                                .and_then(|(aw, ah, px)| extract_cover_accent_bgra(*aw, *ah, px));
+                            if cover.is_some() || b.artwork.is_some() {
+                                b.prev_artwork = std::mem::replace(&mut b.artwork, cover);
+                                b.art_mix = 0.0;
+                            }
+                            b.sync_timer();
+                            b.render();
                         }
                     }
                 });
@@ -1227,6 +1229,9 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             BANNER.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(b) = guard.as_mut() {
+                        if b.hiding && b.closed {
+                            return;
+                        }
                         if !b.tracking_mouse {
                             let mut tme = TRACKMOUSEEVENT {
                                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -1257,6 +1262,7 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         }
                         if next_btn != b.hovered_btn {
                             b.hovered_btn = next_btn;
+                            b.sync_timer();
                             b.render();
                         }
                     }
@@ -1276,7 +1282,10 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             surface.set_pointer(None);
                         }
                         let now = Instant::now();
-                        b.dismiss_at = now + Duration::from_millis(BANNER_LEAVE_GRACE_MS);
+                        // A pointer that only passes by does not cut the time short.
+                        b.dismiss_at = b
+                            .dismiss_at
+                            .max(now + Duration::from_millis(BANNER_LEAVE_GRACE_MS));
                         b.sync_timer();
                         b.render();
                     }
@@ -1308,17 +1317,26 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             BANNER.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(b) = guard.as_mut() {
-                        b.pressed_btn = None;
+                        if b.hiding && b.closed {
+                            return;
+                        }
+                        let pressed = b.pressed_btn.take();
                         let x = x_px as f32 * 96.0 / b.dpi;
                         let y = y_px as f32 * 96.0 / b.dpi;
-                        match banner_button_at(b.width, x, y) {
+                        let released = banner_button_at(b.width, x, y);
+                        if pressed != released {
+                            // The press was taken back by moving away.
+                            b.render();
+                            return;
+                        }
+                        match released {
                             Some(1) if b.track.prev_enabled => {
                                 control_media_session_async(
                                     &b.track.source_app,
                                     MediaControlCmd::Previous,
                                 );
+                                b.swap_dir = -1.0;
                                 let now = Instant::now();
-                                b.shown_at = now;
                                 b.dismiss_at = now + Duration::from_millis(BANNER_HOLD_MS);
                                 b.render();
                             }
@@ -1329,7 +1347,6 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 );
                                 b.track.is_playing = !b.track.is_playing;
                                 let now = Instant::now();
-                                b.shown_at = now;
                                 b.dismiss_at = now + Duration::from_millis(BANNER_HOLD_MS);
                                 b.sync_timer();
                                 b.render();
@@ -1339,8 +1356,8 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                     &b.track.source_app,
                                     MediaControlCmd::Next,
                                 );
+                                b.swap_dir = 1.0;
                                 let now = Instant::now();
-                                b.shown_at = now;
                                 b.dismiss_at = now + Duration::from_millis(BANNER_HOLD_MS);
                                 b.render();
                             }
@@ -1348,7 +1365,7 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             _ => {
                                 let src = b.track.source_app.clone();
                                 let title = b.track.title.clone();
-                                b.begin_hide();
+                                b.begin_hide(true);
                                 let _ = focus_media_source_window(&src, &title);
                             }
                         }
@@ -1448,18 +1465,25 @@ fn ensure_banner_window(dark_mode: bool) -> bool {
                     tokens,
                     visible: false,
                     hiding: false,
+                    closed: false,
                     hovered: false,
                     tracking_mouse: false,
                     hovered_btn: None,
+                    hover: HoverFade::default(),
                     glint_moved: false,
                     pressed_btn: None,
                     track: MediaTrackInfo::default(),
                     artwork: None,
                     art_accent: None,
-                    anim: Spring::new(0.0, SpringConfig::NORMALIZED_SMOOTH),
+                    prev_artwork: None,
+                    art_mix: 1.0,
+                    prev_text: None,
+                    text_mix: 1.0,
+                    swap_dir: 1.0,
+                    pause_mix: 1.0,
+                    anim: Spring::new(0.0, SpringConfig::SPRING_POPOVER),
                     drawn_snapshot: 0,
                     timer_interval_ms: None,
-                    shown_at: now,
                     dismiss_at: now,
                     frame_clock: FrameClock::new(),
                 });
@@ -1488,13 +1512,12 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
         return;
     }
 
-    let track_title = track.title.clone();
-    let (notify_hwnd_val, expected_source, expected_artist) = BANNER.with(|cell| {
+    BANNER.with(|cell| {
         let Ok(mut guard) = cell.try_borrow_mut() else {
-            return (0isize, String::new(), String::new());
+            return;
         };
         let Some(b) = guard.as_mut() else {
-            return (0isize, String::new(), String::new());
+            return;
         };
         let mon = monitor_from_cursor();
         let dpi = mon.dpi;
@@ -1545,7 +1568,7 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
         }
         if b.surface.is_none() {
             let Ok(s) = GfxSurface::new(b.hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
-                return (0isize, String::new(), String::new());
+                return;
             };
             b.surface = Some(s);
         }
@@ -1553,13 +1576,13 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
             let _ = surface.resize(w_px.max(1) as u32, h_px.max(1) as u32, dpi);
         }
 
-        b.track = track;
-        b.artwork = None;
-        b.art_accent = None;
+        b.adopt_track(track);
         b.hiding = false;
+        b.closed = false;
         b.last_win_y_px = i32::MIN;
         b.last_alpha_q = -1;
         if !b.visible {
+            b.pause_mix = b.pause_target();
             b.anim = Spring::new(0.0, b.tokens.motion.popover_preset(true));
             b.anim.target = 1.0;
         } else {
@@ -1568,7 +1591,6 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
         }
         b.visible = true;
         let now = Instant::now();
-        b.shown_at = now;
         b.dismiss_at = now + Duration::from_millis(BANNER_HOLD_MS);
         b.frame_clock.arm(now);
         glass_powertools::wake_overlay_frame_clock();
@@ -1577,58 +1599,31 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
         b.render();
         b.sync_positions();
         b.sync_timer();
-        (
-            b.hwnd.0 as isize,
-            b.track.source_app.clone(),
-            b.track.artist.clone(),
-        )
     });
-
-    if notify_hwnd_val != 0 {
-        std::thread::spawn(move || {
-            if let Some(item) = query_primary_media_with_artwork() {
-                if item.info.source_app == expected_source && item.info.title == track_title {
-                    if let Some(thumb) = item.thumbnail {
-                        let key = format!("{expected_source}|{track_title}|{expected_artist}");
-                        if let Ok(mut g) = PENDING_BANNER_ART.lock() {
-                            *g = Some((key, thumb));
-                        }
-                        unsafe {
-                            let target = HWND(notify_hwnd_val as *mut _);
-                            if windows::Win32::UI::WindowsAndMessaging::IsWindow(target).as_bool() {
-                                let _ = PostMessageW(
-                                    target,
-                                    WM_APP_BANNER_ART_READY,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        });
-    }
 }
 
-/// Keeps playback icon state synced if the banner is already visible for the same track,
-/// and stops the equalizer timer immediately when playback pauses or stops.
+/// Keeps a visible banner true to the player: another track, its details, pause and buttons.
 pub fn update_media_banner_state(track: &MediaTrackInfo) {
     BANNER.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(b) = guard.as_mut() {
-                if !b.visible {
+                if !b.visible || b.closed {
                     return;
                 }
-                if !track.has_track() && b.track.is_playing {
-                    b.track.is_playing = false;
-                    b.sync_timer();
-                    b.render();
-                } else if b.track.title == track.title && b.track.is_playing != track.is_playing {
-                    b.track.is_playing = track.is_playing;
-                    b.sync_timer();
-                    b.render();
-                }
+                b.adopt_track(track.clone());
+                b.sync_timer();
+                b.render();
+            }
+        }
+    });
+}
+
+/// Lets the banner go when there is nothing left to control.
+pub fn close_media_banner() {
+    BANNER.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(b) = guard.as_mut() {
+                b.begin_hide(false);
             }
         }
     });
@@ -1739,6 +1734,38 @@ mod tests {
             compute_banner_timer_ms(true, false, true, false, true, false, 1800),
             Some(1800)
         );
+    }
+
+    #[test]
+    fn banner_waits_for_a_new_track_to_play() {
+        assert_eq!(banner_due(false, true, true), (true, false));
+        // Reported as paused first: due with the next update, once.
+        assert_eq!(banner_due(false, true, false), (false, true));
+        assert_eq!(banner_due(true, false, true), (true, false));
+        assert_eq!(banner_due(false, false, true), (false, false));
+    }
+
+    #[test]
+    fn text_swap_never_shows_both_lines_at_full_ink() {
+        assert_eq!(text_swap_alphas(0.0), (1.0, 0.0));
+        assert_eq!(text_swap_alphas(1.0), (0.0, 1.0));
+        for i in 0..=20 {
+            let (leaving, coming) = text_swap_alphas(i as f32 / 20.0);
+            assert!(leaving + coming <= 1.0);
+        }
+    }
+
+    #[test]
+    fn second_line_names_the_player_only_without_artist_and_album() {
+        let mut track = MediaTrackInfo {
+            source_app: "Spotify.exe".into(),
+            ..Default::default()
+        };
+        assert_eq!(banner_second_line(&track), track.pretty_source_app());
+        track.album = "Album".into();
+        assert_eq!(banner_second_line(&track), "Album");
+        track.artist = "Artist".into();
+        assert_eq!(banner_second_line(&track), "Artist");
     }
 
     #[test]
@@ -1871,9 +1898,9 @@ mod tests {
     }
 
     #[test]
-    fn media_banner_geometry_keeps_artwork_concentric_and_progress_clear_of_corners() {
+    fn media_banner_geometry_keeps_artwork_concentric() {
         for scale in [0.55_f32, 0.80, 1.00, 1.15] {
-            let g = compute_media_banner_geometry(BANNER_W_DIP, BANNER_H_DIP, scale);
+            let g = compute_media_banner_geometry(BANNER_H_DIP, scale);
             let expected_inner = concentric_radius(g.outer_radius, g.art_inset).min(12.0);
             assert!(
                 (g.art_radius - expected_inner).abs() < 0.01,
@@ -1881,14 +1908,6 @@ mod tests {
                 g.art_radius,
                 expected_inner
             );
-            // Right edge of progress bar must finish before the bottom-right corner curve begins.
-            assert!(
-                g.progress_right <= BANNER_W_DIP - g.outer_radius,
-                "scale={scale}: progress_right={} collides with corner arc starting at {}",
-                g.progress_right,
-                BANNER_W_DIP - g.outer_radius
-            );
-            assert!(g.progress_bottom <= BANNER_H_DIP - 4.5);
         }
     }
 }

@@ -58,6 +58,7 @@ pub fn step_tray_expand_spring(
     motion: &MotionTokens,
 ) -> bool {
     let target = if expanded { 1.0 } else { 0.0 };
+    spring.config = motion.paced(glass_core::SpringConfig::TRAY_EXPAND);
     spring.set_target(target);
     motion.step_spring(spring, dt)
 }
@@ -321,7 +322,7 @@ mod tests {
             ..Default::default()
         };
         let motion_on = MotionTokens::from_config(&anim_on, false);
-        let mut spring = Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY);
+        let mut spring = Spring::new(0.0, SpringConfig::SPRING_SNAPPY);
 
         let mut still = true;
         let mut steps = 0;

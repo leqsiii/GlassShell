@@ -1264,6 +1264,12 @@ pub fn defer_until_modal_closed(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     true
 }
 
+/// Drops what [`defer_until_modal_closed`] keeps: the window it waited for stays open after all.
+pub fn forget_deferred_message() {
+    POST_MODAL_WAKE.with(|c| c.set(None));
+    POST_MODAL_CASCADE.with(|c| c.set(false));
+}
+
 /// `true` when the top window of the modal stack is a persistent one (Settings, a dialog): a click
 /// that does not need it gone, such as switching apps in the Dock, leaves it open.
 pub fn top_modal_stays_open() -> bool {

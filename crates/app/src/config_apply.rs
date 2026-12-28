@@ -11,6 +11,7 @@ pub(super) fn sync_config_copies(
     topbar: &Option<TopBarController>,
     widgets: &Option<WidgetsController>,
 ) {
+    note_shared_config(cfg);
     dock.apply_config(cfg.clone());
     if let Some(tb) = topbar {
         tb.apply_config(cfg.clone());

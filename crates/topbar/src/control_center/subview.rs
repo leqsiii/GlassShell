@@ -45,7 +45,7 @@ impl ControlCenterState {
                     | CcView::Customize
             )
         {
-            let sub_slide_x = (1.0 - view_t) * (self.width * 0.35);
+            let sub_slide_x = (1.0 - view_t) * (self.width * SUBPAGE_SLIDE_SHARE);
             ctx.SetTransform(&Matrix3x2::translation(sub_slide_x, 0.0));
             let sub_text_c = D2D1_COLOR_F {
                 a: text_c.a * sub_alpha,

@@ -134,11 +134,7 @@ impl TopBarController {
             let height_px = dip_to_px(height_dip, dpi).max(20);
             let width_dip = screen_w_px as f32 * 96.0 / dpi;
 
-            let initial_saver = if config.battery.reduce_effects_on_battery_saver {
-                is_energy_saver_effective()
-            } else {
-                false
-            };
+            let initial_saver = is_energy_saver_effective();
             let initial_blur = config.effective_blur(initial_saver);
             apply_backdrop_ex(
                 backdrop_hwnd,
@@ -310,7 +306,9 @@ impl TopBarController {
                 state.backdrop_visible = false;
             }
 
-            set_tray_maint_interval_ms(state.config.performance.profile.tray_maint_interval_ms());
+            set_tray_maint_interval_ms(
+                glass_core::PerformanceProfile::current().tray_maint_interval_ms(),
+            );
             glass_win_shell::set_tray_reader_bar_enabled(state.config.topbar.enabled);
             state.sync_telemetry_timer();
             glass_powertools::register_glass_island_topbar_hwnd(bar_hwnd.0 as isize);

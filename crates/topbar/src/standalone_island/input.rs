@@ -197,6 +197,7 @@ impl StandaloneState {
             }
             NotchHitAction::Prev => {
                 if let Some(m) = self.media.as_ref().filter(|m| m.prev_enabled) {
+                    self.swap.dir = -1.0;
                     control_media_session_async(&m.source_app, MediaControlCmd::Previous);
                 }
                 IslandHitOutcome::None
@@ -221,6 +222,7 @@ impl StandaloneState {
             }
             NotchHitAction::Next => {
                 if let Some(m) = self.media.as_ref().filter(|m| m.next_enabled) {
+                    self.swap.dir = 1.0;
                     control_media_session_async(&m.source_app, MediaControlCmd::Next);
                 }
                 IslandHitOutcome::None

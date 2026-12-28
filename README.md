@@ -146,6 +146,7 @@ Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats, X
 **Dock and several monitors**
 - Correct app recognition, sharp Store app icons and no duplicate icons.
 - Media controls in window previews.
+- The wheel over an app's icon changes the volume of that app.
 - The menu of an app opens its recent files.
 - A Top Bar on every screen with its own layout, or one bar split over two screens.
 - The Dock can follow the pointer from screen to screen.
@@ -167,7 +168,7 @@ Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats, X
 **Settings and data**
 - One *Music* page for the visualizer, the glow to the beat and the lyrics.
 - Search with `Ctrl + F`, a reset button for each section, and a color editor with a contrast check.
-- Performance profiles: Low Resource, Balanced and High Quality.
+- Effects and caches follow the hardware by themselves: there are no quality profiles to choose from.
 - High contrast and reduced transparency are supported.
 - ZIP backups with a checksum, restore by category and an automatic backup before each update.
 
@@ -272,6 +273,7 @@ cargo test --workspace           # more than 700 tests
 |---|---|
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | 11 crates, rendering and threads |
 | [DESIGN CODE](docs/DESIGN_CODE.md) | How to add a setting, a widget, a panel or a shortcut |
+| [INTERFACE LOGIC](docs/INTERFACE_LOGIC.md) | How the Dock, the bar, the widgets, Settings and popups work together |
 | [PORTABLE GUIDE](docs/PORTABLE_GUIDE.md) | Folder layout and moving to another PC |
 | [BACKUP AND CLEANUP](docs/BACKUP_AND_CLEANUP.md) | Backups, traces and uninstall |
 | [UPDATE SYSTEM](docs/UPDATE_SYSTEM.md) and [RELEASE GUIDE](docs/RELEASE_GUIDE.md) | Signed updates and releases |

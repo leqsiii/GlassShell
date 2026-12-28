@@ -26,13 +26,7 @@ pub(super) unsafe fn coord_wnd_proc_inner(
             WIDGETS_HOST.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(host) = g.as_mut() {
-                        let next = parsed.unwrap_or_else(|| {
-                            if host.config.battery.reduce_effects_on_battery_saver {
-                                is_energy_saver_effective()
-                            } else {
-                                false
-                            }
-                        });
+                        let next = parsed.unwrap_or_else(is_energy_saver_effective);
                         if next != host.energy_saver_active {
                             host.energy_saver_active = next;
                             host.tokens = build_widget_tokens(&host.config, next);

@@ -141,6 +141,13 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
                 }
                 push_cmd(ShellCommand::SyncSystemSettings);
                 wake_main_loop();
+                if win_events::queue_waits_for_settings() {
+                    // Posted for the same reason as above.
+                    let posted = PostMessageW(hwnd, WM_APP_WINDOWS_THEME, WPARAM(0), LPARAM(0));
+                    if let Err(e) = posted {
+                        log_msg(LogLevel::Warn, "theme", &format!("not followed: {e}"));
+                    }
+                }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
@@ -235,6 +242,17 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
         m if m == WM_APP_WALLPAPER_CHANGING => {
             OWN_PICTURE_CHANGE_MS.store(now_millis(), Ordering::Relaxed);
             desktop_picture_changed(hwnd);
+            LRESULT(0)
+        }
+        m if m == WM_APP_WINDOWS_THEME => {
+            let os_dark = is_windows_dark_theme_enabled();
+            let follows = glass_settings_ui::open_settings_config()
+                .is_some_and(|mut cfg| cfg.theme.sync_system_dark_mode(os_dark));
+            if follows {
+                glass_settings_ui::change_open_settings_config(move |cfg| {
+                    cfg.theme.sync_system_dark_mode(os_dark);
+                });
+            }
             LRESULT(0)
         }
         m if m == WM_APP_BACKDROP_SETTLED => {

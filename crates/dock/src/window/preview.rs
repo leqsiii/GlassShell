@@ -17,17 +17,15 @@ impl DockHostState {
             self.model.preview_visible = false;
             return;
         }
-        if !self
-            .model
-            .config
-            .performance
-            .profile
+        if !glass_core::PerformanceProfile::current()
             .allow_live_previews(self.model.config.dock.show_window_previews)
             || self.model.is_fullscreen_hidden
             || self.dock_slid_hidden
             || self.drag_active
             || self.reorder_dragging
             || self.menu_open
+            // The preview would cover the volume read-out above the icon.
+            || self.model.volume_note.is_some()
         {
             self.cancel_pending_preview();
             if let Some(ref preview) = self.preview {

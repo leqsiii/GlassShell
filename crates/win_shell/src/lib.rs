@@ -79,8 +79,8 @@ pub use audio_mixer::{
     reset_app_audio_output_device, resolve_media_source_audio, resolve_media_source_audio_binding,
     set_app_audio_mute, set_app_audio_output_device, set_app_audio_volume,
     set_default_audio_input_device, set_default_audio_output_device, set_pid_audio_output_device,
-    set_spatial_audio_format, unpack_audio_policy_device_id, AppAudioSession, AudioRoutingError,
-    MediaAudioBinding, SpatialAudioOption,
+    set_spatial_audio_format, step_app_audio_volume, unpack_audio_policy_device_id,
+    AppAudioSession, AudioRoutingError, MediaAudioBinding, SpatialAudioOption,
 };
 pub use audio_viz::{
     audio_viz_beat_pulse, audio_viz_frame, audio_viz_frame_due, audio_viz_hibernate_if_unused,
@@ -254,12 +254,12 @@ pub use system_ops::{
     suppress_self_triggered_power_toasts, switch_keyboard_layout, sys32_exe, toggle_color_filters,
     toggle_energy_saver, toggle_energy_saver_detailed, toggle_high_contrast, toggle_live_captions,
     toggle_magnifier, toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute,
-    toggle_narrator, toggle_night_light, toggle_osk, toggle_window_topmost, AutostartStatus,
-    BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions, CleanupReport,
-    DisplayModeInfo, DisplayPowerState, DisplayTopology, EnergySaverToggleOutcome, HardwareProfile,
-    LocalDateTime, PowerMode, PowerPlanEntry, PowerSettingNotifyGuard, PowerSourceState,
-    RecentItem, SessionLockEvent, SessionNotifyGuard, SystemHighContrastColors, SystemSpecs,
-    VolumeKey, WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
+    toggle_narrator, toggle_night_light, toggle_osk, toggle_window_topmost, windows_text_scale,
+    AutostartStatus, BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions,
+    CleanupReport, DisplayModeInfo, DisplayPowerState, DisplayTopology, EnergySaverToggleOutcome,
+    HardwareProfile, LocalDateTime, PowerMode, PowerPlanEntry, PowerSettingNotifyGuard,
+    PowerSourceState, RecentItem, SessionLockEvent, SessionNotifyGuard, SystemHighContrastColors,
+    SystemSpecs, VolumeKey, WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 pub use taskbar::{
     apply_windows_taskbar_settings, classify_end_session_message, emergency_restore_shell,

@@ -129,7 +129,7 @@ pub fn export_diagnostics_zip(
         p.marker_present,
         p.portable_dir_readonly,
         cfg.privacy.telemetry_enabled,
-        cfg.performance.profile,
+        crate::PerformanceProfile::current(),
         cfg.performance.hardware_acceleration,
     );
 

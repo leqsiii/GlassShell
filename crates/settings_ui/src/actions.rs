@@ -209,6 +209,9 @@ impl SettingsState {
                 self.draft_mgr.close_confirm_open = false;
                 self.draft_mgr.pending_close_after_apply = false;
                 self.stay();
+                if let Some(give_up) = STAY_HANDLER.get() {
+                    give_up();
+                }
                 if let Some(tab) = self.pending_tab.take() {
                     return self.dispatch_action(ControlAction::SelectTab(tab));
                 }
@@ -338,6 +341,10 @@ impl SettingsState {
             }
             ControlAction::SetDockVisibility(vis) => {
                 vis.apply_to_config(&mut self.config.dock);
+                self.on_draft_mutated();
+            }
+            ControlAction::SetClockDateStyle(style) => {
+                self.config.topbar.clock_date_style = style;
                 self.on_draft_mutated();
             }
             ControlAction::SetDockGlint(style) => {
@@ -704,7 +711,9 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::ToggleBlur => {
-                self.config.theme.blur_enabled = !self.config.theme.blur_enabled;
+                self.config
+                    .theme
+                    .toggle_blur_choice(glass_core::PerformanceProfile::current());
                 self.on_draft_mutated();
             }
             // Wallpaper Studio
@@ -848,10 +857,6 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             // Performance
-            ControlAction::SetPerfProfile(prof) => {
-                self.config.performance.profile = prof;
-                self.on_draft_mutated();
-            }
             ControlAction::ToggleHardwareAccel => {
                 self.config.performance.hardware_acceleration =
                     !self.config.performance.hardware_acceleration;
@@ -865,11 +870,6 @@ impl SettingsState {
             }
             ControlAction::ToggleBatColorize => {
                 self.config.battery.colorize_icon = !self.config.battery.colorize_icon;
-                self.on_draft_mutated();
-            }
-            ControlAction::ToggleBatReduceEffects => {
-                self.config.battery.reduce_effects_on_battery_saver =
-                    !self.config.battery.reduce_effects_on_battery_saver;
                 self.on_draft_mutated();
             }
             ControlAction::SetPowerMode(mode) => {

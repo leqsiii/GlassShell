@@ -380,7 +380,9 @@ impl StartState {
         let Some(id) = self.prefs.pages.get(index).map(|p| p.id.clone()) else {
             return;
         };
+        let previous = self.prefs.active_page_index();
         if self.prefs.set_active_page(&id) {
+            self.page_prev = previous;
             self.prefs_changed = true;
             self.scroll = 0.0;
             self.scroll_spring.snap(0.0);

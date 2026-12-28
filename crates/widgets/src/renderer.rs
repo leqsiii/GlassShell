@@ -2808,7 +2808,15 @@ unsafe fn draw_stack_widget(
 unsafe fn draw_page_dots(surface: &GfxSurface, rc: &WidgetRenderContext<'_>, a: f32) {
     let (shown, count) = rc.instance.page();
     let (x, y) = (rc.width - 10.5, rc.height * 0.5);
-    glass_gfx::draw_page_dots(surface, x, y, shown, count, rc.hovered, rc.tokens, a);
+    // Room for half a capsule and the rounded corner at each end.
+    let max_len = rc.height - 28.0;
+    if let Err(e) = glass_gfx::draw_page_dots(surface, x, y, shown, count, max_len, rc.tokens, a) {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Warn,
+            "widgets",
+            &format!("Cannot draw page dots: {e}"),
+        );
+    }
 }
 
 // =========================================================================

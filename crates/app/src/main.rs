@@ -122,12 +122,12 @@ use glass_win_shell::{
     shutdown_audio_thread_locals, shutdown_ear_pause, signal_clean_exit_event, spawn_relaunch,
     spawn_watchdog_for_current_process, stop_ear_pause, stop_pods_watch,
     sync_managed_monitor_work_areas, take_latest_hardware_volume, wait_for_explorer_shell_ready,
-    watch_pods, without_listed, AutostartStatus, BtConnectionState, BtDeviceInfo, BtDeviceType,
-    CleanupReport, DisplayPowerState, DongleMouse, FileTransferMonitor, Gamepad,
-    HardwareAudioMonitor, NativeTransferInfo, NativeTransferKind, NetworkStatusNotifyGuard,
-    NotificationBridgeService, NotificationCategory, OcclusionMode, PerMonitorOcclusionEngine,
-    PowerSettingNotifyGuard, PowerSourceState, SessionLockEvent, SessionNotifyGuard,
-    SystemToggleWatcher, ToggleChange, VolumeKey, WindowsOcclusionProbe,
+    watch_pods, windows_text_scale, without_listed, AutostartStatus, BtConnectionState,
+    BtDeviceInfo, BtDeviceType, CleanupReport, DisplayPowerState, DongleMouse, FileTransferMonitor,
+    Gamepad, HardwareAudioMonitor, NativeTransferInfo, NativeTransferKind,
+    NetworkStatusNotifyGuard, NotificationBridgeService, NotificationCategory, OcclusionMode,
+    PerMonitorOcclusionEngine, PowerSettingNotifyGuard, PowerSourceState, SessionLockEvent,
+    SessionNotifyGuard, SystemToggleWatcher, ToggleChange, VolumeKey, WindowsOcclusionProbe,
     MIN_SUPPORTED_WINDOWS_BUILD, UPDATE_FROM_ARG, UPDATE_HASH_ARG,
 };
 use island::{
@@ -139,6 +139,7 @@ use session::SessionWindowGuard;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -248,6 +249,7 @@ const WM_APP_HARDWARE_VOLUME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_
 const WM_APP_BACKDROP_SETTLED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 262;
 const WM_APP_WALLPAPER_CHANGING: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 263;
 const WM_APP_THEME_BEHIND_POPUP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 264;
+const WM_APP_WINDOWS_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 265;
 const _: () = {
     let msgs = [
         WM_APP_NOTIF_BRIDGE_UPDATE,
@@ -259,6 +261,7 @@ const _: () = {
         WM_APP_BACKDROP_SETTLED,
         WM_APP_WALLPAPER_CHANGING,
         WM_APP_THEME_BEHIND_POPUP,
+        WM_APP_WINDOWS_THEME,
         WM_APP_QUICK_LOOK_SPACE,
         WM_APP_QUICK_LOOK_READY,
         WM_APP_POWERTOOL_HOTKEY,
@@ -308,7 +311,9 @@ enum ShellCommand {
     /// A lone `Win` tap: opens whatever the settings say it opens.
     WinKeyTap,
     OpenStart,
-    OpenControlCenter,
+    OpenControlCenter {
+        page: usize,
+    },
     OpenCalendarFlyout,
     SwitchIslandMode(GlassIslandMode),
     ToggleTopBarEnabled,
@@ -338,8 +343,11 @@ enum ShellCommand {
     CleanUninstall {
         already_confirmed: bool,
     },
-    ApplyConfig(AppConfig),
-    ApplyWidgetsDelta(glass_core::WidgetsConfig, Option<glass_core::WeatherConfig>),
+    /// What a part of the shell changed in its copy of the config.
+    ApplyConfig {
+        base: Rc<AppConfig>,
+        changed: Rc<AppConfig>,
+    },
     SyncSystemSettings,
     ClockChanged,
     DisplayChanged,
@@ -395,7 +403,7 @@ fn command_opens_ui(cmd: &ShellCommand) -> bool {
             | ShellCommand::ToggleSystemLogoMenu
             | ShellCommand::WinKeyTap
             | ShellCommand::OpenStart
-            | ShellCommand::OpenControlCenter
+            | ShellCommand::OpenControlCenter { .. }
             | ShellCommand::OpenCalendarFlyout
             | ShellCommand::PowerToolHotkey(_)
             | ShellCommand::QuickLookSpace(_)
@@ -497,6 +505,8 @@ fn compute_live_theme_update(
 
 thread_local! {
     static CMD_QUEUE: RefCell<VecDeque<ShellCommand>> = const { RefCell::new(VecDeque::new()) };
+    /// What each [`ConfigHolder`] has now: the config it has been given or has changed last.
+    static HELD_CONFIGS: RefCell<[Rc<AppConfig>; 4]> = RefCell::new(Default::default());
 }
 
 static LAST_LOC_EVENT_MS: AtomicU64 = AtomicU64::new(0);
@@ -670,13 +680,102 @@ fn push_cmd(cmd: ShellCommand) {
     }
     CMD_QUEUE.with(|q| {
         if let Ok(mut guard) = q.try_borrow_mut() {
-            // Each one replaces the whole config, so only the last of them counts.
-            if matches!(cmd, ShellCommand::ApplyConfig(_)) {
-                guard.retain(|queued| !matches!(queued, ShellCommand::ApplyConfig(_)));
+            // The timers go on while a window holds the queue: one turn catches up for all.
+            if is_catch_up_command(&cmd)
+                && guard
+                    .iter()
+                    .any(|queued| std::mem::discriminant(queued) == std::mem::discriminant(&cmd))
+            {
+                return;
             }
             guard.push_back(cmd);
         }
     });
+}
+
+/// Commands that look at the current state, so a second one in the queue has nothing to do.
+fn is_catch_up_command(cmd: &ShellCommand) -> bool {
+    matches!(
+        cmd,
+        ShellCommand::SlideshowTick
+            | ShellCommand::CheckLightSwitch
+            | ShellCommand::ClockChanged
+            | ShellCommand::ProbeBluetoothDevices
+            | ShellCommand::ProbeDongleMice
+            | ShellCommand::ProbeWifiStatus
+            | ShellCommand::ScanPods
+    )
+}
+
+/// Who holds a full copy of the config and reports changes with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigHolder {
+    Dock,
+    TopBar,
+    Widgets,
+    Island,
+}
+
+/// Every holder has just been given this config.
+fn note_shared_config(cfg: &AppConfig) {
+    let shared = Rc::new(cfg.clone());
+    HELD_CONFIGS.with(|c| c.replace(std::array::from_fn(|_| shared.clone())));
+}
+
+fn held_config(holder: ConfigHolder) -> AppConfig {
+    HELD_CONFIGS.with(|c| (*c.borrow()[holder as usize]).clone())
+}
+
+/// `holder` changed something in its copy of the config.
+fn config_changed(holder: ConfigHolder, changed: AppConfig) {
+    let changed = Rc::new(changed);
+    // The next change is made in this copy, so it is counted from here: turning a switch on and off
+    // again must not end up as "on".
+    let base = HELD_CONFIGS
+        .with(|c| std::mem::replace(&mut c.borrow_mut()[holder as usize], changed.clone()));
+    // The queue waits until Settings closes, and Settings saves its own copy: the change goes there.
+    let (b, c) = (base.clone(), changed.clone());
+    if !glass_settings_ui::change_open_settings_config(move |cfg| *cfg = cfg.with_changes(&b, &c)) {
+        queue_config_change(base, changed);
+    }
+}
+
+/// Changes that wait together become one command, so the shell repaints once.
+fn queue_config_change(mut base: Rc<AppConfig>, mut changed: Rc<AppConfig>) {
+    CMD_QUEUE.with(|q| {
+        let Ok(mut guard) = q.try_borrow_mut() else {
+            log_msg(
+                LogLevel::Error,
+                "config",
+                "The queue is busy, a change is lost",
+            );
+            return;
+        };
+        let waiting = guard
+            .iter()
+            .position(|queued| matches!(queued, ShellCommand::ApplyConfig { .. }));
+        if let Some(ShellCommand::ApplyConfig {
+            base: first_base,
+            changed: first,
+        }) = waiting.and_then(|i| guard.remove(i))
+        {
+            changed = Rc::new(first.with_changes(&base, &changed));
+            base = first_base;
+        }
+        guard.push_back(ShellCommand::ApplyConfig { base, changed });
+    });
+}
+
+/// The user chose to stay in Settings: what was to open after it must not come up later.
+fn forget_waiting_windows() {
+    CMD_QUEUE.with(|q| {
+        if let Ok(mut guard) = q.try_borrow_mut() {
+            guard.retain(|cmd| !command_opens_ui(cmd));
+        }
+    });
+    // The dropped tap no longer blocks the next one.
+    WIN_MENU_TOGGLE_QUEUED.store(false, Ordering::Release);
+    glass_gfx::forget_deferred_message();
 }
 
 fn queued_cmd_count() -> usize {
@@ -690,12 +789,12 @@ fn sync_motion(anim: &glass_core::AnimationConfig, os_reduced_motion: bool) {
 
 fn sync_performance_runtime(cfg: &AppConfig) {
     let budget = cfg.performance.memory_budget();
-    let d2d_max_tex_bytes: u64 = match cfg.performance.profile {
+    let d2d_max_tex_bytes: u64 = match PerformanceProfile::current() {
         PerformanceProfile::LowResource => 8 * 1024 * 1024,
         PerformanceProfile::Balanced => 16 * 1024 * 1024,
         PerformanceProfile::HighQuality => 32 * 1024 * 1024,
     };
-    set_tray_maint_interval_ms(cfg.performance.profile.tray_maint_interval_ms());
+    set_tray_maint_interval_ms(PerformanceProfile::current().tray_maint_interval_ms());
     glass_gfx::set_default_hardware_acceleration(cfg.performance.hardware_acceleration);
     glass_gfx::set_d2d_max_texture_memory(d2d_max_tex_bytes);
     glass_launchpad::set_launchpad_memory_budget(budget);
@@ -851,6 +950,7 @@ fn sync_global_accessibility() -> bool {
         high_contrast,
         reduced_transparency,
         hc_palette,
+        text_scale: windows_text_scale(),
     })
 }
 
@@ -868,7 +968,7 @@ fn effective_theme_for(cfg: &AppConfig) -> ThemeConfig {
             "effective blur={} (config={} windows_transparency={transparency} \
              high_contrast={high_contrast} energy_saver={energy_saver} os_build={})",
             t.blur_enabled,
-            cfg.theme.blur_enabled,
+            cfg.theme.blur_choice(PerformanceProfile::current()),
             get_windows_build_number(),
         ),
     );
@@ -1145,6 +1245,13 @@ fn main() {
         let _ = OleInitialize(None);
     }
     glass_gfx::register_eyedropper_fn(glass_powertools::pick_screen_color_rgb_themed);
+    // Before the first window: the blur and the caches depend on it.
+    let hw = glass_win_shell::detect_hardware_capabilities();
+    PerformanceProfile::set_current(PerformanceProfile::for_hardware(
+        hw.logical_cores,
+        hw.total_ram_mb,
+        hw.is_software_warp_only,
+    ));
 
     let session_window = SessionWindowGuard::create();
 
@@ -1342,6 +1449,8 @@ fn main() {
         spawn_watchdog_for_current_process();
     }
 
+    note_shared_config(&config);
+    glass_settings_ui::set_stay_handler(forget_waiting_windows);
     let dock = match DockController::create(
         config.clone(),
         Box::new(|act| match act {
@@ -1362,18 +1471,7 @@ fn main() {
             DockAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
             DockAction::ImportBackup => push_cmd(ShellCommand::ImportBackup),
             DockAction::RestartApp => push_cmd(ShellCommand::RestartApp),
-            DockAction::ConfigChanged(cfg) => {
-                // An open Settings window saves its own copy, and it never edits the pins itself.
-                if glass_settings_ui::open_settings_config()
-                    .is_some_and(|open| open.dock.pinned_apps != cfg.dock.pinned_apps)
-                {
-                    let pins = cfg.dock.pinned_apps.clone();
-                    glass_settings_ui::change_open_settings_config(move |c| {
-                        c.dock.pinned_apps = pins.clone();
-                    });
-                }
-                push_cmd(ShellCommand::ApplyConfig(cfg));
-            }
+            DockAction::ConfigChanged(cfg) => config_changed(ConfigHolder::Dock, cfg),
             DockAction::TopBarRefresh => push_cmd(ShellCommand::RefreshTopBar),
             DockAction::WindowsChanged => push_cmd(ShellCommand::RefreshWindows),
             DockAction::Quit => push_cmd(ShellCommand::Quit),
@@ -1441,7 +1539,7 @@ fn main() {
             TopBarAction::RestartApp => push_cmd(ShellCommand::RestartApp),
             TopBarAction::ConfigChanged(cfg) => {
                 show_theme_behind_popup(&cfg);
-                push_cmd(ShellCommand::ApplyConfig(cfg));
+                config_changed(ConfigHolder::TopBar, cfg);
             }
             TopBarAction::WindowsChanged => push_cmd(ShellCommand::RefreshWindows),
             TopBarAction::MediaChanged(track) => push_cmd(ShellCommand::MediaChanged(track)),
@@ -1459,7 +1557,12 @@ fn main() {
         config.clone(),
         Box::new(|act| match act {
             WidgetsAction::ConfigChanged(widgets_cfg, weather_opt) => {
-                push_cmd(ShellCommand::ApplyWidgetsDelta(widgets_cfg, weather_opt));
+                let mut changed = held_config(ConfigHolder::Widgets);
+                changed.widgets = widgets_cfg;
+                if let Some(weather) = weather_opt {
+                    changed.topbar.weather = weather;
+                }
+                config_changed(ConfigHolder::Widgets, changed);
             }
             WidgetsAction::TimerFinished(msg) => push_cmd(ShellCommand::ShowTimerToast(msg)),
             WidgetsAction::TimerSnapshot(snap) => {
@@ -2578,64 +2681,42 @@ fn main() {
                             }
                         }
                     }
-                    ShellCommand::OpenControlCenter => {
+                    ShellCommand::OpenControlCenter { page } => {
+                        use glass_topbar::control_center::{
+                            open_details, show_control_center_with_config, ControlCenterAction,
+                        };
+                        use glass_topbar::flyouts::FlyoutOutcome;
                         let lang = detect_os_lang(&config.general.language);
-                        let eff_theme = effective_theme_for(&config);
                         let mon = glass_gfx::monitor_from_cursor();
                         let s = mon.dpi / 96.0;
-                        let anchor_r = mon.work_rect.left
-                            + (mon.work_rect.right - mon.work_rect.left) / 2
-                            + (172.0 * s).round() as i32;
+                        let center =
+                            mon.work_rect.left + (mon.work_rect.right - mon.work_rect.left) / 2;
                         let bar_bottom = match config.topbar.glass_island.mode {
                             GlassIslandMode::StandaloneBottom => {
                                 mon.work_rect.bottom - (56.0 * s).round() as i32
                             }
                             _ => mon.work_rect.top + (44.0 * s).round() as i32,
                         };
-                        let outcome = glass_topbar::control_center::show_control_center(
-                            anchor_r, bar_bottom, lang, &eff_theme,
+                        let outcome = show_control_center_with_config(
+                            center + (172.0 * s).round() as i32,
+                            bar_bottom,
+                            page,
+                            lang,
+                            &effective_theme_for(&config),
+                            &config.control_center,
+                            Some(Box::new(glass_topbar::apply_dark_mode_live)),
                         );
+                        let mut next_cfg = config.clone();
                         if let Some(dark) = outcome.theme_changed {
-                            let mut next_cfg = config.clone();
                             next_cfg.apply_explicit_dark_mode(dark);
-                            let _ = next_cfg.save();
-                            let diff = config.diff(&next_cfg);
-                            apply_shell_config_diff(
-                                &mut config,
-                                next_cfg,
-                                &diff,
-                                &mut powertools,
-                                &dock,
-                                &topbar,
-                                &mut standalone_island,
-                                &widgets,
-                                &mut notif_bridge,
-                                session_hwnd,
-                                session_locked || display_off,
-                            );
                         }
                         if let Some(cc_cfg) = outcome.control_center_changed {
-                            let mut next_cfg = config.clone();
                             next_cfg.control_center = cc_cfg;
-                            let _ = next_cfg.save();
-                            let diff = config.diff(&next_cfg);
-                            apply_shell_config_diff(
-                                &mut config,
-                                next_cfg,
-                                &diff,
-                                &mut powertools,
-                                &dock,
-                                &topbar,
-                                &mut standalone_island,
-                                &widgets,
-                                &mut notif_bridge,
-                                session_hwnd,
-                                session_locked || display_off,
-                            );
                         }
                         if let Some(awake) = outcome.awake_changed {
-                            let mut next_cfg = config.clone();
                             next_cfg.powertools.awake = awake;
+                        }
+                        if next_cfg != config {
                             let _ = next_cfg.save();
                             let diff = config.diff(&next_cfg);
                             apply_shell_config_diff(
@@ -2652,17 +2733,40 @@ fn main() {
                                 session_locked || display_off,
                             );
                         }
+                        let eff_theme = effective_theme_for(&config);
+                        match open_details(
+                            outcome.action,
+                            center,
+                            bar_bottom,
+                            config.powertools.awake,
+                            lang,
+                            &eff_theme,
+                        ) {
+                            // Through the queue: a theme picked in the details is applied first.
+                            FlyoutOutcome::BackToControlCenter => {
+                                push_cmd(ShellCommand::OpenControlCenter {
+                                    page: outcome.last_page,
+                                });
+                            }
+                            FlyoutOutcome::ToggleAwake => {
+                                let mut changed = config.clone();
+                                changed.powertools.awake = !config.powertools.awake;
+                                queue_config_change(Rc::new(config.clone()), Rc::new(changed));
+                            }
+                            FlyoutOutcome::OpenBatterySettings => {
+                                push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::Battery));
+                            }
+                            _ => {}
+                        }
                         match outcome.action {
-                            glass_topbar::control_center::ControlCenterAction::ToggleTheme => {
-                                push_cmd(ShellCommand::ToggleTheme);
+                            ControlCenterAction::ToggleTheme => push_cmd(ShellCommand::ToggleTheme),
+                            ControlCenterAction::OpenSettings => {
+                                push_cmd(ShellCommand::OpenSettings)
                             }
-                            glass_topbar::control_center::ControlCenterAction::OpenSettings => {
-                                push_cmd(ShellCommand::OpenSettings);
-                            }
-                            glass_topbar::control_center::ControlCenterAction::OpenWidgetGallery => {
+                            ControlCenterAction::OpenWidgetGallery => {
                                 push_cmd(ShellCommand::OpenWidgetGallery);
                             }
-                            glass_topbar::control_center::ControlCenterAction::OpenPowerMenu => {
+                            ControlCenterAction::OpenPowerMenu => {
                                 glass_topbar::show_power_menu(None, None, lang, &eff_theme);
                             }
                             _ => {}
@@ -2856,6 +2960,10 @@ fn main() {
                             },
                         );
                         drop(_settings_modal_guard);
+                        // Windows has shown these itself while Settings was open.
+                        if let Some(ref bridge) = notif_bridge {
+                            let _ = bridge.drain_new_notifications();
+                        }
                         // Every way out that keeps the settings applies them first.
                         let updated = match &outcome {
                             SettingsOutcome::Closed(c)
@@ -3088,7 +3196,13 @@ fn main() {
                             std::thread::spawn(move || {
                                 match create_backup_zip(&cfg_clone, &dest, "manual-export") {
                                     Ok(()) => queue_bg_toast(lang.t("set.backup_exported").into()),
-                                    Err(e) => log_msg(LogLevel::Error, "backup", &e),
+                                    Err(e) => {
+                                        log_msg(LogLevel::Error, "backup", &e);
+                                        queue_bg_toast(format!(
+                                            "{}: {e}",
+                                            lang.t("spot.cmd_export_backup")
+                                        ));
+                                    }
                                 }
                             });
                         }
@@ -3112,6 +3226,11 @@ fn main() {
                                 ));
                             }
                             if let Ok((loaded, _)) = restored {
+                                queue_bg_toast(
+                                    detect_os_lang(&loaded.general.language)
+                                        .t("set.backup_restored")
+                                        .to_string(),
+                                );
                                 let mut diff = config.diff(&loaded);
                                 // These also cover the module order and Spaces files.
                                 diff.topbar_modules = true;
@@ -3202,28 +3321,9 @@ fn main() {
                             PostQuitMessage(0);
                         }
                     }
-                    ShellCommand::ApplyConfig(updated) => {
-                        let diff = config.diff(&updated);
-                        apply_shell_config_diff(
-                            &mut config,
-                            updated,
-                            &diff,
-                            &mut powertools,
-                            &dock,
-                            &topbar,
-                            &mut standalone_island,
-                            &widgets,
-                            &mut notif_bridge,
-                            session_hwnd,
-                            session_locked || display_off,
-                        );
-                    }
-                    ShellCommand::ApplyWidgetsDelta(widgets_cfg, weather_opt) => {
-                        let mut updated = config.clone();
-                        updated.widgets = widgets_cfg;
-                        if let Some(w_cfg) = weather_opt {
-                            updated.topbar.weather = w_cfg;
-                        }
+                    ShellCommand::ApplyConfig { base, changed } => {
+                        let updated = config.with_changes(&base, &changed);
+                        // The sender may have saved its own copy, without what others changed.
                         let _ = updated.save();
                         let diff = config.diff(&updated);
                         apply_shell_config_diff(
@@ -3253,8 +3353,10 @@ fn main() {
                         let os_dark = is_windows_dark_theme_enabled();
                         if let Some((updated, _diff)) = compute_live_theme_update(&config, os_dark)
                         {
-                            push_cmd(ShellCommand::ApplyConfig(updated));
+                            queue_config_change(Rc::new(config.clone()), Rc::new(updated));
                         } else {
+                            // Transparency and the energy saver change the theme of the tools too.
+                            sync_live_powertools_state(&config);
                             let lang = detect_os_lang(&config.general.language);
                             let eff_theme = effective_theme_for(&config);
                             let island_active = glass_island_effective_active(
@@ -3872,6 +3974,9 @@ fn main() {
                         }
                     }
                     ShellCommand::EnergySaverChanged(saver) => {
+                        if let Some(isl) = standalone_island.as_ref() {
+                            isl.apply_config(config.clone());
+                        }
                         if saver != battery_saver
                             && config.notifications.enabled
                             && !session_locked
@@ -4321,13 +4426,56 @@ mod tests {
         first.theme.dark_mode = true;
         let mut last = first.clone();
         last.theme.dark_mode = false;
-        push_cmd(ShellCommand::ApplyConfig(first));
+        let base = Rc::new(AppConfig::default());
+        queue_config_change(base.clone(), Rc::new(first));
         push_cmd(ShellCommand::RefreshTopBarStatus);
-        push_cmd(ShellCommand::ApplyConfig(last));
+        queue_config_change(base, Rc::new(last));
         let queued: Vec<_> = CMD_QUEUE.with(|q| q.borrow_mut().drain(..).collect());
         assert_eq!(queued.len(), 2);
         assert!(matches!(queued[0], ShellCommand::RefreshTopBarStatus));
-        assert!(matches!(&queued[1], ShellCommand::ApplyConfig(c) if !c.theme.dark_mode));
+        assert!(
+            matches!(&queued[1], ShellCommand::ApplyConfig { changed, .. } if !changed.theme.dark_mode)
+        );
+    }
+
+    #[test]
+    fn changes_of_two_parts_of_the_shell_do_not_replace_each_other() {
+        CMD_QUEUE.with(|q| q.borrow_mut().clear());
+        let base = Rc::new(AppConfig::default());
+        let mut from_dock = (*base).clone();
+        from_dock.dock.show_search_button = !base.dock.show_search_button;
+        let mut from_bar = (*base).clone();
+        from_bar.powertools.awake = !base.powertools.awake;
+        note_shared_config(&base);
+        config_changed(ConfigHolder::Dock, from_dock.clone());
+        config_changed(ConfigHolder::TopBar, from_bar.clone());
+        // On and off again: the second change of the same copy wins.
+        let mut on = from_dock.clone();
+        on.powertools.grab_and_move = !base.powertools.grab_and_move;
+        config_changed(ConfigHolder::Dock, on);
+        config_changed(ConfigHolder::Dock, from_dock.clone());
+        let queued: Vec<_> = CMD_QUEUE.with(|q| q.borrow_mut().drain(..).collect());
+        assert!(
+            matches!(&queued[..], [ShellCommand::ApplyConfig { changed, .. }]
+            if changed.dock == from_dock.dock && changed.powertools == from_bar.powertools)
+        );
+    }
+
+    #[test]
+    fn staying_in_settings_drops_the_windows_that_waited_for_it() {
+        CMD_QUEUE.with(|q| q.borrow_mut().clear());
+        WIN_MENU_TOGGLE_QUEUED.store(true, Ordering::Release);
+        push_cmd(ShellCommand::WinKeyTap);
+        push_cmd(ShellCommand::SlideshowTick);
+        push_cmd(ShellCommand::SlideshowTick);
+        push_cmd(ShellCommand::RefreshWindows);
+        forget_waiting_windows();
+        let queued: Vec<_> = CMD_QUEUE.with(|q| q.borrow_mut().drain(..).collect());
+        assert!(matches!(
+            &queued[..],
+            [ShellCommand::SlideshowTick, ShellCommand::RefreshWindows]
+        ));
+        assert!(!WIN_MENU_TOGGLE_QUEUED.load(Ordering::Acquire));
     }
 
     #[test]

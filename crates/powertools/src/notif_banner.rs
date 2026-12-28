@@ -29,6 +29,7 @@
 //!   so back-to-back alerts are stutter-free while idle RAM returns to `~50 MB` at `0%` idle CPU.
 
 mod cards;
+pub(crate) use cards::draw_status_kind_icon;
 mod host;
 mod layout;
 mod queue;

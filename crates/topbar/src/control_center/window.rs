@@ -1,6 +1,10 @@
 //! Window procedure and opening of the panel.
 
 use super::*;
+use crate::flyouts::{
+    show_battery_flyout_ex, show_bluetooth_flyout_ex, show_display_flyout_ex,
+    show_projection_flyout_ex, show_sound_flyout_ex, show_wifi_flyout_ex, FlyoutOutcome,
+};
 
 pub(super) unsafe extern "system" fn cc_wnd_proc(
     hwnd: HWND,
@@ -624,37 +628,6 @@ pub(super) unsafe fn cc_wnd_proc_inner(
     }
 }
 
-/// Shows the flagship Windows 11-inspired glass Control Center below the TopBar with live
-/// SMTC media controls, split Wi-Fi/Bluetooth tiles, Studio effects, Airplane mode, inline
-/// Accessibility subview, Energy saver, Brightness/Volume sliders + Mixer shortcut, Battery & Settings.
-pub fn show_control_center(
-    anchor_right_px: i32,
-    bar_bottom_px: i32,
-    lang: UiLang,
-    theme: &ThemeConfig,
-) -> ControlCenterOutcome {
-    show_control_center_ex(anchor_right_px, bar_bottom_px, 0, lang, theme)
-}
-
-/// Shows the Control Center anchored below the TopBar starting on `initial_page` (0 or 1),
-/// returning the chosen action, final page index, and whether Keep Awake was toggled.
-pub fn show_control_center_ex(
-    anchor_right_px: i32,
-    bar_bottom_px: i32,
-    initial_page: usize,
-    lang: UiLang,
-    theme: &ThemeConfig,
-) -> ControlCenterOutcome {
-    show_control_center_live(
-        anchor_right_px,
-        bar_bottom_px,
-        initial_page,
-        lang,
-        theme,
-        None,
-    )
-}
-
 pub(super) fn run_pick_custom_app_dialog(hwnd: HWND) {
     let title = CC_STATE.with(|cell| {
         cell.try_borrow()
@@ -690,25 +663,25 @@ pub(super) fn run_pick_custom_app_dialog(hwnd: HWND) {
     force_foreground_window(hwnd);
 }
 
-/// Shows the Control Center anchored below the TopBar with an optional live theme-change callback
-/// so toggling Dark/Light Mode animates smoothly in place without closing the Control Center panel.
-pub fn show_control_center_live(
-    anchor_right_px: i32,
-    bar_bottom_px: i32,
-    initial_page: usize,
+/// Opens the details that `action` asks for, with a way back to the Control Center. Any other
+/// action opens nothing.
+pub fn open_details(
+    action: ControlCenterAction,
+    x: i32,
+    y: i32,
+    awake: bool,
     lang: UiLang,
     theme: &ThemeConfig,
-    on_theme_live: Option<Box<dyn FnMut(bool)>>,
-) -> ControlCenterOutcome {
-    show_control_center_with_config(
-        anchor_right_px,
-        bar_bottom_px,
-        initial_page,
-        lang,
-        theme,
-        &ControlCenterConfig::default(),
-        on_theme_live,
-    )
+) -> FlyoutOutcome {
+    match action {
+        ControlCenterAction::OpenWifi => show_wifi_flyout_ex(x, y, lang, theme, true),
+        ControlCenterAction::OpenBluetooth => show_bluetooth_flyout_ex(x, y, lang, theme, true),
+        ControlCenterAction::OpenSound => show_sound_flyout_ex(x, y, lang, theme, true),
+        ControlCenterAction::OpenBattery => show_battery_flyout_ex(x, y, awake, lang, theme, true),
+        ControlCenterAction::OpenProjection => show_projection_flyout_ex(x, y, lang, theme, true),
+        ControlCenterAction::OpenDisplay => show_display_flyout_ex(x, y, lang, theme, true),
+        _ => FlyoutOutcome::None,
+    }
 }
 
 /// Shows the customizable Control Center with persisted tile order/visibility and custom `.exe` app tiles.

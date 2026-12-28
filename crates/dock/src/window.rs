@@ -4,6 +4,7 @@ mod menu;
 mod placement;
 mod preview;
 mod refresh;
+mod volume;
 
 use crate::drop_target::{DockDropTarget, DropCallbacks};
 use crate::model::{DockItemKind, DockModel};
@@ -44,7 +45,9 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, InvalidateRect, SetWindowRgn, HRGN};
+use windows::Win32::Graphics::Gdi::{
+    CreateRectRgn, InvalidateRect, ScreenToClient, SetWindowRgn, HRGN,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -53,7 +56,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, Shell_NotifyIconW, HDROP, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-    NIM_DELETE, NOTIFYICONDATAW,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
@@ -65,16 +68,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
     WINDOWPOS, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED,
-    WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WM_USER,
+    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_WINDOWS_CHANGED: u32 = WM_APP + 1;
 const WM_APP_DEFERRED_DOCK_RCLICK: u32 = WM_APP + 2;
 const WM_APP_DOCK_ICON_READY: u32 = WM_APP + 205;
 const WM_APP_DOCK_RECENT_READY: u32 = WM_APP + 206;
+const WM_APP_DOCK_VOLUME_READY: u32 = WM_APP + 207;
 const WM_TRAY_ICON: u32 = WM_USER + 100;
 const WM_COPYGLOBALDATA: u32 = 0x0049;
 const TIMER_AUTOHIDE_ID: usize = 88;
@@ -900,12 +904,7 @@ impl DockHostState {
     }
 
     fn refresh_battery_saver_state(&mut self) -> bool {
-        let next = if self.model.config.battery.reduce_effects_on_battery_saver {
-            is_energy_saver_effective()
-        } else {
-            false
-        };
-        self.set_battery_saver_active(next)
+        self.set_battery_saver_active(is_energy_saver_effective())
     }
 
     fn set_battery_saver_active(&mut self, next: bool) -> bool {
@@ -2376,6 +2375,34 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             });
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            // The wheel message carries screen coordinates.
+            if ScreenToClient(hwnd, &mut pt).as_bool() {
+                HOST.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(host) = guard.as_mut() {
+                            host.wheel_volume(pt.x, pt.y, delta);
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_APP_DOCK_VOLUME_READY => {
+            HOST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(host) = guard.as_mut() {
+                        host.show_volume_note();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_DOCK_RECENT_READY => {
             fill_open_recent_menu();
             LRESULT(0)
@@ -2398,11 +2425,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
                         let changed = match parsed {
-                            Some(true) => {
-                                let effective =
-                                    host.model.config.battery.reduce_effects_on_battery_saver;
-                                host.set_battery_saver_active(effective)
-                            }
+                            Some(true) => host.set_battery_saver_active(true),
                             Some(false) | None => host.refresh_battery_saver_state(),
                         };
                         if changed {
@@ -2500,7 +2523,12 @@ fn add_tray_icon(hwnd: HWND, lang: UiLang) {
         let tip: Vec<u16> = lang.t("dock.tray_tip").encode_utf16().collect();
         let len = tip.len().min(nid.szTip.len() - 1);
         nid.szTip[..len].copy_from_slice(&tip[..len]);
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        // The icon is there already when only its text changes.
+        if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool()
+            && !Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool()
+        {
+            log_msg(LogLevel::Warn, "dock", "The tray icon was not added");
+        }
     }
 }
 
@@ -2633,11 +2661,7 @@ impl DockController {
                 None,
             )?);
 
-            let battery_saver_active = if config.battery.reduce_effects_on_battery_saver {
-                is_energy_saver_effective()
-            } else {
-                false
-            };
+            let battery_saver_active = is_energy_saver_effective();
             let initial_blur = config.effective_blur(battery_saver_active);
 
             let native = glass_gfx::has_native_blur()

@@ -324,17 +324,6 @@ const CATALOG: &[Entry] = &[
         ],
     ),
     (
-        "perf.low",
-        [
-            "Low Resource", "Економний", "Низкая нагрузка", "موارد منخفضة",
-            "Ниско натоварване", "低占用", "低資源", "Úsporný", "Laag verbruik",
-            "Économie", "Geringe Last", "Χαμηλοί πόροι", "Alacsony terhelés",
-            "Basso consumo", "省リソース", "저사양", "Oszczędny", "Baixo Recurso",
-            "Baixo Recurso", "Úsporný", "Bajo consumo", "Låg belastning",
-            "ประหยัดทรัพยากร", "Düşük Kaynak", "Tiết kiệm tài nguyên",
-        ],
-    ),
-    (
         "perf.balanced",
         [
             "Balanced", "Збалансований", "Сбалансированный", "متوازن",
@@ -343,17 +332,6 @@ const CATALOG: &[Entry] = &[
             "Bilanciato", "バランス", "균형", "Zrównoważony", "Equilibrado",
             "Equilibrado", "Vyvážený", "Equilibrado", "Balanserad",
             "สมดุล", "Dengeli", "Cân bằng",
-        ],
-    ),
-    (
-        "perf.high",
-        [
-            "High Quality", "Висока якість", "Высокое качество", "جودة عالية",
-            "Високо качество", "高质量", "高品質", "Vysoká kvalita", "Hoge kwaliteit",
-            "Haute qualité", "Hohe Qualität", "Υψηλή ποιότητα", "Magas minőség",
-            "Alta qualità", "高品質", "고품질", "Wysoka jakość", "Alta Qualidade",
-            "Alta Qualidade", "Vysoká kvalita", "Alta calidad", "Hög kvalitet",
-            "คุณภาพสูง", "Yüksek Kalite", "Chất lượng cao",
         ],
     ),
     (

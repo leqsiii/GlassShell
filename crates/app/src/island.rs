@@ -69,7 +69,15 @@ pub(super) fn create_standalone_island(cfg: &AppConfig) -> Option<StandaloneIsla
             StandaloneIslandAction::OpenSpotlight => {
                 push_cmd(ShellCommand::OpenSpotlight { by_key: false })
             }
-            StandaloneIslandAction::OpenControlCenter => push_cmd(ShellCommand::OpenControlCenter),
+            StandaloneIslandAction::OpenControlCenter => {
+                push_cmd(ShellCommand::OpenControlCenter { page: 0 })
+            }
+            StandaloneIslandAction::SetDarkMode(dark) => {
+                let mut cfg = held_config(ConfigHolder::Island);
+                cfg.apply_explicit_dark_mode(dark);
+                show_theme_behind_popup(&cfg);
+                config_changed(ConfigHolder::Island, cfg);
+            }
             StandaloneIslandAction::OpenWidgets => push_cmd(ShellCommand::OpenWidgetGallery),
             StandaloneIslandAction::OpenSystemMenu => push_cmd(ShellCommand::ToggleSystemLogoMenu),
             StandaloneIslandAction::OpenCalendar => push_cmd(ShellCommand::OpenCalendarFlyout),

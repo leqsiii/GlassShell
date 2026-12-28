@@ -12,22 +12,25 @@ use windows::core::{s, w, Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
-    ID2D1Factory1, ID2D1GeometrySink, ID2D1LinearGradientBrush, ID2D1PathGeometry,
-    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1RoundedRectangleGeometry,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_LINE_JOIN_ROUND, D2D1_PRIMITIVE_BLEND, D2D1_PRIMITIVE_BLEND_COPY,
-    D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    CLSID_D2D1DirectionalBlur, D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1CommandList,
+    ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory, ID2D1Factory1, ID2D1GeometrySink,
+    ID2D1Image, ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RadialGradientBrush,
+    ID2D1RenderTarget, ID2D1RoundedRectangleGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DIRECTIONALBLUR_PROP_ANGLE,
+    D2D1_DIRECTIONALBLUR_PROP_STANDARD_DEVIATION, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRIMITIVE_BLEND,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_PROPERTY_TYPE_FLOAT,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -1344,6 +1347,52 @@ impl GfxSurface {
         }
     }
 
+    /// Smears everything drawn until the guard drops along `(vx, vy)`, the speed of that content in
+    /// DIP per second. Slow content stays sharp and costs nothing. Call it outside clips and layers;
+    /// those pushed after it must be popped before the guard drops.
+    pub fn push_motion_blur(&self, vx: f32, vy: f32) -> Option<MotionBlurGuard> {
+        // The software renderer needs the time for the motion itself.
+        if self.shared.is_warp {
+            return None;
+        }
+        let (deviation, angle) = crate::motion::global_motion().motion_blur(vx, vy)?;
+        self.begin_motion_blur(deviation, angle)
+            .map_err(|e| {
+                glass_core::logging::log_once(
+                    LogLevel::Warn,
+                    "blur",
+                    &format!("No motion blur, drawing sharp: {e}"),
+                );
+            })
+            .ok()
+    }
+
+    fn begin_motion_blur(&self, deviation: f32, angle: f32) -> Result<MotionBlurGuard> {
+        // SAFETY: live objects of the UI thread; each property gets a value of its own type.
+        unsafe {
+            let effect = self.d2d_ctx.CreateEffect(&CLSID_D2D1DirectionalBlur)?;
+            for (property, value) in [
+                (D2D1_DIRECTIONALBLUR_PROP_STANDARD_DEVIATION, deviation),
+                (D2D1_DIRECTIONALBLUR_PROP_ANGLE, angle),
+            ] {
+                effect.SetValue(
+                    property.0 as u32,
+                    D2D1_PROPERTY_TYPE_FLOAT,
+                    &value.to_ne_bytes(),
+                )?;
+            }
+            let target = self.d2d_ctx.GetTarget()?;
+            let list = self.d2d_ctx.CreateCommandList()?;
+            self.d2d_ctx.SetTarget(&list);
+            Ok(MotionBlurGuard {
+                d2d_ctx: self.d2d_ctx.clone(),
+                target,
+                list,
+                effect,
+            })
+        }
+    }
+
     /// Pointer position (DIP) for this frame. Hovered controls put their moving glint there;
     /// a surface that never sets it draws them without one.
     pub fn set_pointer(&self, pos: Option<(f32, f32)>) {
@@ -2628,6 +2677,49 @@ impl Drop for OpacityLayerGuard {
     }
 }
 
+/// RAII guard returned by [`GfxSurface::push_motion_blur`]. Paints what was drawn, blurred, on drop.
+pub struct MotionBlurGuard {
+    d2d_ctx: ID2D1DeviceContext,
+    target: ID2D1Image,
+    list: ID2D1CommandList,
+    effect: ID2D1Effect,
+}
+
+impl Drop for MotionBlurGuard {
+    fn drop(&mut self) {
+        // SAFETY: live objects of the UI thread. The list already holds its transforms, so it is
+        // drawn with none, and the previous one comes back.
+        let drawn = unsafe {
+            self.d2d_ctx.SetTarget(&self.target);
+            self.list.Close().and_then(|()| {
+                let mut before = Matrix3x2::identity();
+                self.d2d_ctx.GetTransform(&mut before);
+                self.d2d_ctx.SetTransform(&Matrix3x2::identity());
+                self.effect.SetInput(0, &self.list, true);
+                let output = self.effect.GetOutput();
+                if let Ok(image) = &output {
+                    self.d2d_ctx.DrawImage(
+                        image,
+                        None,
+                        None,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                    );
+                }
+                self.d2d_ctx.SetTransform(&before);
+                output.map(|_| ())
+            })
+        };
+        if let Err(e) = drawn {
+            glass_core::logging::log_once(
+                LogLevel::Warn,
+                "blur",
+                &format!("A motion blur frame is lost: {e}"),
+            );
+        }
+    }
+}
+
 /// RAII guard returned by [`GfxSurface::with_brush_opacity`].
 /// Restores the brush's previous opacity on drop so cached brushes never retain stale opacity.
 pub struct BrushOpacityGuard {
@@ -2789,6 +2881,88 @@ pub(crate) mod tests {
                 None,
             )
             .unwrap()
+        }
+    }
+
+    /// Reads the alpha of the middle row of the frame being drawn.
+    fn middle_row_alpha(surf: &GfxSurface) -> Vec<u8> {
+        let shot = surf.capture_frame(64).unwrap();
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_CPU_READ
+                | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+            width: 64,
+            height: 64,
+        };
+        unsafe {
+            let cpu = surf.d2d_ctx.CreateBitmap(size, None, 0, &props).unwrap();
+            cpu.CopyFromBitmap(None, &shot.bitmap, None).unwrap();
+            let map = cpu
+                .Map(windows::Win32::Graphics::Direct2D::D2D1_MAP_OPTIONS_READ)
+                .unwrap();
+            let row = std::slice::from_raw_parts(map.bits.add(32 * map.pitch as usize), 64 * 4);
+            let alpha = row.chunks(4).map(|px| px[3]).collect();
+            cpu.Unmap().unwrap();
+            alpha
+        }
+    }
+
+    #[test]
+    fn motion_blur_smears_in_place_and_gives_the_frame_back() {
+        let _lock = TEST_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = create_headless_test_hwnd();
+        let surf = GfxSurface::new_with_options(hwnd, 64, 64, 96.0, false).unwrap();
+        let white = surf
+            .get_or_create_brush(D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            })
+            .unwrap();
+        let bar = |x: f32| D2D_RECT_F {
+            left: x,
+            top: 0.0,
+            right: x + 8.0,
+            bottom: 64.0,
+        };
+        let frame = surf.begin_frame_guard();
+        let moved = Matrix3x2::translation(20.0, 0.0);
+        unsafe {
+            surf.d2d_ctx.SetTransform(&moved);
+            let blur = surf.begin_motion_blur(3.0, 0.0).unwrap();
+            {
+                let _fade = surf.push_opacity_layer(0.8, bar(8.0));
+                surf.d2d_ctx.FillRectangle(&bar(8.0), &white);
+            }
+            drop(blur);
+            let mut after = Matrix3x2::identity();
+            surf.d2d_ctx.GetTransform(&mut after);
+            assert_eq!(after, moved);
+            surf.d2d_ctx.SetTransform(&Matrix3x2::identity());
+            surf.d2d_ctx.FillRectangle(&bar(0.0), &white);
+        }
+        let row = middle_row_alpha(&surf);
+        assert_eq!(row[4], 255, "drawing after the blur is sharp");
+        assert_eq!(row[12], 0, "far from the bar nothing changes");
+        assert!(row[31] > 120 && row[31] < 204, "softer inside: {row:?}");
+        assert!(
+            row[26] > 10 && row[37] > 10,
+            "smeared to both sides: {row:?}"
+        );
+        assert!(row[26].abs_diff(row[37]) < 6, "moved once: {row:?}");
+        frame.finish_immediate(&surf).unwrap();
+        drop(surf);
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
     }
 

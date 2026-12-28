@@ -92,7 +92,7 @@ Short, plain, no technical terms. A name has 1 to 4 words, a description 3 to 6 
 ## 3. Recipes
 
 ### A. A setting
-Example to copy: `visualizer_in_player` (switch), `CacheLimitMb` (slider), `SetPerfProfile` (choice).
+Example to copy: `visualizer_in_player` (switch), `CacheLimitMb` (slider), `SetUiDensity` (choice).
 
 **Which page.** One topic, one page. Look: General, Appearance, Wallpaper, Animations, Music. Shell: Dock, Previews, TopBar, Island, Spaces, PowerTools. System: Displays, Notifications, Battery, Performance. Maintenance: Backup, Footprint, Updates. A setting of a widget is not here: it lives in the settings of that widget (recipe D). If another page needs it too, add `group_link_row` there, never a second control.
 

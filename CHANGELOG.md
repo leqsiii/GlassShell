@@ -5,22 +5,39 @@ All notable changes to GlassShell are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Date format of the Top Bar clock** (Settings → TopBar): day, month and weekday as before, day and month, weekday only, or numbers.
+- **Volume on the Dock:** the wheel over an app's icon changes the volume of that app only, and the level shows above the icon.
 - **Pointer motion blur** (Settings → Animations, off by default): a soft trail of the pointer's own picture during fast movement, with length, strength and starting speed. The real pointer is never hidden or delayed. It also works over programs of the administrator, except those Windows keeps in a higher layer, such as Task Manager with "Always on top". Over fullscreen programs and games it has a switch of its own, off by default. With Reduced Motion there is no blur.
 - **Lyrics view:** the lyrics button in the Glass Island, the opened player and the music widget shows large lines in place of the player, and the same button closes them. All lines have one size, long ones wrap, and the sung words fill softly. In the Island and the player a click on a line plays from there, and the wheel reads elsewhere in the song; the lines return to the music after four seconds.
 - **A second lyrics service:** a song without synced lyrics on LRCLIB is looked up on [lrcmux](https://lrcmux.dev). It gets the same data: the title, the artist and the length.
+- **Motion blur of pages:** pages of Launchpad and pages and subpages of the Control Center blur slightly along their way while they move fast, and are sharp when they arrive. Off with Reduced Motion.
 
 ### Changed
+- **One motion for the whole shell:** toggles, tabs, the Settings pages and sidebar, dialogs and the layout indicator use the same five springs as the popups. The Top Bar hides and returns in step with the Dock. The animation speed setting now also covers Launchpad pages, Dock magnification, the Top Bar highlight and tray, and the pulse of the Glass Island.
 - **Glass Island menu:** all five pages (Home, Shelf, Devices, Notifications, Sound) are in one strip of icons, and the open page shows its name. Focus and the microphone stand apart as switches and take a colour while they are on. Pressing the open page again leaves it open. Icons have tooltips, times stand next to the seek bar, the quick actions lost their cards. The open page and the quick actions are as wide as their names, so no language is cut.
+- **Status messages in the Glass Island** (copied text, window actions and the like) show the icon of their kind, and the second line under the title instead of one cut line.
 - **Glass Island notices:** a notification, a device, power or volume change that comes while the Island is open now shows in a small strip inside it, on any page and over the lyrics. Before, it waited until the Island closed or was not shown.
 - **Lyrics:** the page with small lyrics is gone from the Glass Island, the player and the music widget, together with its dots; the lyrics view takes its place.
 - **Dock marks:** the marks under open apps are calmer, without the ring and the glow: a small faint dot for a minimized app, a dot for an open one, an accent capsule for the one in front. They now flow from one into another.
+- **Page dots** in the Control Center, the Start Menu and widget stacks look and move as in Launchpad: a faint dot that stretches into a capsule for the open page. The marks in the Dock and its window previews have the same shape and motion, in the accent color.
+- **Track banner:** calmer, with the cover, the title, the artist and bare buttons; the bar that counted down to its closing is gone. The next track slides in over the last one, the cover and the play button fade into the new ones. It fades away softly, and stays while the player changes tracks.
+- **Track change in the Glass Island:** as in the track banner, the next title and artist slide in over the last ones and the cover fades into the new one, in the small card, the player and the resting pill.
+- **Glass Island cards** (a track, a device, a level, a notification) fade away softly together with their content; before, the content was gone at once. The Island keeps the track while the player changes to the next one. A new track and other cards stay for their full time while the pointer moves over the Top Bar; before, any movement closed them.
 - **Dock:** a first start pins only a few Windows programs: File Explorer, Microsoft Edge, Notepad, Calculator and Settings. A saved Dock stays as it is.
 - **Start Menu:** pinned apps that do not fit move to the next page, and a new page is added when needed. Recent files and folders can be pinned with a right click. An app pinned on another page shows "Unpin".
 - Translated texts are found through a hash index instead of a scan of the whole catalog on every lookup.
+- **No more quality profiles:** GlassShell looks at the processor, the memory and the graphics card at every start and picks the caches, the blur and the live previews itself. On a weak computer the blur is off, and the switch in Settings → Appearance turns it on. The choice is gone from the first setup and from Settings.
+- **Energy saver of Windows** turns the blur off by itself in the Dock, the Top Bar, the Glass Island and the widgets. The switch for it is gone from Settings.
+- **Text size of Windows** (Settings → Accessibility) now changes the text of the whole shell too, up to 125% together with our own text size.
 - With the Top Bar turned off, the tray reader no longer wakes up on a timer.
 - Internal: the largest Top Bar, Glass Island, flyout, Control Center, Dock, Start Menu, widget, banner, Settings, system call and app files are split by topic; both Islands share their device and shelf tabs; unused settings actions, config fields and 165 unused texts are gone.
 
 ### Fixed
+- **Settings no longer come back:** a change in the Dock, the Top Bar or a widget made while Settings or a popup is open is merged with the others. Before, the whole old settings could replace what you had just applied.
+- **Control Center from the standalone Glass Island** opens the details of Wi-Fi, Bluetooth, sound, battery, display and projection, uses your own tiles, and changes the theme at once.
+- **"Stay" in the question about unsaved changes** also cancels the window that was about to open. It no longer appears later, when Settings closes.
+- **While Settings is open,** the shell follows a light or dark change of Windows. Notifications that Windows has shown meanwhile are not shown again, and a wallpaper slideshow does not change several pictures at once afterwards.
+- **Backup:** a failed export now says so, and a finished import too. The tray icon of the Dock follows the language.
 - **Tooltips:** they are as wide as their text, with the text in the middle, in the Top Bar, the Glass Island, the tray, flyouts and the Dock. A long name ends with an ellipsis. A tooltip no longer shows the name of the previous button.
 - **Restore:** if one file cannot be written, all of them go back to what they were. A restore of one category no longer changes the others, and does not start without a safety copy. A failed restore now says so and offers to try again, and the chosen backup is never cleaned up as an old one.
 - **Restore in Settings** keeps your unsaved changes in the other sections and waits while changes are being applied.
@@ -35,6 +52,7 @@ All notable changes to GlassShell are documented in this file.
 - **Settings** fit a small screen at 150% and 200%, and open without reading every backup.
 - **Glass Island** opens while Settings is open, and its Devices tab says "Charging" on mains power.
 - **Full screen**: the Top Bar on every screen hides and returns at once while Settings is open.
+- **Track banner:** a click closes it for good, it leaves when a program goes full screen, a new track that was reported as paused first is no longer missed, and a press taken back by moving away does nothing.
 - **Dock previews** show a pause button while music plays.
 - **Several screens:** after a display change the Windows taskbar no longer stays visible on the second screen, and the Top Bar keeps its space there.
 - **Start Menu** no longer opens with the apps of the Dock already pinned.

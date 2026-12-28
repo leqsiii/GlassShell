@@ -95,35 +95,33 @@ impl NotchIsland {
                 badge.rect,
                 color_with_alpha(fg_primary, 0.85),
             );
-            draw_text_solid(
+            self.swap.draw_lines(
                 surface,
-                &m.title,
-                (glass_core::T_TITLE * ts).min(17.0),
-                FontWeight::SemiBold,
-                TextAlign::Leading,
                 rtl,
-                D2D_RECT_F {
-                    left: tx_l,
-                    top: y + 20.0,
-                    right: tx_r,
-                    bottom: y + 39.0,
-                },
-                fg_primary,
-            );
-            draw_text_solid(
-                surface,
-                &media_artist_display(m),
-                (glass_core::T_SECONDARY * ts).min(13.5),
-                FontWeight::Regular,
-                TextAlign::Leading,
-                rtl,
-                D2D_RECT_F {
-                    left: tx_l,
-                    top: y + 39.0,
-                    right: tx_r,
-                    bottom: y + 56.0,
-                },
-                fg_secondary,
+                &[
+                    (
+                        (glass_core::T_TITLE * ts).min(17.0),
+                        FontWeight::SemiBold,
+                        D2D_RECT_F {
+                            left: tx_l,
+                            top: y + 20.0,
+                            right: tx_r,
+                            bottom: y + 39.0,
+                        },
+                        fg_primary,
+                    ),
+                    (
+                        (glass_core::T_SECONDARY * ts).min(13.5),
+                        FontWeight::Regular,
+                        D2D_RECT_F {
+                            left: tx_l,
+                            top: y + 39.0,
+                            right: tx_r,
+                            bottom: y + 56.0,
+                        },
+                        fg_secondary,
+                    ),
+                ],
             );
             self.hit_rects.push((
                 D2D_RECT_F {

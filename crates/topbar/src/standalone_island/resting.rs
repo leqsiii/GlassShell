@@ -51,8 +51,9 @@ impl StandaloneState {
                 right: x + 24.0,
                 bottom: cy + 12.0,
             };
-            draw_art_raw(
+            draw_cover(
                 surface,
+                &self.swap,
                 &self.art_bitmap,
                 &mut self.cached_art_clip,
                 art_r,
@@ -67,20 +68,20 @@ impl StandaloneState {
             };
             let tr_w = if show_tr { 32.0 } else { 0.0 };
             let title_r = (right_limit - viz_w - tr_w - 6.0).max(x + 24.0);
-            draw_text_solid(
+            self.swap.draw_lines(
                 surface,
-                &m.title,
-                (glass_core::T_SECONDARY * ts).min(13.8),
-                FontWeight::SemiBold,
-                TextAlign::Leading,
                 rtl,
-                D2D_RECT_F {
-                    left: x,
-                    top: pill.top,
-                    right: title_r,
-                    bottom: pill.bottom,
-                },
-                fg_primary,
+                &[(
+                    (glass_core::T_SECONDARY * ts).min(13.8),
+                    FontWeight::SemiBold,
+                    D2D_RECT_F {
+                        left: x,
+                        top: pill.top,
+                        right: title_r,
+                        bottom: pill.bottom,
+                    },
+                    fg_primary,
+                )],
             );
             let mut rx = title_r + 6.0;
             if show_tr && rx + 26.0 <= right_limit {

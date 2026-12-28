@@ -11,6 +11,7 @@ use crate::theme::{
     HAIRLINE_LIGHT,
 };
 use glass_core::design::LIGHT_PILL_ALPHA;
+use glass_core::{logging::log_msg, LogLevel};
 use glass_core::{
     ChromaticEdgeMode, SemanticBadgeTone, SurfaceRole, VisualizerPalette, R_CAPSULE, R_KEYCAP,
 };
@@ -1322,7 +1323,146 @@ pub fn draw_settings_row(
     slot_rect
 }
 
+/// The one mark for state and position: page dots, and under Dock icons and in window previews.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StateMark {
+    pub half_w: f32,
+    pub half_h: f32,
+    pub alpha: f32,
+    /// Share of the accent color, `0..=1`.
+    pub accent: f32,
+    /// Has the soft opposite-tone edge: the Dock lies over any wallpaper.
+    pub keyline: bool,
+}
+
+/// Half width and half height of a dot on its way to the capsule, `t` from 0 to 1.
+fn page_mark_size(t: f32) -> (f32, f32) {
+    use glass_core::design as d;
+    (
+        d::PAGE_MARK_R + (d::PAGE_MARK_ACTIVE_HALF_W - d::PAGE_MARK_R) * t,
+        d::PAGE_MARK_R + (d::PAGE_MARK_ACTIVE_HALF_H - d::PAGE_MARK_R) * t,
+    )
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl StateMark {
+    /// Dock mark at a (possibly in-between) level: 0 nothing, 1 minimized, 2 open, 3 in front.
+    /// From open to in front it stretches exactly as a page dot does.
+    pub fn at_level(level: f32) -> Self {
+        use glass_core::design as d;
+        let appear = level.clamp(0.0, 1.0);
+        let open = (level - 1.0).clamp(0.0, 1.0);
+        let front = smoothstep(level - 2.0);
+        let (half_w, half_h) = page_mark_size(front);
+        let dot = d::PAGE_MARK_R * d::STATE_MARK_SCALE;
+        // How much smaller than an open dot the mark still is.
+        let missing = dot - (d::STATE_MARK_MIN_R * appear + (dot - d::STATE_MARK_MIN_R) * open);
+        Self {
+            half_w: half_w * d::STATE_MARK_SCALE - missing,
+            half_h: half_h * d::STATE_MARK_SCALE - missing,
+            alpha: d::STATE_MARK_MIN_ALPHA * appear
+                + (d::STATE_MARK_ALPHA - d::STATE_MARK_MIN_ALPHA) * open,
+            accent: front,
+            keyline: true,
+        }
+    }
+
+    /// Dot of a page: `shown` is 1 for the page on screen, in between while pages slide.
+    pub fn page(shown: f32, hovered: bool) -> Self {
+        use glass_core::design as d;
+        let t = smoothstep(shown);
+        let (half_w, half_h) = page_mark_size(t);
+        let rest = if hovered {
+            d::PAGE_MARK_HOVER_ALPHA
+        } else {
+            d::PAGE_MARK_ALPHA
+        };
+        Self {
+            half_w,
+            half_h,
+            alpha: rest + (d::PAGE_MARK_ACTIVE_ALPHA - rest) * t,
+            accent: 0.0,
+            keyline: false,
+        }
+    }
+
+    /// The same mark along a vertical row of pages.
+    pub fn vertical(self) -> Self {
+        Self {
+            half_w: self.half_h,
+            half_h: self.half_w,
+            ..self
+        }
+    }
+
+    pub fn scaled(self, scale: f32) -> Self {
+        Self {
+            half_w: self.half_w * scale,
+            half_h: self.half_h * scale,
+            ..self
+        }
+    }
+}
+
+/// Draws `mark` centred on `(x, y)`. The caller's frame must be open.
+pub fn draw_state_mark(
+    surface: &GfxSurface,
+    x: f32,
+    y: f32,
+    mark: StateMark,
+    tokens: &DesignTokens,
+    alpha: f32,
+) -> windows::core::Result<()> {
+    use glass_core::design::{STATE_MARK_KEYLINE, STATE_MARK_KEYLINE_ALPHA};
+    let fill = |spread: f32, color, alpha: f32| -> windows::core::Result<()> {
+        let (half_w, half_h) = (mark.half_w + spread, mark.half_h + spread);
+        let radius = half_w.min(half_h);
+        let brush = surface.get_or_create_brush(color_with_alpha(color, alpha))?;
+        // SAFETY: the caller's frame is open on the surface's device context.
+        unsafe {
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: x - half_w,
+                        top: y - half_h,
+                        right: x + half_w,
+                        bottom: y + half_h,
+                    },
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &brush,
+            );
+        }
+        Ok(())
+    };
+    let ink = if tokens.effects.high_contrast {
+        alpha
+    } else {
+        mark.alpha * alpha
+    };
+    if mark.keyline {
+        fill(
+            STATE_MARK_KEYLINE,
+            contrasting_text_on(tokens.text),
+            STATE_MARK_KEYLINE_ALPHA * ink,
+        )?;
+    }
+    if mark.accent < 1.0 {
+        fill(0.0, tokens.text, ink)?;
+    }
+    if mark.accent > 0.0 {
+        fill(0.0, tokens.accent, mark.accent * alpha)?;
+    }
+    Ok(())
+}
+
 /// Vertical page dots, as on a Smart Stack: `shown` of `count` pages, centred on `(x, y)`.
+/// They move closer together when `max_len` is short.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_page_dots(
     surface: &GfxSurface,
@@ -1330,43 +1470,21 @@ pub fn draw_page_dots(
     y: f32,
     shown: usize,
     count: usize,
-    hovered: bool,
+    max_len: f32,
     tokens: &DesignTokens,
     alpha: f32,
-) {
+) -> windows::core::Result<()> {
     if count < 2 {
-        return;
+        return Ok(());
     }
-    let spacing = 8.5;
-    let top = y - (count - 1) as f32 * spacing * 0.5;
+    let gaps = (count - 1) as f32;
+    let spacing = glass_core::design::PAGE_MARK_STEP.min(max_len / gaps);
+    let top = y - gaps * spacing * 0.5;
     for i in 0..count {
-        let current = i == shown;
-        let color = if current {
-            color_with_alpha(tokens.text, 0.96 * alpha)
-        } else {
-            color_with_alpha(
-                tokens.text_secondary,
-                (if hovered { 0.58 } else { 0.34 }) * alpha,
-            )
-        };
-        let radius = if current { 2.8 } else { 1.9 };
-        if let Ok(brush) = surface.get_or_create_brush(color) {
-            // SAFETY: the caller's frame is open on the surface's device context.
-            unsafe {
-                surface.d2d_ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x,
-                            y: top + i as f32 * spacing,
-                        },
-                        radiusX: radius,
-                        radiusY: radius,
-                    },
-                    &brush,
-                );
-            }
-        }
+        let mark = StateMark::page(if i == shown { 1.0 } else { 0.0 }, false).vertical();
+        draw_state_mark(surface, x, top + i as f32 * spacing, mark, tokens, alpha)?;
     }
+    Ok(())
 }
 
 /// Draws the unified animated toggle switch (`38×20` DIP pill) centered inside `rect` (`Toggle`).
@@ -2870,6 +2988,103 @@ pub fn draw_tooltip_bubble(
     };
     let label_h = (font_size * 2.15).clamp(26.0, 32.0);
     let label_w = tooltip_width(surface.measure_text_width(text, &font), label_h);
+    let Ok(text_b) = surface.get_or_create_brush(tokens.text) else {
+        return;
+    };
+    let Some(tip_rect) = draw_bubble_chrome(surface, center_x, tip_y, label_w, above, tokens, a)
+    else {
+        return;
+    };
+    let _txt_op = GfxSurface::with_brush_opacity(&text_b, a);
+    surface.draw_text_single_line_centered_ellipsis(
+        text,
+        &font,
+        tooltip_text_rect(tip_rect),
+        &text_b,
+    );
+}
+
+/// A tooltip bubble that reads a level: speaker, bar and number. `None` is an app with no sound.
+pub fn draw_level_bubble(
+    surface: &GfxSurface,
+    center_x: f32,
+    tip_y: f32,
+    level: Option<f32>,
+    fill: f32,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    const PAD: f32 = 12.0;
+    const ICON: f32 = 14.0;
+    const BAR_W: f32 = 76.0;
+    const BAR_H: f32 = 4.0;
+    const SPACE: f32 = 8.0;
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.005 {
+        return;
+    }
+    let font_size = tokens.typography.secondary.clamp(11.0, 14.5);
+    let Ok(font) = surface.create_font_ex(font_size, FontWeight::Medium, TextAlign::Center, false)
+    else {
+        return;
+    };
+    // The number keeps the width of "100%", so the bubble does not move while the wheel turns.
+    let value_w = surface.measure_text_width("100%", &font).ceil() + 2.0;
+    let width = PAD * 2.0 + ICON + SPACE + BAR_W + SPACE + value_w;
+    let Some(rect) = draw_bubble_chrome(surface, center_x, tip_y, width, true, tokens, a) else {
+        return;
+    };
+    let cy = (rect.top + rect.bottom) * 0.5;
+    let ink = color_with_alpha(tokens.text, a);
+    let silent = level.is_none_or(|v| v <= 0.001);
+    if let Err(e) =
+        crate::draw_vec_speaker(surface, rect.left + PAD + ICON * 0.5, cy, ICON, ink, silent)
+    {
+        log_msg(LogLevel::Debug, "gfx", &format!("level bubble icon: {e}"));
+    }
+    let bar_left = rect.left + PAD + ICON + SPACE;
+    draw_progress_indicator(
+        surface,
+        D2D_RECT_F {
+            left: bar_left,
+            top: cy - BAR_H * 0.5,
+            right: bar_left + BAR_W,
+            bottom: cy + BAR_H * 0.5,
+        },
+        Some(if level.is_some() { fill } else { 0.0 }),
+        0.0,
+        tokens,
+        a,
+    );
+    let value = level.map_or_else(|| "—".into(), |v| format!("{}%", (v * 100.0).round()));
+    let Ok(text_b) = surface.get_or_create_brush(tokens.text) else {
+        return;
+    };
+    let _txt_op = GfxSurface::with_brush_opacity(&text_b, a);
+    surface.draw_text_single_line_centered_ellipsis(
+        &value,
+        &font,
+        D2D_RECT_F {
+            left: bar_left + BAR_W + SPACE,
+            right: rect.right - PAD,
+            ..rect
+        },
+        &text_b,
+    );
+}
+
+/// Shadow, fill and rim of a tooltip bubble `width` wide; returns where its content goes.
+fn draw_bubble_chrome(
+    surface: &GfxSurface,
+    center_x: f32,
+    tip_y: f32,
+    label_w: f32,
+    above: bool,
+    tokens: &DesignTokens,
+    a: f32,
+) -> Option<D2D_RECT_F> {
+    let font_size = tokens.typography.secondary.clamp(11.0, 14.5);
+    let label_h = (font_size * 2.15).clamp(26.0, 32.0);
     let gap = 5.5_f32;
 
     let canvas_w = (surface.width_px() as f32 * 96.0 / surface.dpi().max(96.0)).max(label_w + 8.0);
@@ -2899,10 +3114,7 @@ pub fn draw_tooltip_bubble(
     };
 
     let Ok(bg_b) = surface.get_or_create_brush(base_fill) else {
-        return;
-    };
-    let Ok(text_b) = surface.get_or_create_brush(tokens.text) else {
-        return;
+        return None;
     };
     let sh_alpha = if tokens.dark { 0.36 } else { 0.14 } * a;
 
@@ -2942,17 +3154,8 @@ pub fn draw_tooltip_bubble(
 
         // Single crisp outer specular rim (no double border, no gloss streak).
         draw_specular_rim(surface, tip_rect, radius, tokens, 0.85 * a);
-
-        {
-            let _txt_op = GfxSurface::with_brush_opacity(&text_b, a);
-            surface.draw_text_single_line_centered_ellipsis(
-                text,
-                &font,
-                tooltip_text_rect(tip_rect),
-                &text_b,
-            );
-        }
     }
+    Some(tip_rect)
 }
 
 /// Draws a unified floating HUD/notification toast pill (`NotificationToast`).
@@ -5097,5 +5300,25 @@ mod tests {
             let delta = 0.48 * (lum(t.text) - lum(t.popover_bg)).abs();
             assert!(delta > 0.2, "dark={dark} delta={delta}");
         }
+    }
+
+    #[test]
+    fn marks_stretch_from_a_dot_into_the_capsule() {
+        let (dot, hovered) = (StateMark::page(0.0, false), StateMark::page(0.0, true));
+        let shown = StateMark::page(1.0, false);
+        assert_eq!(dot.half_w, dot.half_h);
+        assert!(dot.half_w < shown.half_w && dot.alpha < hovered.alpha);
+        assert!((StateMark::page(1.0, true).alpha - shown.alpha).abs() < 0.001);
+        assert_eq!(shown.vertical().half_h, shown.half_w);
+        assert!(shown.half_w + dot.half_w < glass_core::design::PAGE_MARK_STEP);
+
+        // The Dock mark is the page dot at a smaller scale, at every moment of the motion.
+        for t in [0.0, 0.3, 0.7, 1.0] {
+            let (dock, page) = (StateMark::at_level(2.0 + t), StateMark::page(t, false));
+            let small = page.scaled(glass_core::design::STATE_MARK_SCALE);
+            assert!((dock.half_w - small.half_w).abs() < 0.01);
+            assert!((dock.half_h - small.half_h).abs() < 0.01);
+        }
+        assert!(StateMark::at_level(0.0).half_h.abs() < 0.001);
     }
 }

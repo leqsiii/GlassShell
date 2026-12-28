@@ -821,6 +821,8 @@ struct StartState {
     /// Page slide inside Home: 0 when a page has just been switched to, 1 once it has arrived.
     page_spring: Spring,
     page_from: (f32, f32),
+    /// The page that was open before the switch; its dot shrinks while the new one grows.
+    page_prev: usize,
     /// The keyboard's highlight, which glides between items: x, y, width, height.
     pill: [Spring; 4],
     /// The next highlight was chosen with a key, so it is there at once.
@@ -2070,6 +2072,7 @@ fn create_state(
             view_from: (0.0, 0.0),
             page_spring: Spring::new(1.0, morph),
             page_from: (0.0, 0.0),
+            page_prev: 0,
             pill: [Spring::new(0.0, snappy); 4],
             pill_at_once: false,
             pill_alpha: Spring::new(0.0, snappy),

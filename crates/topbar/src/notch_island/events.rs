@@ -162,15 +162,15 @@ impl NotchIsland {
                     return true;
                 }
             }
-            IslandEvent::HudToast { message } => {
+            IslandEvent::HudToast(toast) => {
                 if matches!(self.view, NotchView::Expanded) {
-                    self.show_notice(Notice::Message(message), HUD_TTL);
+                    self.show_notice(Notice::Message(toast), HUD_TTL);
                     return true;
                 }
                 if !matches!(self.view, NotchView::Expanded) {
                     let was_open = self.ext_h.value > 4.0;
                     self.keep_note_for_later();
-                    self.view = NotchView::HudToast { message };
+                    self.view = NotchView::HudToast(toast);
                     self.revert_at = Some(Instant::now() + HUD_TTL);
                     self.retarget();
                     self.trigger_status_replace_pulse(was_open);
@@ -292,6 +292,7 @@ impl NotchIsland {
                 return true;
             }
             IslandEvent::MediaUpdate { track_changed } => {
+                self.swap.follow(media);
                 self.sync_has_active_media(media.map(|m| m.has_track()).unwrap_or(false));
                 if self.show_media
                     && track_changed
@@ -301,6 +302,7 @@ impl NotchIsland {
                     && matches!(self.view, NotchView::Resting | NotchView::HoverPeek)
                 {
                     self.view = NotchView::HoverPeek;
+                    self.hover_leave_at = None;
                     self.revert_at = Some(Instant::now() + MEDIA_GLANCE_TTL);
                     self.retarget();
                     return true;

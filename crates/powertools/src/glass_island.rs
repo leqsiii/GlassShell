@@ -65,6 +65,7 @@ pub const TOP_EDGE_DWELL_MS: u64 = 120;
 /// Top-edge sensor band thickness in DIPs for `StandaloneTop` wake detection.
 pub const TOP_EDGE_ZONE_DIP: f32 = 4.0;
 
+use crate::toast::StatusEventKind;
 use std::time::Duration;
 
 /// An app notification waiting for its turn in the Island.
@@ -307,14 +308,20 @@ impl TopEdgeDwellState {
     }
 }
 
+/// A short status shown by the Island: an icon of its kind, a title and an optional preview line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandToast {
+    pub kind: StatusEventKind,
+    pub title: String,
+    pub subtitle: String,
+}
+
 #[derive(Debug, Clone)]
 pub enum IslandEvent {
     LayoutFlash {
         code: String,
     },
-    HudToast {
-        message: String,
-    },
+    HudToast(IslandToast),
     Notification {
         id: u32,
         app_name: String,
@@ -893,10 +900,12 @@ pub fn glass_island_flash_layout(code: &str, _theme: &ThemeConfig, _rtl: bool) {
     push_event(IslandEvent::LayoutFlash { code: sanitized });
 }
 
-pub fn glass_island_show_toast(message: &str, _theme: &ThemeConfig, _rtl: bool) {
-    push_event(IslandEvent::HudToast {
-        message: message.to_string(),
-    });
+pub fn glass_island_show_toast(kind: StatusEventKind, title: &str, subtitle: &str) {
+    push_event(IslandEvent::HudToast(IslandToast {
+        kind,
+        title: title.to_string(),
+        subtitle: subtitle.to_string(),
+    }));
 }
 
 pub fn glass_island_show_notification(

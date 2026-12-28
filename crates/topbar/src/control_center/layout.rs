@@ -624,7 +624,7 @@ pub(super) fn compute_layout_for_hw(
 
             if p_count > 1 {
                 let dots_cy = y + 10.0;
-                let dot_step = 11.0_f32;
+                let dot_step = glass_core::design::PAGE_MARK_STEP;
                 let total_w = (p_count.saturating_sub(1)) as f32 * dot_step;
                 let start_cx = (width - total_w) * 0.5;
                 for p_idx in 0..p_count {
@@ -632,9 +632,9 @@ pub(super) fn compute_layout_for_hw(
                     pager_dots.push((
                         p_idx,
                         D2D_RECT_F {
-                            left: cx - 5.0,
+                            left: cx - dot_step * 0.5,
                             top: dots_cy - 6.0,
-                            right: cx + 5.0,
+                            right: cx + dot_step * 0.5,
                             bottom: dots_cy + 6.0,
                         },
                     ));

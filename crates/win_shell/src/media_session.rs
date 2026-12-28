@@ -1560,6 +1560,28 @@ pub fn pick_next_media_source(current: &str) {
     poke_active_media_session_monitor();
 }
 
+/// How long the last track stays while the players report none.
+const TRACK_GAP: Duration = Duration::from_millis(1500);
+
+/// Players report no track for a moment between two songs. Returns how much longer the last one is
+/// to be kept, `None` when what the players say now counts.
+fn track_gap_left(
+    last: &Option<MediaTrackInfo>,
+    next: &Option<MediaTrackInfo>,
+    since: &mut Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    let has_track = |t: &Option<MediaTrackInfo>| t.as_ref().is_some_and(MediaTrackInfo::has_track);
+    if has_track(next) || !has_track(last) {
+        *since = None;
+        return None;
+    }
+    let started = *since.get_or_insert(now);
+    TRACK_GAP
+        .checked_sub(now.saturating_duration_since(started))
+        .filter(|left| !left.is_zero())
+}
+
 fn query_smtc_current(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<MediaTrackInfo> {
@@ -2517,6 +2539,7 @@ impl MediaSessionService {
 
                         let mut tracked: Vec<TrackedSessionSub> = Vec::new();
                         let mut last: Option<MediaTrackInfo> = None;
+                        let mut gap_since: Option<Instant> = None;
                         let mut last_sources: Vec<String> = Vec::new();
                         let mut sessions_listed = false;
 
@@ -2577,6 +2600,13 @@ impl MediaSessionService {
                             }
 
                             let next = query_smtc_current(&mgr);
+                            let gap_left =
+                                track_gap_left(&last, &next, &mut gap_since, Instant::now());
+                            let next = if gap_left.is_some() {
+                                last.clone()
+                            } else {
+                                next
+                            };
 
                             // The newest position is always kept; the UI is woken only for
                             // what it cannot work out by itself.
@@ -2597,8 +2627,11 @@ impl MediaSessionService {
                             {
                                 last = next.clone();
                             }
-                            if let Ok(mut guard) = cur_bg.lock() {
-                                *guard = next;
+                            // In a gap the track there is newer than `last`.
+                            if gap_left.is_none() {
+                                if let Ok(mut guard) = cur_bg.lock() {
+                                    *guard = next;
+                                }
                             }
                             if wake_ui && notify_hwnd != 0 {
                                 unsafe {
@@ -2626,7 +2659,12 @@ impl MediaSessionService {
                             if guard.dirty {
                                 continue;
                             }
-                            if fully_event_driven {
+                            if let Some(left) = gap_left {
+                                // Another look when the gap is over, or sooner if a player calls.
+                                drop(wake_bg.1.wait_timeout_while(guard, left, |st| {
+                                    !st.stopped && !st.dirty
+                                }));
+                            } else if fully_event_driven {
                                 drop(wake_bg.1.wait_while(guard, |st| !st.stopped && !st.dirty));
                             } else {
                                 let waited = wake_bg.1.wait_timeout_while(
@@ -2703,6 +2741,32 @@ impl Drop for MediaSessionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_track_is_kept_only_over_a_short_gap() {
+        let song = Some(MediaTrackInfo {
+            title: "Song".into(),
+            ..Default::default()
+        });
+        let untitled = Some(MediaTrackInfo::default());
+        let now = Instant::now();
+        let mut since = None;
+        assert_eq!(
+            track_gap_left(&song, &None, &mut since, now),
+            Some(TRACK_GAP)
+        );
+        let later = now + TRACK_GAP / 2;
+        let left = track_gap_left(&song, &untitled, &mut since, later);
+        assert_eq!(left, Some(TRACK_GAP / 2), "the gap does not start anew");
+        assert_eq!(
+            track_gap_left(&song, &None, &mut since, now + TRACK_GAP),
+            None
+        );
+        // The next song ends the gap, and without a last track there is nothing to keep.
+        assert_eq!(track_gap_left(&song, &song, &mut since, later), None);
+        assert!(since.is_none());
+        assert_eq!(track_gap_left(&None, &None, &mut since, now), None);
+    }
 
     #[test]
     fn one_missing_event_keeps_the_fallback_check() {

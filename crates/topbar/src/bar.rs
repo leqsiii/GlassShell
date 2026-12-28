@@ -7,7 +7,7 @@ mod menus;
 mod render;
 mod window_proc;
 
-use crate::control_center::{show_control_center_with_config, ControlCenterAction};
+use crate::control_center::{open_details, show_control_center_with_config, ControlCenterAction};
 use crate::edit_tray_logic::{
     classify_tray_drop_promoted, compute_edit_zone_rects, compute_neighbor_shift_targets,
     compute_tray_expand_layout, exceeds_edit_drag_threshold, exceeds_tray_drag_threshold,
@@ -15,16 +15,15 @@ use crate::edit_tray_logic::{
 };
 use crate::eq_redraw::{eq_bar_amps, EqPaint, FrameDamage};
 use crate::flyouts::{
-    show_battery_flyout, show_battery_flyout_ex, show_bluetooth_flyout, show_bluetooth_flyout_ex,
-    show_calendar_flyout, show_display_flyout, show_display_flyout_ex, show_layout_flyout,
-    show_media_flyout_with_palette, show_microphone_flyout, show_projection_flyout_ex,
-    show_sound_flyout, show_sound_flyout_ex, show_tray_flyout, show_wifi_flyout,
-    show_wifi_flyout_ex, FlyoutOutcome,
+    show_battery_flyout, show_bluetooth_flyout, show_calendar_flyout, show_display_flyout,
+    show_layout_flyout, show_media_flyout_with_palette, show_microphone_flyout,
+    show_projection_flyout_ex, show_sound_flyout, show_tray_flyout, show_wifi_flyout,
+    FlyoutOutcome,
 };
 use crate::island_drop::{IslandDropCallbacks, IslandDropTarget};
 use crate::media_banner::{
-    destroy_media_banner, hide_media_banner, set_media_banner_visualizer_enabled,
-    show_media_banner_themed, update_media_banner_state,
+    close_media_banner, destroy_media_banner, hide_media_banner,
+    set_media_banner_visualizer_enabled, show_media_banner_themed, update_media_banner_state,
 };
 use crate::notch_island::{NotchActionResult, NotchIsland, NOTCH_MAX_EXT_DIP};
 use crate::popover_manager::{PopoverId, PopoverManager, TRIGGER_TOGGLE_GUARD_MS};
@@ -699,7 +698,7 @@ impl TelemetrySnapshot {
                 lang,
                 tb_cfg.clock_24h,
                 tb_cfg.clock_show_seconds,
-                tb_cfg.clock_show_date,
+                tb_cfg.clock_show_date.then_some(tb_cfg.clock_date_style),
             ),
             layout_code: get_keyboard_layout_code(),
             battery,
@@ -974,6 +973,8 @@ struct TopBarState {
     zones: Vec<HitZone>,
     tick_counter: u32,
     is_fullscreen_hidden: bool,
+    /// A new track has not been announced yet because it does not play.
+    banner_waiting: bool,
     bar_window_hidden: bool,
     backdrop_visible: bool,
     last_fg_hwnd: isize,
@@ -2092,14 +2093,7 @@ impl TopBarState {
     }
 
     fn refresh_energy_saver_state(&mut self, override_state: Option<bool>) -> bool {
-        let next = if !self.config.battery.reduce_effects_on_battery_saver {
-            false
-        } else {
-            match override_state {
-                Some(true) => true,
-                Some(false) | None => is_energy_saver_effective(),
-            }
-        };
+        let next = override_state == Some(true) || is_energy_saver_effective();
         let old_blur = self.effective_blur_enabled();
         let changed = next != self.energy_saver_active;
         self.energy_saver_active = next;
@@ -2498,6 +2492,9 @@ impl TopBarState {
             self.config.general.auto_hide_fullscreen && is_monitor_fullscreen(self.monitor_rect);
         if fullscreen != self.is_fullscreen_hidden {
             self.is_fullscreen_hidden = fullscreen;
+            if fullscreen {
+                hide_media_banner();
+            }
             if fullscreen || !self.config.topbar.enabled {
                 if self.notch.is_open_or_pending() || self.notch.last_applied_rgn.is_some() {
                     self.notch.snap_collapsed();
@@ -2599,7 +2596,7 @@ impl TopBarState {
             {
                 self.trigger_notch_artwork_fetch();
             }
-            if battery_changed && self.config.battery.reduce_effects_on_battery_saver {
+            if battery_changed {
                 let _ = self.refresh_energy_saver_state(None);
             }
             self.update_palette_targets(false);
@@ -2649,7 +2646,9 @@ impl TopBarState {
         let dark = glass_core::adaptive_is_dark(cfg.theme.dark_mode, self.wall_luma);
         let enabled = cfg.topbar.enabled;
         let reserve = cfg.topbar.reserve_work_area;
-        set_tray_maint_interval_ms(cfg.performance.profile.tray_maint_interval_ms());
+        set_tray_maint_interval_ms(
+            glass_core::PerformanceProfile::current().tray_maint_interval_ms(),
+        );
         glass_win_shell::set_tray_reader_bar_enabled(enabled);
         let mon = bar_monitor(&cfg.topbar, self.extra);
         let screen_w = mon.width().max(320);
@@ -2669,11 +2668,7 @@ impl TopBarState {
         glass_powertools::set_glass_island_config_snapshot(self.config.topbar.glass_island.clone());
         self.notch
             .apply_island_config(&self.config.topbar.glass_island);
-        self.energy_saver_active = if self.config.battery.reduce_effects_on_battery_saver {
-            is_energy_saver_effective()
-        } else {
-            false
-        };
+        self.energy_saver_active = is_energy_saver_effective();
         let blur = self.effective_blur_enabled();
         let solid_adapted = self.config.topbar.adaptive_color
             && self.config.topbar.adaptive_disable_glass
@@ -2838,13 +2833,17 @@ fn minimize_target_window(hwnd_val: isize) {
 
 /// Applies a theme picked in Control Center or the Display flyout while that popup stays open.
 /// Call it without holding the flyout, Control Center or `TOPBAR` borrow.
-pub(crate) fn apply_dark_mode_live(next_dark: bool) {
+pub fn apply_dark_mode_live(next_dark: bool) {
     let applied = TOPBAR.with(|c| {
         let Ok(mut guard) = c.try_borrow_mut() else {
             return false;
         };
         let Some(st) = guard.as_mut() else {
-            return false;
+            // Only the standalone Island is on screen.
+            crate::standalone_island::emit_action(
+                crate::standalone_island::StandaloneIslandAction::SetDarkMode(next_dark),
+            );
+            return true;
         };
         st.config.apply_explicit_dark_mode(next_dark);
         let _ = st.config.save();

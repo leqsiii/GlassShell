@@ -29,9 +29,11 @@ pub enum DeviceKind {
 
 impl DevicePresetInput {
     pub fn is_low_spec(&self) -> bool {
-        self.is_software_warp_only
-            || (self.total_ram_mb > 0 && self.total_ram_mb <= 6_144)
-            || self.logical_cores <= 2
+        PerformanceProfile::for_hardware(
+            self.logical_cores,
+            self.total_ram_mb,
+            self.is_software_warp_only,
+        ) == PerformanceProfile::LowResource
     }
 
     pub fn kind(&self) -> DeviceKind {
@@ -41,14 +43,6 @@ impl DevicePresetInput {
             DeviceKind::Laptop
         } else {
             DeviceKind::DesktopPc
-        }
-    }
-
-    pub fn recommended_perf_profile(&self) -> PerformanceProfile {
-        if self.is_low_spec() {
-            PerformanceProfile::LowResource
-        } else {
-            PerformanceProfile::Balanced
         }
     }
 
@@ -72,7 +66,6 @@ pub struct FirstRunPresetSelection {
     pub show_keyboard_layout: bool,
     pub glass_island_enabled: bool,
     pub autostart: bool,
-    pub perf_profile: PerformanceProfile,
 }
 
 impl FirstRunPresetSelection {
@@ -87,7 +80,6 @@ impl FirstRunPresetSelection {
             show_keyboard_layout: input.keyboard_layout_count >= 2,
             glass_island_enabled: false,
             autostart: true,
-            perf_profile: input.recommended_perf_profile(),
         }
     }
 }
@@ -126,10 +118,6 @@ pub fn apply_first_run_preset(
         vis(sel.show_keyboard_layout),
     );
 
-    cfg.performance.profile = sel.perf_profile;
-    if input.is_software_warp_only {
-        cfg.theme.blur_enabled = false;
-    }
     // Sync OS theme on initial setup or when following System; preserve explicit Dark/Light on re-run.
     if !cfg.general.first_run_preset_applied
         || matches!(cfg.theme.mode, None | Some(ThemeMode::System))
@@ -170,7 +158,6 @@ mod tests {
         assert!(!sel.show_bluetooth);
         assert!(!sel.show_keyboard_layout);
         assert!(!sel.glass_island_enabled);
-        assert_eq!(sel.perf_profile, PerformanceProfile::Balanced);
 
         let mut cfg = AppConfig::default();
         let mut mods = TopBarModulesConfig::default_minimal();
@@ -273,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn low_spec_warp_selects_low_resource_and_disables_blur() {
+    fn low_spec_warp_is_a_low_resource_device() {
         let vm = DevicePresetInput {
             has_battery: false,
             has_wifi: false,
@@ -289,12 +276,5 @@ mod tests {
             gpu_name: "WARP".into(),
         };
         assert_eq!(vm.kind(), DeviceKind::LowResource);
-        let sel = FirstRunPresetSelection::from_device(&vm);
-        assert_eq!(sel.perf_profile, PerformanceProfile::LowResource);
-        let mut cfg = AppConfig::default();
-        let mut mods = TopBarModulesConfig::default_minimal();
-        apply_first_run_preset(&mut cfg, &mut mods, &sel, &vm);
-        assert_eq!(cfg.performance.profile, PerformanceProfile::LowResource);
-        assert!(!cfg.theme.blur_enabled);
     }
 }

@@ -247,9 +247,6 @@ pub fn inspect_backup(
             if cur.general.language != cfg.general.language {
                 conflicts.push("general.language".to_string());
             }
-            if cur.performance.profile != cfg.performance.profile {
-                conflicts.push("performance.profile".to_string());
-            }
         }
         return Ok(BackupPreview {
             manifest: BackupManifest {
@@ -300,9 +297,6 @@ pub fn inspect_backup(
         }
         if cur.general.language != cfg.general.language {
             conflicts.push("general.language".to_string());
-        }
-        if cur.performance.profile != cfg.performance.profile {
-            conflicts.push("performance.profile".to_string());
         }
         if cur.dock.pinned_apps != cfg.dock.pinned_apps {
             conflicts.push("dock.pinned_apps".to_string());

@@ -49,7 +49,7 @@ impl LocalDateTime {
     }
 
     pub fn format_topbar_lang(&self, lang: glass_core::UiLang) -> String {
-        self.format_topbar_configured(lang, true, false, true)
+        self.format_topbar_configured(lang, true, false, Some(Default::default()))
     }
 
     /// Formats the TopBar clock according to 12/24h mode, seconds visibility, date visibility, and localization.
@@ -58,7 +58,7 @@ impl LocalDateTime {
         lang: glass_core::UiLang,
         use_24h: bool,
         show_seconds: bool,
-        show_date: bool,
+        date: Option<glass_core::ClockDateStyle>,
     ) -> String {
         let time_str = if use_24h {
             if show_seconds {
@@ -79,9 +79,9 @@ impl LocalDateTime {
             }
         };
 
-        if !show_date {
+        let Some(style) = date else {
             return time_str;
-        }
+        };
 
         let m = (self.month as usize).saturating_sub(1).min(11);
         let d = (self.weekday_idx as usize).min(6);
@@ -104,10 +104,23 @@ impl LocalDateTime {
             }
             _ => (self.month_short, self.weekday_short),
         };
-        match lang {
-            glass_core::UiLang::En => format!("{mon} {} {wd} {time_str}", self.day),
-            _ => format!("{} {mon}, {wd} {time_str}", self.day),
-        }
+        let en = lang == glass_core::UiLang::En;
+        let day_month = if en {
+            format!("{mon} {}", self.day)
+        } else {
+            format!("{} {mon}", self.day)
+        };
+        let date = match style {
+            glass_core::ClockDateStyle::Full if en => format!("{day_month} {wd}"),
+            glass_core::ClockDateStyle::Full => format!("{day_month}, {wd}"),
+            glass_core::ClockDateStyle::DayMonth => day_month,
+            glass_core::ClockDateStyle::Weekday => wd.to_string(),
+            glass_core::ClockDateStyle::Numeric if en => {
+                format!("{}/{}", self.month, self.day)
+            }
+            glass_core::ClockDateStyle::Numeric => format!("{:02}.{:02}", self.day, self.month),
+        };
+        format!("{date} {time_str}")
     }
 }
 

@@ -209,6 +209,7 @@ impl NotchIsland {
             }
             NotchHitAction::Prev => {
                 if let Some(m) = media.filter(|m| m.prev_enabled) {
+                    self.swap.dir = -1.0;
                     control_media_session_async(&m.source_app, MediaControlCmd::Previous);
                 }
                 NotchActionResult::None
@@ -223,6 +224,7 @@ impl NotchIsland {
             NotchHitAction::TimerReset => NotchActionResult::TimerReset,
             NotchHitAction::Next => {
                 if let Some(m) = media.filter(|m| m.next_enabled) {
+                    self.swap.dir = 1.0;
                     control_media_session_async(&m.source_app, MediaControlCmd::Next);
                 }
                 NotchActionResult::None

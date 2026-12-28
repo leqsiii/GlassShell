@@ -1,11 +1,10 @@
 use crate::model::{DockItemKind, DockLayoutMetrics, DockModel};
 use glass_core::{BoundedLruCache, MemoryBudget, PerformanceConfig, SurfaceRole};
-use glass_gfx::contrasting_text_on;
 use glass_gfx::{
     color_from_rgba, color_with_alpha, draw_beat_reactive_rim_duo_intensity,
     draw_calendar_squircle_r, draw_dock_cursor_glint_rim, draw_launchpad_squircle_r,
     draw_search_squircle_r, draw_specular_rim, draw_speech_tooltip_themed, draw_start_squircle_r,
-    resolve_visualizer_duo_colors, DesignTokens, GfxSurface, IconBitmap,
+    draw_state_mark, resolve_visualizer_duo_colors, DesignTokens, GfxSurface, IconBitmap,
 };
 use glass_win_shell::{audio_viz_frame, ComApartmentGuard, LocalDateTime, WindowSnapshot};
 use std::collections::{HashMap, HashSet};
@@ -786,40 +785,7 @@ impl DockRenderer {
                 let mark = model.mark(item);
                 if let Some(mark) = mark.filter(|_| model.config.dock.show_running_indicators) {
                     let cy = metrics.pill_top + metrics.pill_height - 5.2;
-                    let shape = |spread: f32| {
-                        let (half_w, half_h) = (mark.half_w + spread, mark.half_h + spread);
-                        D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: item.layout_cx - half_w,
-                                top: cy - half_h,
-                                right: item.layout_cx + half_w,
-                                bottom: cy + half_h,
-                            },
-                            radiusX: half_h,
-                            radiusY: half_h,
-                        }
-                    };
-                    let fill = |spread: f32, color, alpha: f32| -> Result<()> {
-                        let brush = surface.get_or_create_brush(color_with_alpha(color, alpha))?;
-                        ctx.FillRoundedRectangle(&shape(spread), &brush);
-                        Ok(())
-                    };
-                    let alpha = if tokens.effects.high_contrast {
-                        1.0
-                    } else {
-                        mark.alpha
-                    };
-                    fill(
-                        glass_core::DOCK_MARK_KEYLINE,
-                        contrasting_text_on(tokens.text),
-                        glass_core::DOCK_MARK_KEYLINE_ALPHA * alpha,
-                    )?;
-                    if mark.accent < 1.0 {
-                        fill(0.0, tokens.text, alpha)?;
-                    }
-                    if mark.accent > 0.0 {
-                        fill(0.0, tokens.accent, mark.accent)?;
-                    }
+                    draw_state_mark(surface, item.layout_cx, cy, mark, &tokens, 1.0)?;
                 }
             }
 
@@ -962,7 +928,8 @@ impl DockRenderer {
             // 3. Sheet 02 Liquid Glass Tooltip with downward caret anchored >= 8 DIP above
             //    the current magnified icon top (animated via `SPRING_POPOVER`).
             let alpha = model.tooltip_alpha.value.clamp(0.0, 1.0);
-            if model.config.dock.show_tooltips
+            let note = model.volume_note.as_ref();
+            if (model.config.dock.show_tooltips || note.is_some())
                 && !model.preview_visible
                 && !model.menu_locked
                 && model.drop_hover_x.is_none()
@@ -974,14 +941,27 @@ impl DockRenderer {
                         if !item.label.is_empty() && !item.is_separator() {
                             let arrow_tip_y =
                                 (item.layout_bottom - item.layout_size - 8.0).max(38.0);
-                            let _ = draw_speech_tooltip_themed(
-                                surface,
-                                item.layout_cx,
-                                arrow_tip_y,
-                                &item.label,
-                                &tokens,
-                                alpha,
-                            );
+                            match note.filter(|(id, _)| *id == item.id) {
+                                Some(&(_, level)) => glass_gfx::draw_level_bubble(
+                                    surface,
+                                    item.layout_cx,
+                                    arrow_tip_y,
+                                    level,
+                                    model.volume_fill.value,
+                                    &tokens,
+                                    alpha,
+                                ),
+                                None => {
+                                    let _ = draw_speech_tooltip_themed(
+                                        surface,
+                                        item.layout_cx,
+                                        arrow_tip_y,
+                                        &item.label,
+                                        &tokens,
+                                        alpha,
+                                    );
+                                }
+                            }
                         }
                     }
                 }

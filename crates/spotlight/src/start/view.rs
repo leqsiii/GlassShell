@@ -454,7 +454,9 @@ impl StartState {
         };
         let cx = self.main_w() * 0.5;
         let cy = self.footer_top() - 14.0;
-        let half = (pages.saturating_sub(1) as f32) * 7.0;
+        let step = glass_core::design::PAGE_MARK_STEP;
+        let half = (pages.saturating_sub(1) as f32) * step * 0.5;
+        let arrived = self.page_spring.value;
         let prev = rect(cx - half - 30.0, cy - 11.0, 22.0, 22.0);
         let next = rect(cx + half + 8.0, cy - 11.0, 22.0, 22.0);
         for (target, r, hovered) in [
@@ -482,25 +484,25 @@ impl StartState {
             self.hits.push((r, target));
         }
         for i in 0..pages {
-            let dx = cx + (i as f32 - (pages - 1) as f32 * 0.5) * 14.0;
+            let dx = cx + (i as f32 - (pages - 1) as f32 * 0.5) * step;
             let hovered = self.hover == Some(Target::PageDot(i)) || drag_hover_page == Some(i);
-            let active = i == current;
-            let radius = if active { 4.5 } else { 3.0 };
-            let color = color_with_alpha(
-                self.tokens.text,
-                if active {
-                    1.0
-                } else if hovered {
-                    0.70
-                } else {
-                    0.36
-                },
-            );
-            self.fill(
-                rect(dx - radius, cy - radius, radius * 2.0, radius * 2.0),
-                radius,
-                color,
-            );
+            let shown = if i == current {
+                arrived
+            } else if i == self.page_prev {
+                (1.0 - arrived).max(0.0)
+            } else {
+                0.0
+            };
+            let mark = glass_gfx::StateMark::page(shown, hovered);
+            if let Err(e) =
+                glass_gfx::draw_state_mark(&self.surface, dx, cy, mark, &self.tokens, 1.0)
+            {
+                log_msg(
+                    LogLevel::Warn,
+                    "start",
+                    &format!("Cannot draw page dot: {e}"),
+                );
+            }
             self.hits
                 .push((rect(dx - 9.0, cy - 9.0, 18.0, 18.0), Target::PageDot(i)));
         }

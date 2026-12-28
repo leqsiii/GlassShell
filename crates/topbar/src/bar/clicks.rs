@@ -648,100 +648,49 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                         }
                     });
                 }
+                match open_details(
+                    outcome.action,
+                    anchor_x_px,
+                    anchor_y_px,
+                    awake_cur,
+                    lang,
+                    &theme_cur,
+                ) {
+                    FlyoutOutcome::BackToControlCenter => {
+                        // The Display details have a theme switch too.
+                        if let Some(dark) = TOPBAR.with(|c| {
+                            let guard = c.try_borrow().ok()?;
+                            guard.as_ref().map(|st| st.config.theme.dark_mode)
+                        }) {
+                            theme_cur.dark_mode = dark;
+                        }
+                        continue;
+                    }
+                    FlyoutOutcome::ToggleAwake => {
+                        let next = !awake_cur;
+                        TOPBAR.with(|c| {
+                            if let Ok(mut guard) = c.try_borrow_mut() {
+                                if let Some(st) = guard.as_mut() {
+                                    st.config.powertools.awake = next;
+                                    let _ = st.config.save();
+                                    let cfg = st.config.clone();
+                                    (st.callback)(TopBarAction::ConfigChanged(cfg));
+                                }
+                            }
+                        });
+                    }
+                    FlyoutOutcome::OpenBatterySettings => {
+                        TOPBAR.with(|c| {
+                            if let Ok(mut guard) = c.try_borrow_mut() {
+                                if let Some(st) = guard.as_mut() {
+                                    (st.callback)(TopBarAction::OpenBatterySettings);
+                                }
+                            }
+                        });
+                    }
+                    _ => {}
+                }
                 match outcome.action {
-                    ControlCenterAction::OpenWifi => {
-                        if matches!(
-                            show_wifi_flyout_ex(anchor_x_px, anchor_y_px, lang, &theme_cur, true),
-                            FlyoutOutcome::BackToControlCenter
-                        ) {
-                            continue;
-                        }
-                    }
-                    ControlCenterAction::OpenBluetooth => {
-                        if matches!(
-                            show_bluetooth_flyout_ex(
-                                anchor_x_px,
-                                anchor_y_px,
-                                lang,
-                                &theme_cur,
-                                true
-                            ),
-                            FlyoutOutcome::BackToControlCenter
-                        ) {
-                            continue;
-                        }
-                    }
-                    ControlCenterAction::OpenSound => {
-                        if matches!(
-                            show_sound_flyout_ex(anchor_x_px, anchor_y_px, lang, &theme_cur, true),
-                            FlyoutOutcome::BackToControlCenter
-                        ) {
-                            continue;
-                        }
-                    }
-                    ControlCenterAction::OpenBattery => {
-                        match show_battery_flyout_ex(
-                            anchor_x_px,
-                            anchor_y_px,
-                            awake_cur,
-                            lang,
-                            &theme_cur,
-                            true,
-                        ) {
-                            FlyoutOutcome::BackToControlCenter => continue,
-                            FlyoutOutcome::ToggleAwake => {
-                                let next = !awake_cur;
-                                TOPBAR.with(|c| {
-                                    if let Ok(mut guard) = c.try_borrow_mut() {
-                                        if let Some(st) = guard.as_mut() {
-                                            st.config.powertools.awake = next;
-                                            let _ = st.config.save();
-                                            let cfg = st.config.clone();
-                                            (st.callback)(TopBarAction::ConfigChanged(cfg));
-                                        }
-                                    }
-                                });
-                            }
-                            FlyoutOutcome::OpenBatterySettings => {
-                                TOPBAR.with(|c| {
-                                    if let Ok(mut guard) = c.try_borrow_mut() {
-                                        if let Some(st) = guard.as_mut() {
-                                            (st.callback)(TopBarAction::OpenBatterySettings);
-                                        }
-                                    }
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                    ControlCenterAction::OpenProjection => {
-                        if matches!(
-                            show_projection_flyout_ex(
-                                anchor_x_px,
-                                anchor_y_px,
-                                lang,
-                                &theme_cur,
-                                true
-                            ),
-                            FlyoutOutcome::BackToControlCenter
-                        ) {
-                            continue;
-                        }
-                    }
-                    ControlCenterAction::OpenDisplay => {
-                        if matches!(
-                            show_display_flyout_ex(
-                                anchor_x_px,
-                                anchor_y_px,
-                                lang,
-                                &theme_cur,
-                                true
-                            ),
-                            FlyoutOutcome::BackToControlCenter
-                        ) {
-                            continue;
-                        }
-                    }
                     ControlCenterAction::ToggleTheme => {
                         TOPBAR.with(|c| {
                             if let Ok(mut guard) = c.try_borrow_mut() {
@@ -772,7 +721,7 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                             }
                         });
                     }
-                    ControlCenterAction::None => {}
+                    _ => {}
                 }
                 break;
             }

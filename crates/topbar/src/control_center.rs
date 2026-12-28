@@ -70,10 +70,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-pub use window::{
-    show_control_center, show_control_center_ex, show_control_center_live,
-    show_control_center_with_config,
-};
+pub use window::{open_details, show_control_center_with_config};
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -107,6 +104,8 @@ const NIGHT_LIGHT_POLL_MS: u32 = 750;
 const NIGHT_LIGHT_KEEP: Duration = Duration::from_millis(1800);
 const WM_APP_CC_BRIGHTNESS_READY: u32 = WM_APP + 92;
 const CC_WIDTH_DIP: f32 = 368.0;
+/// How far a subpage slides in, as a share of the width of the panel.
+const SUBPAGE_SLIDE_SHARE: f32 = 0.35;
 const OUTER_PAD: f32 = 18.0;
 const MEDIA_TOP_PAD: f32 = 14.0;
 const MEDIA_BOT_PAD: f32 = 13.0;
@@ -1507,15 +1506,12 @@ impl ControlCenterState {
             // 2. MIDDLE SECTION: Borderless 3x2 Tiles OR Variant 1 Focused Subpage directly on single shell!
             let clip_top = layout.panel_top;
             let clip_bot = layout.sliders_divider_y.unwrap_or(layout.footer_divider_y);
-            ctx.PushAxisAlignedClip(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: clip_top,
-                    right: self.width,
-                    bottom: clip_bot.max(clip_top + 1.0),
-                },
-                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            );
+            let middle = D2D_RECT_F {
+                left: 0.0,
+                top: clip_top,
+                right: self.width,
+                bottom: clip_bot.max(clip_top + 1.0),
+            };
 
             let view_t = self.view_spring.value.clamp(0.0, 1.0);
             let page_t = self.page_spring.value.clamp(-0.15, 1.15);
@@ -1523,11 +1519,17 @@ impl ControlCenterState {
             let sub_alpha = ((view_t - 0.1) * 1.12).clamp(0.0, 1.0);
             let hw = self.hw_flags();
 
-            self.render_tiles(layout, &paint, main_alpha, page_t, hw);
+            // The tiles stand still while a subpage slides, so each blurs by its own speed.
+            self.render_tiles(layout, &paint, main_alpha, page_t, hw, &middle);
 
+            let blur = self.surface.push_motion_blur(
+                -self.view_spring.velocity * self.width * SUBPAGE_SLIDE_SHARE,
+                0.0,
+            );
+            ctx.PushAxisAlignedClip(&middle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             self.render_subview(layout, &paint, sub_alpha, hw, view_t);
-
             ctx.PopAxisAlignedClip();
+            drop(blur);
 
             self.render_sliders(layout, &paint);
 

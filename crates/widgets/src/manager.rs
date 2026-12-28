@@ -1741,11 +1741,7 @@ impl WidgetsController {
             )?;
 
             let power_notify = PowerSettingNotifyGuard::register_energy_saver(coord_hwnd);
-            let energy_saver_active = if config.battery.reduce_effects_on_battery_saver {
-                is_energy_saver_effective()
-            } else {
-                false
-            };
+            let energy_saver_active = is_energy_saver_effective();
             let tokens = build_widget_tokens(&config, energy_saver_active);
             let flipped_tokens = build_flipped_tokens(&config, energy_saver_active);
             let lang = resolve_lang(&config);
@@ -2024,11 +2020,7 @@ pub fn apply_widgets_config_global(config: AppConfig) {
                         != config.topbar.weather.use_fahrenheit
                     || host.config.topbar.weather.saved_cities
                         != config.topbar.weather.saved_cities;
-                host.energy_saver_active = if config.battery.reduce_effects_on_battery_saver {
-                    is_energy_saver_effective()
-                } else {
-                    false
-                };
+                host.energy_saver_active = is_energy_saver_effective();
                 host.tokens = build_widget_tokens(&config, host.energy_saver_active);
                 host.flipped_tokens = build_flipped_tokens(&config, host.energy_saver_active);
                 host.wallpaper = glass_win_shell::wallpaper::desktop_background_thumbnail();

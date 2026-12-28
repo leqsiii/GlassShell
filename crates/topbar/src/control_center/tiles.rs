@@ -10,6 +10,7 @@ impl ControlCenterState {
         main_alpha: f32,
         page_t: f32,
         hw: CcHardwareFlags,
+        clip: &D2D_RECT_F,
     ) {
         let CcPaint {
             shell_rad,
@@ -39,6 +40,10 @@ impl ControlCenterState {
                 b: (accent_c.b + (1.0 - accent_c.b) * 0.14).min(1.0),
                 a: accent_c.a,
             };
+            let blur = self
+                .surface
+                .push_motion_blur(-self.page_spring.velocity * self.width, 0.0);
+            ctx.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             for p_idx in 0..p_count {
                 let dx = (p_idx as f32 - page_t) * page_span;
                 if dx.abs() >= page_span * 1.05 {
@@ -408,30 +413,28 @@ impl ControlCenterState {
                 }
             }
             ctx.SetTransform(&Matrix3x2::identity());
+            ctx.PopAxisAlignedClip();
+            drop(blur);
 
-            // Centered horizontal pagination dots directly BELOW the 6 tiles (`• ·`)
+            // Page dots under the tiles: they stand still, so they stay out of the blur.
+            ctx.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             for &(p_idx, dr) in &layout.pager_dots {
-                let dcx = (dr.left + dr.right) * 0.5;
-                let dcy = (dr.top + dr.bottom) * 0.5;
-                let focus = (1.0 - (p_idx as f32 - page_t).abs()).clamp(0.0, 1.0);
-                let dot_r = 2.6 + focus * 0.4;
-                let dot_c = D2D1_COLOR_F {
-                    r: t.text.r,
-                    g: t.text.g,
-                    b: t.text.b,
-                    a: (0.28 + 0.62 * focus) * a * main_alpha,
-                };
-                if let Ok(db) = self.surface.get_or_create_brush(dot_c) {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: dcx, y: dcy },
-                            radiusX: dot_r,
-                            radiusY: dot_r,
-                        },
-                        &db,
+                let mark = glass_gfx::StateMark::page(
+                    (1.0 - (p_idx as f32 - page_t).abs()).max(0.0),
+                    self.hovered_target == Some(CcHitTarget::PageDot(p_idx)),
+                );
+                let (x, y) = ((dr.left + dr.right) * 0.5, (dr.top + dr.bottom) * 0.5);
+                if let Err(e) =
+                    glass_gfx::draw_state_mark(&self.surface, x, y, mark, t, a * main_alpha)
+                {
+                    glass_core::logging::log_msg(
+                        glass_core::LogLevel::Warn,
+                        "control_center",
+                        &format!("Cannot draw page dot: {e}"),
                     );
                 }
             }
+            ctx.PopAxisAlignedClip();
         }
     }
 }

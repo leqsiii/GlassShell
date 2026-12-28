@@ -40,8 +40,9 @@ impl StandaloneState {
                 right: if rtl { c.right } else { c.left + 38.0 },
                 bottom: c.top + (c.bottom - c.top + 38.0) * 0.5,
             };
-            draw_art_raw(
+            draw_cover(
                 surface,
+                &self.swap,
                 &self.art_bitmap,
                 &mut self.cached_art_clip,
                 art_r,
@@ -54,35 +55,33 @@ impl StandaloneState {
             } else {
                 (art_r.right + 10.0, c.right - 92.0, c.right - 84.0)
             };
-            draw_text_solid(
+            self.swap.draw_lines(
                 surface,
-                &m.title,
-                (glass_core::T_BODY * ts).min(14.5),
-                FontWeight::SemiBold,
-                TextAlign::Leading,
                 rtl,
-                D2D_RECT_F {
-                    left: tl,
-                    top: art_r.top + 2.0,
-                    right: tr,
-                    bottom: art_r.top + 20.0,
-                },
-                fg_primary,
-            );
-            draw_text_solid(
-                surface,
-                &media_artist_display(m),
-                (glass_core::T_CAPTION * ts).min(13.0),
-                FontWeight::Regular,
-                TextAlign::Leading,
-                rtl,
-                D2D_RECT_F {
-                    left: tl,
-                    top: art_r.top + 20.0,
-                    right: tr,
-                    bottom: art_r.bottom,
-                },
-                fg_secondary,
+                &[
+                    (
+                        (glass_core::T_BODY * ts).min(14.5),
+                        FontWeight::SemiBold,
+                        D2D_RECT_F {
+                            left: tl,
+                            top: art_r.top + 2.0,
+                            right: tr,
+                            bottom: art_r.top + 20.0,
+                        },
+                        fg_primary,
+                    ),
+                    (
+                        (glass_core::T_CAPTION * ts).min(13.0),
+                        FontWeight::Regular,
+                        D2D_RECT_F {
+                            left: tl,
+                            top: art_r.top + 20.0,
+                            right: tr,
+                            bottom: art_r.bottom,
+                        },
+                        fg_secondary,
+                    ),
+                ],
             );
             let mid_y = (art_r.top + art_r.bottom) * 0.5;
             let buttons = [

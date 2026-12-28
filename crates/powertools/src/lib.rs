@@ -54,8 +54,9 @@ pub use glass_island::{
     set_glass_island_top_clearance, set_glass_island_transfer_snapshot, set_glass_island_wake_hwnd,
     step_glass_island_frame, IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote,
     IslandNoteQueue, IslandPowerCard, IslandPriority, IslandPriorityQueue, IslandShelfItem,
-    IslandTimerCommand, IslandTimerSnapshot, IslandTransferSnapshot, TopEdgeDwellState,
-    ISLAND_SHELF_MAX_ITEMS, TOP_EDGE_DWELL_MS, TOP_EDGE_ZONE_DIP, WM_APP_ISLAND_EVENT,
+    IslandTimerCommand, IslandTimerSnapshot, IslandToast, IslandTransferSnapshot,
+    TopEdgeDwellState, ISLAND_SHELF_MAX_ITEMS, TOP_EDGE_DWELL_MS, TOP_EDGE_ZONE_DIP,
+    WM_APP_ISLAND_EVENT,
 };
 pub use grab_move::set_grab_move_enabled;
 pub use input_hooks::{reinstall_input_hooks, shutdown_input_hooks};
@@ -65,6 +66,18 @@ pub use layout_indicator::{
     set_layout_indicator_fullscreen_hidden, step_layout_indicator_frame, BannerObstacleSource,
     LayoutIndicatorConfig, WM_APP_CHECK_LAYOUT, WM_APP_LAYOUT_OBSTACLES,
 };
+/// The vector icon of a status kind, shared by the banner and both Islands.
+pub fn draw_status_icon(
+    surface: &glass_gfx::GfxSurface,
+    kind: StatusEventKind,
+    (cx, cy): (f32, f32),
+    size: f32,
+    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    title: &str,
+) {
+    notif_banner::draw_status_kind_icon(surface, kind, cx, cy, size, color, title, false);
+}
+
 pub use notif_banner::{
     align_card_x, apply_generation_guard, banner_surface_and_ink, clear_app_notification_banners,
     compute_status_pill_width_dip, destroy_notification_banners, dismiss_action_offer_banner,

@@ -53,8 +53,9 @@ impl StandaloneState {
                 right: art_l + art_sz + pulse_grow * 0.5,
                 bottom: y + art_sz + pulse_grow * 0.5,
             };
-            draw_art_raw(
+            draw_cover(
                 surface,
+                &self.swap,
                 &self.art_bitmap,
                 &mut self.cached_art_clip,
                 art_r,
@@ -96,35 +97,33 @@ impl StandaloneState {
                 badge.rect,
                 color_with_alpha(fg_primary, 0.85),
             );
-            draw_text_solid(
+            self.swap.draw_lines(
                 surface,
-                &m.title,
-                (glass_core::T_TITLE * ts).min(17.0),
-                FontWeight::SemiBold,
-                TextAlign::Leading,
                 rtl,
-                D2D_RECT_F {
-                    left: tl,
-                    top: y + 20.0,
-                    right: tr,
-                    bottom: y + 39.0,
-                },
-                fg_primary,
-            );
-            draw_text_solid(
-                surface,
-                &media_artist_display(m),
-                (glass_core::T_SECONDARY * ts).min(13.5),
-                FontWeight::Regular,
-                TextAlign::Leading,
-                rtl,
-                D2D_RECT_F {
-                    left: tl,
-                    top: y + 39.0,
-                    right: tr,
-                    bottom: y + 56.0,
-                },
-                fg_secondary,
+                &[
+                    (
+                        (glass_core::T_TITLE * ts).min(17.0),
+                        FontWeight::SemiBold,
+                        D2D_RECT_F {
+                            left: tl,
+                            top: y + 20.0,
+                            right: tr,
+                            bottom: y + 39.0,
+                        },
+                        fg_primary,
+                    ),
+                    (
+                        (glass_core::T_SECONDARY * ts).min(13.5),
+                        FontWeight::Regular,
+                        D2D_RECT_F {
+                            left: tl,
+                            top: y + 39.0,
+                            right: tr,
+                            bottom: y + 56.0,
+                        },
+                        fg_secondary,
+                    ),
+                ],
             );
             self.hit_rects.push((
                 D2D_RECT_F {
@@ -298,8 +297,9 @@ impl StandaloneState {
             .surface
             .push_opacity_layer(self.tab_fade_s.value.clamp(0.0, 1.0), content);
         let art = art_rect(content, paint.rtl);
-        draw_art_raw(
+        draw_cover(
             paint.surface,
+            &self.swap,
             &self.art_bitmap,
             &mut self.cached_art_clip,
             art,

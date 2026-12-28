@@ -48,6 +48,13 @@ pub fn is_windows_transparency_enabled() -> bool {
         .unwrap_or(true)
 }
 
+/// Windows Settings -> Accessibility -> Text size: `1.0` (also when it was never set) to `2.25`.
+pub fn windows_text_scale() -> f32 {
+    let sub = w!(r"Software\Microsoft\Accessibility");
+    read_reg_dword(HKEY_CURRENT_USER, sub, w!("TextScaleFactor"))
+        .map_or(1.0, |pct| pct.clamp(100, 225) as f32 / 100.0)
+}
+
 /// Normalized (`0.0..=1.0`) RGBA snapshot of classic Win32 `GetSysColor` roles used when
 /// Windows High Contrast mode is active.
 #[derive(Debug, Clone, Copy, PartialEq)]

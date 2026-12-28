@@ -229,6 +229,7 @@ fn links_in_the_documents_work() {
     for doc in [
         "docs/PROJECT_CANON.md",
         "docs/DESIGN_CODE.md",
+        "docs/INTERFACE_LOGIC.md",
         "docs/CODEBASE_MAP.md",
         "docs/ARCHITECTURE.md",
         "docs/design/DESIGN.md",
@@ -257,11 +258,12 @@ fn links_in_the_documents_work() {
     }
 }
 
-/// `DESIGN_CODE.md` is followed step by step, so a renamed function or a changed size there sends
+/// `DESIGN_CODE.md` and `INTERFACE_LOGIC.md` are followed step by step, so a renamed function or a changed size there sends
 /// the next feature to the wrong place.
 #[test]
 fn the_design_code_matches_the_source() {
     let doc = read(&repo().join("docs/DESIGN_CODE.md"));
+    let logic = read(&repo().join("docs/INTERFACE_LOGIC.md"));
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
 
     let mut known = BTreeSet::new();
@@ -271,7 +273,8 @@ fn the_design_code_matches_the_source() {
     let mut checked = 0;
     let mut wrong = Vec::new();
     // Every second part is a code block, and in the rest every second part is a code name.
-    for text in doc.split("```").step_by(2) {
+    let texts = [&doc, &logic].map(|d| d.split("```").step_by(2));
+    for text in texts.into_iter().flatten() {
         for quoted in text.split('`').skip(1).step_by(2) {
             if quoted.ends_with(".md") || !quoted.chars().all(|c| is_word(c) || ":.!".contains(c)) {
                 continue;
@@ -287,7 +290,7 @@ fn the_design_code_matches_the_source() {
     assert!(checked > 100, "the search finds nothing");
     assert!(
         wrong.is_empty(),
-        "DESIGN_CODE.md names what the code does not have: {}",
+        "DESIGN_CODE.md or INTERFACE_LOGIC.md names what the code does not have: {}",
         wrong.join(", ")
     );
 

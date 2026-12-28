@@ -389,24 +389,6 @@ pub(super) fn island_mode_tile(p: &PageCtx, i: usize, r: D2D_RECT_F) {
     fill_round(p, pill, (pill.bottom - pill.top) * 0.5, BLACK);
 }
 
-/// One, two or three bars out of three.
-pub(super) fn profile_tile(p: &PageCtx, i: usize, r: D2D_RECT_F) {
-    let m = Mini::new(p, r);
-    let mid = (r.left + r.right) * 0.5;
-    for bar in 0..3 {
-        let h = 12.0 + bar as f32 * 9.0;
-        let left = mid - 20.0 + bar as f32 * 15.0;
-        let rect = D2D_RECT_F {
-            left,
-            top: r.bottom - 13.0 - h,
-            right: left + 10.0,
-            bottom: r.bottom - 13.0,
-        };
-        let color = if bar <= i { m.accent() } else { m.ink(0.18) };
-        fill_round(p, rect, 3.0, color);
-    }
-}
-
 /// The picture at the start of a PowerTools row.
 pub(super) fn draw_tool_lead(p: &PageCtx, row_top: f32, id: &str) {
     let h = toggle_row_h(p.tokens);

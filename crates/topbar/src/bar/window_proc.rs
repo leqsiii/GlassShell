@@ -1503,6 +1503,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
             enum MediaBannerAction {
                 Show(MediaTrackInfo, i32, ThemeConfig),
                 Sync(MediaTrackInfo),
+                Close,
                 None,
             }
             let (action, media_for_bus) = TOPBAR.with(|c| {
@@ -1525,17 +1526,23 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 let suppress_banner = crate::media_banner::should_suppress_media_banner(
                     any_island_on,
                     st.config.topbar.glass_island.show_media,
-                    st.is_fullscreen_hidden,
+                    // The banner opens on the screen of the pointer, which can be another one.
+                    st.is_fullscreen_hidden
+                        || (st.config.general.auto_hide_fullscreen
+                            && is_monitor_fullscreen(glass_gfx::monitor_from_cursor().rect)),
                 );
+                let playing = media_now.as_ref().is_some_and(|m| m.is_playing);
+                let (banner_due, waiting) =
+                    crate::media_banner::banner_due(st.banner_waiting, track_changed, playing);
+                st.banner_waiting = waiting;
                 let banner_act = match media_now {
                     Some(ref track) if track.has_track() => {
                         if !st.is_fullscreen_hidden && st.config.topbar.enabled {
                             if !suppress_banner
-                                && track_changed
+                                && banner_due
                                 && st.config.notifications.enabled
                                 && st.config.notifications.media_toast
                                 && st.config.media.show_track_toast
-                                && track.is_playing
                             {
                                 MediaBannerAction::Show(
                                     track.clone(),
@@ -1549,7 +1556,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                             MediaBannerAction::None
                         }
                     }
-                    _ => MediaBannerAction::None,
+                    _ => MediaBannerAction::Close,
                 };
                 (st.callback)(TopBarAction::MediaChanged(media_opt.clone()));
                 (banner_act, media_opt)
@@ -1562,6 +1569,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 MediaBannerAction::Sync(track) => {
                     update_media_banner_state(&track);
                 }
+                MediaBannerAction::Close => close_media_banner(),
                 MediaBannerAction::None => {}
             }
             LRESULT(0)

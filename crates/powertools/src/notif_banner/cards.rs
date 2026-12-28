@@ -56,7 +56,7 @@ pub(super) fn draw_frosted_banner_shell(
     }
 }
 
-pub(super) fn draw_status_kind_icon(
+pub(crate) fn draw_status_kind_icon(
     surface: &GfxSurface,
     kind: StatusEventKind,
     cx: f32,

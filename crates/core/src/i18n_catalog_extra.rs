@@ -5,6 +5,12 @@ pub(crate) type ExtraEntry = (&'static str, [&'static str; 25]);
 pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     // --- Device extras: ear pause, gamepads, names, charge history ---
     (
+        "clock.date_format",
+        [
+            "Date format", "Формат дати", "Формат даты", "تنسيق التاريخ", "Формат на датата", "日期格式", "日期格式", "Formát data", "Datumnotatie", "Format de la date", "Datumsformat", "Μορφή ημερομηνίας", "Dátumformátum", "Formato data", "日付の形式", "날짜 형식", "Format daty", "Formato da data", "Formato da data", "Formát dátumu", "Formato de fecha", "Datumformat", "รูปแบบวันที่", "Tarih biçimi", "Định dạng ngày",
+        ],
+    ),
+    (
         "notif.ear_pause",
         [
             "Pause when an earbud comes out",
@@ -3243,54 +3249,6 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         ],
     ),
     (
-        "perf.profile",
-        [
-            "Performance Profile", "Профіль продуктивності", "Профиль производительности", "ملف الأداء",
-            "Профил на производителността", "性能配置文件", "效能設定檔", "Profil výkonu",
-            "Prestatieprofiel", "Profil de performances", "Leistungsprofil", "Προφίλ απόδοσης",
-            "Teljesítményprofil", "Profilo prestazioni", "パフォーマンスプロファイル", "성능 프로필",
-            "Profil wydajności", "Perfil de Desempenho", "Perfil de Desempenho",
-            "Profil výkonu", "Perfil de rendimiento", "Prestandaprofil",
-            "โปรไฟล์ประสิทธิภาพ", "Performans Profili", "Cấu hình hiệu năng",
-        ],
-    ),
-    (
-        "perf.low_summary",
-        [
-            "No blur, no live previews", "Без розмиття й живих прев'ю", "Без размытия и живых превью", "بلا تمويه ولا معاينات حية",
-            "Без размиване и живи визуализации", "无模糊，无实时预览", "無模糊，無即時預覽", "Bez rozostření a živých náhledů",
-            "Geen vervaging of livevoorbeelden", "Sans flou ni aperçus en direct", "Ohne Unschärfe und Live-Vorschau", "Χωρίς θόλωση και ζωντανές προεπισκοπήσεις",
-            "Elmosás és élő előnézet nélkül", "Senza sfocatura né anteprime live", "ぼかしとライブプレビューなし", "흐림 및 실시간 미리보기 없음",
-            "Bez rozmycia i podglądów na żywo", "Sem desfoque nem prévias ao vivo", "Sem desfoque nem pré-visualizações", "Bez rozmazania a živých náhľadov",
-            "Sin desenfoque ni vistas en vivo", "Ingen oskärpa, inga livebilder", "ไม่มีเบลอและตัวอย่างสด", "Bulanıklık ve canlı önizleme yok",
-            "Không mờ, không xem trước trực tiếp",
-        ],
-    ),
-    (
-        "perf.balanced_summary",
-        [
-            "Blur and live previews", "Розмиття й живі прев'ю", "Размытие и живые превью", "تمويه ومعاينات حية",
-            "Размиване и живи визуализации", "模糊和实时预览", "模糊與即時預覽", "Rozostření a živé náhledy",
-            "Vervaging en livevoorbeelden", "Flou et aperçus en direct", "Unschärfe und Live-Vorschau", "Θόλωση και ζωντανές προεπισκοπήσεις",
-            "Elmosás és élő előnézet", "Sfocatura e anteprime live", "ぼかしとライブプレビュー", "흐림 및 실시간 미리보기",
-            "Rozmycie i podglądy na żywo", "Desfoque e prévias ao vivo", "Desfoque e pré-visualizações", "Rozmazanie a živé náhľady",
-            "Desenfoque y vistas en vivo", "Oskärpa och livebilder", "เบลอและตัวอย่างสด", "Bulanıklık ve canlı önizleme",
-            "Làm mờ và xem trước trực tiếp",
-        ],
-    ),
-    (
-        "perf.high_summary",
-        [
-            "All effects, faster updates", "Усі ефекти, частіші оновлення", "Все эффекты, частое обновление", "كل المؤثرات وتحديث أسرع",
-            "Всички ефекти, по-често обновяване", "全部效果，更新更快", "全部效果，更新更快", "Všechny efekty, rychlejší aktualizace",
-            "Alle effecten, snellere updates", "Tous les effets, mises à jour rapides", "Alle Effekte, schnellere Updates", "Όλα τα εφέ, ταχύτερη ενημέρωση",
-            "Minden hatás, gyorsabb frissítés", "Tutti gli effetti, aggiornamenti rapidi", "すべての効果、より速い更新", "모든 효과, 더 빠른 갱신",
-            "Wszystkie efekty, szybsze odświeżanie", "Todos os efeitos, atualização rápida", "Todos os efeitos, atualização rápida", "Všetky efekty, rýchlejšie aktualizácie",
-            "Todos los efectos, más actualización", "Alla effekter, snabbare uppdatering", "เอฟเฟกต์ครบ อัปเดตเร็วขึ้น", "Tüm efektler, daha hızlı yenileme",
-            "Đủ hiệu ứng, cập nhật nhanh hơn",
-        ],
-    ),
-    (
         "perf.gpu_title",
         [
             "GPU Acceleration", "Прискорення GPU", "Ускорение GPU", "تسريع GPU",
@@ -3582,30 +3540,6 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
             "Zielony przy ładowaniu, czerwony przy niskim", "Verde ao carregar, vermelho se baixa", "Verde a carregar, vermelho se baixa", "Zelená pri nabíjaní, červená pri nízkom stave",
             "Verde al cargar, rojo si queda poca", "Grön vid laddning, röd vid låg nivå", "เขียวขณะชาร์จ แดงเมื่อแบตต่ำ", "Şarjda yeşil, azalınca kırmızı",
             "Xanh khi sạc, đỏ khi pin yếu",
-        ],
-    ),
-    (
-        "bat.reduce_blur",
-        [
-            "Reduce Blur on Battery Saver", "Вимикати розмиття при економії", "Отключать размытие при экономии", "تقليل التمويه عند توفير البطارية",
-            "Спри замъгляването при икономия", "节电模式下减少模糊效果", "省電模式下減少模糊效果", "Omezit rozostření při úspoře baterie",
-            "Vervaging verminderen bij energiebesparing", "Réduire le flou en économie d'énergie", "Unschärfe im Stromsparmodus reduzieren", "Μείωση θόλωσης στην εξοικονόμηση",
-            "Elmosás csökkentése energiatakarékos módban", "Riduci sfocatura con risparmio batteria", "省電力オン時はぼかしを抑制", "절전 모드에서 블러 줄이기",
-            "Ogranicz rozmycie w trybie oszczędzania", "Reduzir Desfoque na Economia de Bateria", "Reduzir Desfoque na Poupança de Bateria",
-            "Znížiť rozmazanie pri šetrení batérie", "Reducir desenfoque en ahorro de batería", "Minska oskärpa i batterisparläge",
-            "ลดความเบลอเมื่อเปิดประหยัดแบตเตอรี่", "Pil Tasarrufunda Bulanıklığı Azalt", "Giảm làm mờ khi bật Tiết kiệm pin",
-        ],
-    ),
-    (
-        "bat.reduce_blur_desc",
-        [
-            "Disables heavy blur when Battery Saver is active", "Вимикає розмиття в режимі економії", "Отключает размытие в режиме экономии", "يعطل التمويه الثقيل عند تفعيل موفر البطارية",
-            "Изключва тежкото замъгляване при икономия", "Windows 节电模式启用时关闭重度模糊以省电", "Windows 省電模式啟用時關閉重度模糊以省電", "Vypne náročné rozostření při aktivním spořiči",
-            "Schakelt zware vervaging uit bij energiebesparing", "Désactive le flou lourd lorsque l'économiseur est actif", "Deaktiviert rechenintensive Unschärfe im Stromsparmodus", "Απενεργοποιεί τη βαριά θόλωση στην εξοικονόμηση",
-            "Kikapcsolja az erős elmosást takarékos módban", "Disattiva sfocatura pesante con risparmio attivo", "省電力モード作動中は重いぼかしをオフにします", "배터리 절약 활성 시 무거운 블러를 끕니다",
-            "Wyłącza ciężkie rozmycie przy włączonym oszczędzaniu", "Desativa desfoque pesado quando a economia está ativa", "Desativa desfoque pesado quando a poupança está ativa",
-            "Vypne silné rozmazanie pri aktívnom šetriči", "Desactiva desenfoque intenso con el ahorro activo", "Inaktiverar tung oskärpa vid aktivt batterispar",
-            "ปิดการเบลอหนักเมื่อโหมดประหยัดแบตเตอรี่ทำงาน", "Pil Tasarrufu etkinken yoğun bulanıklığı devre dışı bırakır", "Tắt làm mờ nặng khi bật Tiết kiệm pin",
         ],
     ),
     (

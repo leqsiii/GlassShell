@@ -1,8 +1,8 @@
 use glass_core::{concentric_radius, DockConfig, Spring, ThemeConfig, R_COMPACT};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
-    monitor_from_point, os_backdrop_tier, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_specular_rim, monitor_from_point,
+    os_backdrop_tier, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier,
+    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use glass_win_shell::{
     activate_or_toggle_window, close_window, media_next, media_play_pause, media_prev, WindowInfo,
@@ -935,14 +935,6 @@ impl PreviewStripState {
             let Ok(rim_idle) = surface.get_or_create_brush(tokens.border) else {
                 return;
             };
-            let Ok(active_dot_b) = surface.get_or_create_brush(tokens.success) else {
-                return;
-            };
-            let Ok(active_dot_halo_b) =
-                surface.get_or_create_brush(color_with_alpha(tokens.success, 0.24))
-            else {
-                return;
-            };
             // Spandrel mask matching `shell_fill` exactly (written with `D2D1_PRIMITIVE_BLEND_COPY`
             // so it never double-alpha blends over the tray background!) so square 90-degree
             // DWM thumbnail corners never poke past the concentric 10 DIP thumbnail cutout.
@@ -961,9 +953,6 @@ impl PreviewStripState {
                 return;
             };
             let Ok(text_sec_b) = surface.get_or_create_brush(tokens.text_secondary) else {
-                return;
-            };
-            let Ok(muted_b) = surface.get_or_create_brush(tokens.muted) else {
                 return;
             };
             let Ok(white_b) = surface.get_or_create_brush(D2D1_COLOR_F {
@@ -1154,41 +1143,22 @@ impl PreviewStripState {
                 // Clean compact header sitting directly on the neutral crystal shell:
                 // status dot + title + circular frosted hover close `×` (Sheet 07 Card 7D).
                 let hdr_cy = cr.top + hdr_h * 0.5;
-                let dot_x = cr.left + 8.0;
-                if win.is_active {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: dot_x,
-                                y: hdr_cy,
-                            },
-                            radiusX: 4.4,
-                            radiusY: 4.4,
-                        },
-                        &active_dot_halo_b,
-                    );
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: dot_x,
-                                y: hdr_cy,
-                            },
-                            radiusX: 2.8,
-                            radiusY: 2.8,
-                        },
-                        &active_dot_b,
-                    );
+                // The same mark as under the Dock icon: in front, open or minimized.
+                let level = if win.is_active {
+                    3.0
+                } else if win.is_minimized {
+                    1.0
                 } else {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: dot_x,
-                                y: hdr_cy,
-                            },
-                            radiusX: 2.2,
-                            radiusY: 2.2,
-                        },
-                        &muted_b,
+                    2.0
+                };
+                let mark = glass_gfx::StateMark::at_level(level);
+                if let Err(e) =
+                    glass_gfx::draw_state_mark(surface, cr.left + 10.0, hdr_cy, mark, &tokens, 1.0)
+                {
+                    glass_core::logging::log_msg(
+                        glass_core::LogLevel::Warn,
+                        "dock",
+                        &format!("Cannot draw the window mark: {e}"),
                     );
                 }
 
@@ -1198,9 +1168,9 @@ impl PreviewStripState {
                     cr.right - 6.0
                 };
                 let title_rect = D2D_RECT_F {
-                    left: cr.left + 17.0,
+                    left: cr.left + 21.0,
                     top: cr.top,
-                    right: title_right.max(cr.left + 22.0),
+                    right: title_right.max(cr.left + 26.0),
                     bottom: cr.top + hdr_h,
                 };
                 let short: String = if win.title.chars().count() > 44 {

@@ -422,12 +422,7 @@ fn emit_system_status_inner(
             } else if payload.kind == StatusEventKind::Layout {
                 glass_island_flash_layout(title, payload.theme, rtl);
             } else {
-                let text = if subtitle.is_empty() {
-                    title.to_string()
-                } else {
-                    format!("{title} · {subtitle}")
-                };
-                glass_island_show_toast(&text, payload.theme, rtl);
+                glass_island_show_toast(payload.kind, title, subtitle);
             }
         }
         NotificationRouteTarget::BannerStatusSlot => {

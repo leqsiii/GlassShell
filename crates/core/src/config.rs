@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::{self};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 static UNINSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
@@ -28,7 +29,8 @@ fn save_state() -> std::sync::MutexGuard<'static, SaveState> {
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// How much the shell may spend. Not a setting: it follows the hardware, see [`Self::current`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PerformanceProfile {
     LowResource,
     #[default]
@@ -36,20 +38,31 @@ pub enum PerformanceProfile {
     HighQuality,
 }
 
+static HARDWARE_PROFILE: OnceLock<PerformanceProfile> = OnceLock::new();
+
 impl PerformanceProfile {
-    pub fn effective_blur(self, blur_enabled: bool, battery_saver: bool) -> bool {
-        if !blur_enabled || battery_saver {
-            return false;
+    /// 16 GB of RAM, less what an integrated GPU keeps for itself.
+    const HIGH_RAM_MB: u64 = 14_000;
+
+    /// The profile for a computer. `ram_mb` is `0` when it is not known.
+    pub fn for_hardware(logical_cores: usize, ram_mb: u64, software_gpu: bool) -> Self {
+        if software_gpu || logical_cores <= 2 || (1..=6_144).contains(&ram_mb) {
+            Self::LowResource
+        } else if logical_cores >= 8 && ram_mb >= Self::HIGH_RAM_MB {
+            Self::HighQuality
+        } else {
+            Self::Balanced
         }
-        !matches!(self, Self::LowResource)
     }
 
-    pub fn telemetry_interval_ms(self) -> u32 {
-        match self {
-            Self::LowResource => 2000,
-            Self::Balanced => 1000,
-            Self::HighQuality => 500,
-        }
+    /// Stores the profile of this computer, once at startup.
+    pub fn set_current(profile: Self) {
+        let _ = HARDWARE_PROFILE.set(profile);
+    }
+
+    /// The profile of this computer, `Balanced` until the hardware was looked at.
+    pub fn current() -> Self {
+        HARDWARE_PROFILE.get().copied().unwrap_or_default()
     }
 
     pub fn tray_maint_interval_ms(self) -> u32 {
@@ -144,6 +157,18 @@ pub enum DockGlintStyle {
     Fade,
 }
 
+/// What the date before the Top Bar clock is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockDateStyle {
+    /// Day, month and weekday.
+    #[default]
+    Full,
+    DayMonth,
+    Weekday,
+    Numeric,
+}
+
 /// Color palette driving audio-reactive visualizers and beat rims (`DESIGN.md` §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -224,8 +249,6 @@ pub struct MemoryBudget {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PerformanceConfig {
-    #[serde(default)]
-    pub profile: PerformanceProfile,
     #[serde(default = "default_true")]
     pub hardware_acceleration: bool,
     #[serde(default = "default_cache_limit_mb")]
@@ -239,7 +262,6 @@ fn default_cache_limit_mb() -> u32 {
 impl Default for PerformanceConfig {
     fn default() -> Self {
         Self {
-            profile: PerformanceProfile::Balanced,
             hardware_acceleration: true,
             cache_limit_mb: default_cache_limit_mb(),
         }
@@ -248,25 +270,29 @@ impl Default for PerformanceConfig {
 
 impl PerformanceConfig {
     pub fn memory_budget(&self) -> MemoryBudget {
+        self.memory_budget_for(PerformanceProfile::current())
+    }
+
+    fn memory_budget_for(&self, profile: PerformanceProfile) -> MemoryBudget {
         let total_limit_bytes = (self.cache_limit_mb.clamp(8, 256) as usize) * 1024 * 1024;
-        let dock_bytes_cap = match self.profile {
+        let dock_bytes_cap = match profile {
             PerformanceProfile::LowResource => 3 * 1024 * 1024,
             PerformanceProfile::Balanced => 8 * 1024 * 1024,
             PerformanceProfile::HighQuality => 16 * 1024 * 1024,
         };
-        let lp_bytes_cap = match self.profile {
+        let lp_bytes_cap = match profile {
             PerformanceProfile::LowResource => 2 * 1024 * 1024,
             PerformanceProfile::Balanced => 4 * 1024 * 1024,
             PerformanceProfile::HighQuality => 8 * 1024 * 1024,
         };
         let (lp_entries, spotlight_entries, icon_px, art_px, media_sessions, ttl_secs) =
-            match self.profile {
+            match profile {
                 PerformanceProfile::LowResource => (40, 24, 96, 96, 2, 120),
                 PerformanceProfile::Balanced => (64, 40, 128, 128, 4, 300),
                 PerformanceProfile::HighQuality => (128, 64, 192, 160, 6, 600),
             };
         MemoryBudget {
-            dock_icon_max_entries: self.profile.max_icon_cache(),
+            dock_icon_max_entries: profile.max_icon_cache(),
             dock_icon_max_bytes: dock_bytes_cap.min(total_limit_bytes / 4),
             launchpad_raw_icon_max_entries: lp_entries,
             launchpad_raw_icon_max_bytes: lp_bytes_cap.min(total_limit_bytes / 4),
@@ -943,8 +969,6 @@ pub struct BatteryConfig {
     pub colorize_icon: bool,
     #[serde(default = "default_low_battery_alert_pct")]
     pub low_battery_alert_pct: u8,
-    #[serde(default)]
-    pub reduce_effects_on_battery_saver: bool,
 }
 
 impl BatteryConfig {
@@ -985,7 +1009,6 @@ impl Default for BatteryConfig {
             display_mode: Some(BatteryDisplayMode::IconAndPercent),
             colorize_icon: true,
             low_battery_alert_pct: default_low_battery_alert_pct(),
-            reduce_effects_on_battery_saver: false,
         }
     }
 }
@@ -1835,6 +1858,8 @@ pub struct TopBarConfig {
     #[serde(default = "default_true")]
     pub clock_show_date: bool,
     #[serde(default)]
+    pub clock_date_style: ClockDateStyle,
+    #[serde(default)]
     pub tray_pin_overrides: HashMap<String, bool>,
     #[serde(default)]
     pub weather: WeatherConfig,
@@ -1917,6 +1942,10 @@ pub struct ThemeConfig {
     pub border_opacity: f32,
     #[serde(default = "default_true")]
     pub blur_enabled: bool,
+    /// The same choice on a low-spec computer, where the blur is off until it is asked for. It is
+    /// a field of its own because every config made before holds `blur_enabled = true`.
+    #[serde(default)]
+    pub blur_enabled_low_spec: bool,
     #[serde(default = "default_accent_color")]
     pub accent_color: [f32; 4],
     #[serde(default)]
@@ -1946,6 +1975,22 @@ pub struct ThemeConfig {
 pub const MAX_RECENT_ACCENTS: usize = 5;
 
 impl ThemeConfig {
+    /// The blur switch of Settings on a computer with this profile.
+    pub fn blur_choice(&self, profile: PerformanceProfile) -> bool {
+        match profile {
+            PerformanceProfile::LowResource => self.blur_enabled_low_spec,
+            _ => self.blur_enabled,
+        }
+    }
+
+    pub fn toggle_blur_choice(&mut self, profile: PerformanceProfile) {
+        let choice = match profile {
+            PerformanceProfile::LowResource => &mut self.blur_enabled_low_spec,
+            _ => &mut self.blur_enabled,
+        };
+        *choice = !*choice;
+    }
+
     pub fn effective_radius_scale(&self) -> f32 {
         clamp_finite_f32(self.radius_scale, 0.35, 1.50, default_radius_scale())
     }
@@ -2292,6 +2337,7 @@ impl Default for TopBarConfig {
             cursor_light: true,
             clock_24h: true,
             clock_show_seconds: false,
+            clock_date_style: ClockDateStyle::Full,
             clock_show_date: true,
             tray_pin_overrides: HashMap::new(),
             weather: WeatherConfig::default(),
@@ -2307,6 +2353,7 @@ impl Default for ThemeConfig {
             glass_opacity: default_glass_opacity(),
             border_opacity: default_border_opacity(),
             blur_enabled: true,
+            blur_enabled_low_spec: false,
             accent_color: default_accent_color(),
             ui_density: UiDensity::Comfortable,
             text_scale: default_text_scale(),
@@ -2493,14 +2540,33 @@ impl AppConfig {
             .collect()
     }
 
-    /// Returns whether glass blur should be active right now, combining the user's
-    /// `theme.blur_enabled` preference, the active `PerformanceProfile`, and the
-    /// optional `battery.reduce_effects_on_battery_saver` override.
+    /// Whether glass blur should be active right now: the choice of the user, unless the energy
+    /// saver of Windows is on, which always turns it off.
     pub fn effective_blur(&self, energy_saver_active: bool) -> bool {
-        let disable_for_saver = self.battery.reduce_effects_on_battery_saver && energy_saver_active;
-        self.performance
-            .profile
-            .effective_blur(self.theme.blur_enabled, disable_for_saver)
+        !energy_saver_active && self.theme.blur_choice(PerformanceProfile::current())
+    }
+
+    /// This config with what a part of the shell changed in its own copy: every value that differs
+    /// between `base` (the copy before) and `changed` (the copy after). A copy can be older than
+    /// this config, so taking it whole would undo what others have changed since.
+    pub fn with_changes(&self, base: &Self, changed: &Self) -> Self {
+        let merged = (|| {
+            let mut merged = toml::Table::try_from(self).ok()?;
+            merge_changed_keys(
+                &mut merged,
+                &toml::Table::try_from(base).ok()?,
+                &toml::Table::try_from(changed).ok()?,
+            );
+            merged.try_into().ok()
+        })();
+        merged.unwrap_or_else(|| {
+            crate::logging::log_msg(
+                LogLevel::Error,
+                "config",
+                "A change could not be merged, the whole copy is used",
+            );
+            changed.clone()
+        })
     }
 
     pub fn diff(&self, other: &AppConfig) -> ConfigChangeSet {
@@ -3141,6 +3207,29 @@ impl AppConfig {
     }
 }
 
+/// Lists count as one value: their order matters.
+fn merge_changed_keys(into: &mut toml::Table, base: &toml::Table, changed: &toml::Table) {
+    for (key, new) in changed {
+        let old = base.get(key);
+        if old == Some(new) {
+            continue;
+        }
+        match (into.get_mut(key), old, new) {
+            (
+                Some(toml::Value::Table(into)),
+                Some(toml::Value::Table(old)),
+                toml::Value::Table(new),
+            ) => merge_changed_keys(into, old, new),
+            _ => {
+                into.insert(key.clone(), new.clone());
+            }
+        }
+    }
+    for key in base.keys().filter(|key| !changed.contains_key(*key)) {
+        into.remove(key);
+    }
+}
+
 fn schema_version_of(raw: &toml::Value) -> i64 {
     raw.get("schema_version")
         .and_then(|v| v.as_integer())
@@ -3233,7 +3322,6 @@ mod tests {
         cfg.theme.dark_mode = false;
         cfg.theme.mode = Some(ThemeMode::Light);
         cfg.general.autostart = true;
-        cfg.performance.profile = PerformanceProfile::LowResource;
         cfg.animations.reduced_motion = true;
 
         let tmp = std::env::temp_dir().join("glass_shell_test_backup.toml");
@@ -3247,7 +3335,6 @@ mod tests {
         assert!(!loaded.theme.dark_mode);
         assert_eq!(loaded.theme.resolved_mode(), ThemeMode::Light);
         assert!(loaded.general.autostart);
-        assert_eq!(loaded.performance.profile, PerformanceProfile::LowResource);
         assert!(loaded.animations.reduced_motion);
         assert_eq!(loaded.schema_version, CONFIG_SCHEMA_VERSION);
     }
@@ -3323,21 +3410,44 @@ clock_centered = true
         assert!(parsed.battery.show_percentage);
         assert!(parsed.battery.colorize_icon);
         assert_eq!(parsed.battery.low_battery_alert_pct, 20);
-        assert!(!parsed.battery.reduce_effects_on_battery_saver);
-        assert_eq!(parsed.performance.profile, PerformanceProfile::Balanced);
         assert!(!parsed.privacy.telemetry_enabled);
         assert_eq!(parsed.updates.repo_owner, "leqsiii");
     }
 
     #[test]
+    fn performance_profile_follows_the_hardware() {
+        use PerformanceProfile as P;
+        assert_eq!(P::for_hardware(16, 32_768, false), P::HighQuality);
+        assert_eq!(P::for_hardware(8, 15_700, false), P::HighQuality);
+        assert_eq!(P::for_hardware(16, 8_192, false), P::Balanced);
+        assert_eq!(P::for_hardware(4, 32_768, false), P::Balanced);
+        assert_eq!(P::for_hardware(16, 0, false), P::Balanced);
+        assert_eq!(P::for_hardware(16, 32_768, true), P::LowResource);
+        assert_eq!(P::for_hardware(2, 32_768, false), P::LowResource);
+        assert_eq!(P::for_hardware(8, 4_096, false), P::LowResource);
+
+        // A saved choice of an older version is ignored.
+        let old: PerformanceConfig =
+            toml::from_str("profile = \"LowResource\"\ncache_limit_mb = 32").unwrap();
+        assert_eq!(old.cache_limit_mb, 32);
+    }
+
+    #[test]
+    fn low_spec_blur_is_off_until_it_is_asked_for() {
+        use PerformanceProfile as P;
+        // An older config, with the blur on.
+        let mut theme: ThemeConfig = toml::from_str("blur_enabled = true").unwrap();
+        assert!(theme.blur_choice(P::Balanced) && theme.blur_choice(P::HighQuality));
+        assert!(!theme.blur_choice(P::LowResource));
+
+        theme.toggle_blur_choice(P::LowResource);
+        assert!(theme.blur_choice(P::LowResource));
+        theme.toggle_blur_choice(P::Balanced);
+        assert!(!theme.blur_choice(P::Balanced) && theme.blur_choice(P::LowResource));
+    }
+
+    #[test]
     fn performance_profiles_enforce_real_limits() {
-        assert!(!PerformanceProfile::LowResource.effective_blur(true, false));
-        assert!(PerformanceProfile::Balanced.effective_blur(true, false));
-        assert!(!PerformanceProfile::HighQuality.effective_blur(true, true));
-        assert!(
-            PerformanceProfile::LowResource.telemetry_interval_ms()
-                > PerformanceProfile::HighQuality.telemetry_interval_ms()
-        );
         assert!(!PerformanceProfile::LowResource.allow_live_previews(true));
         assert!(PerformanceProfile::Balanced.allow_live_previews(true));
     }
@@ -3346,50 +3456,19 @@ clock_centered = true
     fn app_config_effective_blur_respects_energy_saver_direction() {
         let mut cfg = AppConfig::default();
         cfg.theme.blur_enabled = true;
-        cfg.performance.profile = PerformanceProfile::Balanced;
-        cfg.battery.reduce_effects_on_battery_saver = false;
         assert!(cfg.effective_blur(false));
-        assert!(cfg.effective_blur(true));
-
-        cfg.battery.reduce_effects_on_battery_saver = true;
-        assert!(
-            cfg.effective_blur(false),
-            "with Energy Saver OFF, blur MUST stay ON even when reduce_effects_on_battery_saver is enabled"
-        );
-        assert!(
-            !cfg.effective_blur(true),
-            "with Energy Saver ON, blur MUST turn OFF when reduce_effects_on_battery_saver is enabled"
-        );
+        assert!(!cfg.effective_blur(true));
 
         cfg.theme.blur_enabled = false;
         assert!(!cfg.effective_blur(false));
         assert!(!cfg.effective_blur(true));
-
-        cfg.theme.blur_enabled = true;
-        cfg.performance.profile = PerformanceProfile::LowResource;
-        assert!(!cfg.effective_blur(false));
     }
 
     #[test]
     fn memory_budget_scales_with_profile_and_cache_limit() {
-        let low = PerformanceConfig {
-            profile: PerformanceProfile::LowResource,
-            cache_limit_mb: 64,
-            ..Default::default()
-        }
-        .memory_budget();
-        let bal = PerformanceConfig {
-            profile: PerformanceProfile::Balanced,
-            cache_limit_mb: 64,
-            ..Default::default()
-        }
-        .memory_budget();
-        let hi = PerformanceConfig {
-            profile: PerformanceProfile::HighQuality,
-            cache_limit_mb: 64,
-            ..Default::default()
-        }
-        .memory_budget();
+        let low = PerformanceConfig::default().memory_budget_for(PerformanceProfile::LowResource);
+        let bal = PerformanceConfig::default().memory_budget_for(PerformanceProfile::Balanced);
+        let hi = PerformanceConfig::default().memory_budget_for(PerformanceProfile::HighQuality);
 
         assert!(low.dock_icon_max_entries < bal.dock_icon_max_entries);
         assert!(bal.dock_icon_max_entries < hi.dock_icon_max_entries);
@@ -3398,11 +3477,10 @@ clock_centered = true
         assert!(low.media_artwork_max_px < bal.media_artwork_max_px);
 
         let tight = PerformanceConfig {
-            profile: PerformanceProfile::HighQuality,
             cache_limit_mb: 8,
             ..Default::default()
         }
-        .memory_budget();
+        .memory_budget_for(PerformanceProfile::HighQuality);
         assert!(tight.dock_icon_max_bytes < hi.dock_icon_max_bytes);
         assert!(tight.launchpad_raw_icon_max_bytes < hi.launchpad_raw_icon_max_bytes);
     }
@@ -4345,5 +4423,31 @@ mod island_screen_tests {
         assert_eq!(IslandScreen::Screen(3).pick(&[0, 1], 0), vec![0]);
         assert_eq!(IslandScreen::Main.pick(&[1], 0), vec![1]);
         assert!(IslandScreen::All.pick(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn a_change_of_an_old_copy_keeps_what_others_changed() {
+        let mut base = super::AppConfig::default();
+        base.topbar
+            .tray_pin_overrides
+            .insert("left alone".into(), true);
+        base.topbar.tray_pin_overrides.insert("gone".into(), true);
+
+        // The bar still has the old copy.
+        let mut from_bar = base.clone();
+        from_bar.powertools.awake = !base.powertools.awake;
+        from_bar.topbar.tray_pin_overrides.remove("gone");
+
+        // Settings have been applied in the meantime.
+        let mut live = base.clone();
+        live.dock.icon_size = 61.3;
+        live.powertools.grab_and_move = !base.powertools.grab_and_move;
+        live.general.language = "uk".into();
+
+        let mut expected = live.clone();
+        expected.powertools.awake = from_bar.powertools.awake;
+        expected.topbar.tray_pin_overrides.remove("gone");
+        assert!(live.with_changes(&base, &from_bar) == expected);
+        assert!(live.with_changes(&base, &base) == live);
     }
 }

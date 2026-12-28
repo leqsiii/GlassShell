@@ -172,10 +172,11 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
                             if st.visible && st.art_key == key {
                                 st.art_accent =
                                     crate::media_banner::extract_cover_accent_bgra(aw, ah, &pixels);
-                                st.art_bitmap = st
+                                let cover = st
                                     .surface
                                     .as_ref()
                                     .and_then(|s| s.create_icon_bitmap(aw, ah, &pixels).ok());
+                                st.swap.set_cover(&mut st.art_bitmap, cover);
                                 st.art_retry_after = None;
                                 st.render();
                             }

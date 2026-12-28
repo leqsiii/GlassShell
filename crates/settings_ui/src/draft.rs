@@ -4,9 +4,9 @@ use crate::model::{SettingsTab, SliderKind};
 use glass_core::WinKeyTarget;
 use glass_core::{
     AppConfig, ConfigChangeSet, DockGlintStyle, DockMonitorMode, GlassIslandMode, LogLevel,
-    NotificationBannerPosition, PerformanceProfile, SplitCenter, ThemeMode, TopBarModulesConfig,
-    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperConfig,
-    WallpaperFit, WallpaperMode,
+    NotificationBannerPosition, SplitCenter, ThemeMode, TopBarModulesConfig, TopBarMonitorMode,
+    UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperConfig, WallpaperFit,
+    WallpaperMode,
 };
 use glass_gfx::ApplyBarState;
 use glass_win_shell::{BatteryDetails, PowerMode, WindowsTaskbarSettings};
@@ -1133,6 +1133,25 @@ impl SettingsDraftManager {
             old_c.topbar.clock_show_date,
             new_c.topbar.clock_show_date,
         );
+        if old_c.topbar.clock_date_style != new_c.topbar.clock_date_style {
+            // Each choice is named by what the bar shows for it.
+            let sample = |style| {
+                glass_win_shell::LocalDateTime::now().format_topbar_configured(
+                    lang,
+                    true,
+                    false,
+                    Some(style),
+                )
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::TopBar,
+                setting_id: "topbar.clock_date_style",
+                label_key: "clock.date_format",
+                old_value: sample(old_c.topbar.clock_date_style),
+                new_value: sample(new_c.topbar.clock_date_style),
+                requires_restart: false,
+            });
+        }
         push_bool!(
             SettingsTab::TopBar,
             "topbar.global_menu",
@@ -1448,8 +1467,12 @@ impl SettingsDraftManager {
             SettingsTab::Appearance,
             "app.blur",
             "app_cfg.blur",
-            old_c.theme.blur_enabled,
-            new_c.theme.blur_enabled,
+            old_c
+                .theme
+                .blur_choice(glass_core::PerformanceProfile::current()),
+            new_c
+                .theme
+                .blur_choice(glass_core::PerformanceProfile::current()),
         );
         push_slider!(
             SettingsTab::Appearance,
@@ -1660,16 +1683,6 @@ impl SettingsDraftManager {
         }
 
         // Performance
-        if old_c.performance.profile != new_c.performance.profile {
-            items.push(DraftChangeItem {
-                tab: SettingsTab::Performance,
-                setting_id: "perf.profile",
-                label_key: "perf.profile",
-                old_value: fmt_perf_profile(old_c.performance.profile, lang),
-                new_value: fmt_perf_profile(new_c.performance.profile, lang),
-                requires_restart: false,
-            });
-        }
         if old_c.performance.hardware_acceleration != new_c.performance.hardware_acceleration {
             items.push(DraftChangeItem {
                 tab: SettingsTab::Performance,
@@ -1757,13 +1770,6 @@ impl SettingsDraftManager {
             "bat.colorize",
             old_c.battery.colorize_icon,
             new_c.battery.colorize_icon,
-        );
-        push_bool!(
-            SettingsTab::Battery,
-            "bat.reduce_blur",
-            "bat.reduce_blur",
-            old_c.battery.reduce_effects_on_battery_saver,
-            new_c.battery.reduce_effects_on_battery_saver,
         );
 
         // PowerTools
@@ -2209,15 +2215,6 @@ fn fmt_density(d: UiDensity, lang: UiLang) -> String {
         UiDensity::Compact => lang.t("app_cfg.compact"),
         UiDensity::Comfortable => lang.t("app_cfg.comfortable"),
         UiDensity::Spacious => lang.t("app_cfg.spacious"),
-    }
-    .to_string()
-}
-
-fn fmt_perf_profile(p: PerformanceProfile, lang: UiLang) -> String {
-    match p {
-        PerformanceProfile::LowResource => lang.t("perf.low"),
-        PerformanceProfile::Balanced => lang.t("perf.balanced"),
-        PerformanceProfile::HighQuality => lang.t("perf.high"),
     }
     .to_string()
 }

@@ -193,6 +193,20 @@ pub fn set_test_notification_handler(
     }
 }
 
+static STAY_HANDLER: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Runs when the user answers "stay" to the question about unsaved changes: whatever asked Settings
+/// to close and waits for that has to be given up.
+pub fn set_stay_handler(handler: fn()) {
+    if STAY_HANDLER.set(handler).is_err() {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Debug,
+            "settings",
+            "the stay handler is already set",
+        );
+    }
+}
+
 /// Stores a newly discovered release (e.g. from the background startup update check) so opening
 /// Settings Center immediately displays it instead of resetting to `Idle`.
 pub fn set_discovered_update(release: Option<ReleaseInfo>) {
@@ -1020,14 +1034,14 @@ where
             tl_min_rect: D2D_RECT_F::default(),
             tl_max_rect: D2D_RECT_F::default(),
             font_cache: RefCell::new((0, HashMap::new())),
-            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_PILL_GLIDE),
+            sidebar_pill_y: Spring::new(0.0, SpringConfig::SPRING_MORPH),
             sidebar_pill_initialized: false,
             open_spring,
-            tab_transition_spring: Spring::new(1.0, SpringConfig::MACOS_TAB_SPRING),
+            tab_transition_spring: Spring::new(1.0, SpringConfig::SPRING_MORPH),
             tab_transition_dir: 1.0,
-            scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
-            sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
-            footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
+            scroll_spring: Spring::new(0.0, SpringConfig::SPRING_SPACE),
+            sidebar_scroll_spring: Spring::new(0.0, SpringConfig::SPRING_SPACE),
+            footer_actions_spring: Spring::new(0.0, SpringConfig::SPRING_SNAPPY),
             upd_spinner_phase: 0.0,
             upd_progress_spring: Spring::new(0.0, initial_motion.layout_spring),
             upd_card_enter_spring,
@@ -1454,17 +1468,17 @@ mod tests {
             tl_min_rect: D2D_RECT_F::default(),
             tl_max_rect: D2D_RECT_F::default(),
             font_cache: RefCell::new((0, HashMap::new())),
-            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_PILL_GLIDE),
+            sidebar_pill_y: Spring::new(0.0, SpringConfig::SPRING_MORPH),
             sidebar_pill_initialized: false,
-            open_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
-            tab_transition_spring: Spring::new(1.0, SpringConfig::MACOS_TAB_SPRING),
+            open_spring: Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
+            tab_transition_spring: Spring::new(1.0, SpringConfig::SPRING_MORPH),
             tab_transition_dir: 1.0,
-            scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
-            sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
-            footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
+            scroll_spring: Spring::new(0.0, SpringConfig::SPRING_SPACE),
+            sidebar_scroll_spring: Spring::new(0.0, SpringConfig::SPRING_SPACE),
+            footer_actions_spring: Spring::new(0.0, SpringConfig::SPRING_SNAPPY),
             upd_spinner_phase: 0.0,
-            upd_progress_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
-            upd_card_enter_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
+            upd_progress_spring: Spring::new(0.0, SpringConfig::SPRING_SPACE),
+            upd_card_enter_spring: Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
             anim_preview_springs: [

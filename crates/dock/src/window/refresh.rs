@@ -301,7 +301,12 @@ impl DockHostState {
             cfg.dock.slide_speed * cfg.animations.effective_intensity(),
             slide_closing,
         );
+        let old_lang = glass_win_shell::detect_os_lang(&self.model.config.general.language);
         self.model.config = cfg;
+        let lang = glass_win_shell::detect_os_lang(&self.model.config.general.language);
+        if lang != old_lang {
+            add_tray_icon(self.dock_hwnd, lang);
+        }
         let budget = self.model.config.performance.memory_budget();
         if old_budget != budget {
             self.renderer.update_memory_budget(budget);
@@ -333,9 +338,7 @@ impl DockHostState {
         }
         if let Some(ref p) = self.preview {
             p.update_settings_themed_ex(&self.model.config.dock, &self.model.config.theme, blur);
-            p.set_language(glass_win_shell::detect_os_lang(
-                &self.model.config.general.language,
-            ));
+            p.set_language(lang);
         }
         if backdrop_dirty {
             unsafe {

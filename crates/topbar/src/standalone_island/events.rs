@@ -100,12 +100,14 @@ impl StandaloneState {
         let Some(ref m) = self.media else {
             self.art_key.clear();
             self.art_bitmap = None;
+            self.swap.drop_cover();
             self.art_accent = None;
             return;
         };
         if !m.has_track() {
             self.art_key.clear();
             self.art_bitmap = None;
+            self.swap.drop_cover();
             self.art_accent = None;
             return;
         }
@@ -157,6 +159,7 @@ impl StandaloneState {
     pub(super) fn drain_events(&mut self) {
         self.island_cfg = current_glass_island_config();
         self.media = latest_glass_island_media();
+        self.swap.follow(self.media.as_ref());
         let timer_snap = get_glass_island_timer_snapshot();
         let timer_changed = timer_snap != self.timer_snap;
         self.timer_snap = timer_snap;
@@ -185,21 +188,21 @@ impl StandaloneState {
                         self.layout_pill_s.set_target(1.0);
                     }
                 }
-                IslandEvent::HudToast { message } => {
+                IslandEvent::HudToast(toast) => {
                     if matches!(self.view, IslandView::Expanded) {
-                        self.show_notice(Notice::Message(message), HUD_TTL);
+                        self.show_notice(Notice::Message(toast), HUD_TTL);
                         continue;
                     }
                     if !matches!(self.view, IslandView::Expanded) {
                         let replaced = matches!(
                             self.view,
-                            IslandView::HudToast { .. }
+                            IslandView::HudToast(_)
                                 | IslandView::BluetoothCard(_)
                                 | IslandView::PowerCard(_)
                                 | IslandView::LevelCard(_)
                         );
                         self.keep_note_for_later();
-                        self.view = IslandView::HudToast { message };
+                        self.view = IslandView::HudToast(toast);
                         self.revert_at = Some(Instant::now() + HUD_TTL);
                         self.trigger_status_replace_pulse(replaced);
                     }
@@ -222,7 +225,7 @@ impl StandaloneState {
                     if self.island_cfg.show_devices && !matches!(self.view, IslandView::Expanded) {
                         let replaced = matches!(
                             self.view,
-                            IslandView::HudToast { .. }
+                            IslandView::HudToast(_)
                                 | IslandView::BluetoothCard(_)
                                 | IslandView::PowerCard(_)
                                 | IslandView::LevelCard(_)
@@ -241,7 +244,7 @@ impl StandaloneState {
                     if self.island_cfg.show_devices && !matches!(self.view, IslandView::Expanded) {
                         let replaced = matches!(
                             self.view,
-                            IslandView::HudToast { .. }
+                            IslandView::HudToast(_)
                                 | IslandView::BluetoothCard(_)
                                 | IslandView::PowerCard(_)
                                 | IslandView::LevelCard(_)
@@ -265,7 +268,7 @@ impl StandaloneState {
                         let replaced = !same_kind
                             && matches!(
                                 self.view,
-                                IslandView::HudToast { .. }
+                                IslandView::HudToast(_)
                                     | IslandView::BluetoothCard(_)
                                     | IslandView::PowerCard(_)
                                     | IslandView::LevelCard(_)
@@ -332,6 +335,7 @@ impl StandaloneState {
                         && matches!(self.view, IslandView::Resting | IslandView::HoverPeek)
                     {
                         self.view = IslandView::HoverPeek;
+                        self.hover_leave_at = None;
                         self.revert_at = Some(Instant::now() + MEDIA_GLANCE_TTL);
                     }
                 }

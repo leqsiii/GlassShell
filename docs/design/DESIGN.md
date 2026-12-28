@@ -137,7 +137,8 @@ Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row height
 
 ## 7. Core Shell Components & Settings Cleanup
 - **Chameleon Top Bar (`01`)**: Strictly borderless edge-to-edge; **`Top Bar Style`: `Glass | Adaptive Glass | Solid Seamless`**; `'Show Desktop' Corner Strip` (a dragged file resting on it minimizes all windows); single seamless `Media Pill`.
-- **Floating Dock (`09`, User Baseline)**: Real colorful native icons, parabolic magnification, one mark under a running app (small faint dot = minimized, dot = open, accent capsule = in front; no glow, `DOCK_MARK_*`), Liquid Glass tooltip, cursor-tracked top prism rim.
+- **Floating Dock (`09`, User Baseline)**: Real colorful native icons, parabolic magnification, one mark under a running app (small faint dot = minimized, dot = open, accent capsule = in front; no glow, `STATE_MARK_*`), Liquid Glass tooltip, cursor-tracked top prism rim.
+- **Page dots**: as in Launchpad everywhere (`StateMark::page` + `draw_state_mark`, `PAGE_MARK_*`: Control Center, Launchpad, Start Menu, Smart Stack): faint text-colored dot = another page, bright capsule = the page on screen. The Dock mark and the window previews are the same shape and motion at `STATE_MARK_SCALE`, with the accent color. Dots that carry a status (microphone, unread, connected) stay round and keep their status color.
 - **Traffic Lights (Windows Only)**: Resizable (`Settings`, `Quick Look`) = 3 active dots; Fixed-utility (`About This PC`, `Widget Gallery`, `Widget Inspector`) = 1 red + 2 dimmed glass dots.
 - **2 Sliders**: `Hero Spatial` (`36 DIP` flush-capsule white fill, icon left, `%` outside right) & `Compact Precision` (`6 DIP` track, `14 DIP` thumb).
 - **Control Center (`03`)**: Single-layer Win11 layout (`Now Playing` top `‹ ›` → 3×2 split/single tiles + `• ·` → symmetric `65% [🖥 >]` DDC/CI & `40% [🎚 >]` WASAPI → footer `[🔋 80%]` [hidden on Desktop PCs!] + `✎` `⏻` `⚙`).
@@ -155,7 +156,7 @@ Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row height
 
 ## 8. Unified Modal Sheet Family (`R_POPOVER = 24 DIP`, `ModalSheet` alpha per §2, `45%` dark Scrim)
 Every modal dialog shares ONE chrome, ONE padding grid, max ONE solid Primary CTA (balanced width, never awkward 500px slabs unless narrow mobile-like card!), and clean `Esc` dismissal:
-1. **`Welcome / Smart Setup`** (`Setup Preset...`): GlassShell emblem + device pill (`Laptop | Desktop PC | Handheld | Multi-Monitor`) + live hardware & backend caption (`Windows 11 · RoundedBlurBackdrop · 360 Hz` / `Windows 10 · Clipped Glass`), borderless hairline toggles (hiding missing hardware like Battery/BT!), calm `Low Resource | Balanced | High Quality` selector, `Use Recommended` + `Get Started`.
+1. **`Welcome / Smart Setup`** (`Setup Preset...`): GlassShell emblem + device pill (`Laptop | Desktop PC | Handheld | Multi-Monitor`) + live hardware & backend caption (`Windows 11 · RoundedBlurBackdrop · 360 Hz` / `Windows 10 · Clipped Glass`), borderless hairline toggles (hiding missing hardware like Battery/BT!), `Use Recommended` + `Get Started`.
 2. **`What's New`**: Header `What's New` + version pill (`v1.1.3`); clickable rows with left category icon + right `›` chevron (**NO** redundant `NEW` badge on every row, only `BETA` if applicable!); footer `Changelog ↗` + compact `Got It`.
 3. **`Update Available / Applying`**: Version diff (`v1.1 → v1.2`), concise notes, `3 DIP` download + SHA-256/ECDSA verify bar, auto-backup before restart, `Later` + `Install & Restart`.
 4. **`Restore Backup`**: Displays selected `.zip` metadata + **`Restore Scope` (`All | Appearance | Dock & TopBar | Perf/Tools`)** + `Cancel` + `Restore`.
@@ -184,7 +185,7 @@ Do not copy the left column into new code. Refactor plan and priorities: `../AUD
 | Inline `D2D1_COLOR_F { .. }` in `topbar/src/{flyouts,notch_island,bar}.rs` and elsewhere | `DesignTokens` colors (`gfx/src/theme.rs`) |
 | Numeric corner radii in draw calls | `R_*` + `concentric_radius`, or `DesignTokens.radii` (see §6) |
 | Numeric font sizes in text calls | `DesignTokens.typography` |
-| Ad-hoc `stiffness` / `damping` literals, `MACOS_*` / `NORMALIZED_*` springs | Presets in `MOTION.md` §5 (`core/src/spring.rs`) |
+| Ad-hoc `stiffness` / `damping` literals, `MACOS_*` springs | Presets in `MOTION.md` §5 (`core/src/spring.rs`) |
 | Local `*_MS` duration constants | `gfx/src/motion.rs` |
 | `<= 50 MB` RAM cap | target `40-60 MB`, hard cap `<= 100 MB` |
 

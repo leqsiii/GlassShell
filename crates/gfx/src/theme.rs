@@ -305,11 +305,31 @@ impl HighContrastPalette {
 }
 
 /// Live OS accessibility visual flags independent of the user's saved `ThemeConfig`.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SystemAccessibilityPrefs {
     pub high_contrast: bool,
     pub reduced_transparency: bool,
     pub hc_palette: Option<HighContrastPalette>,
+    /// "Text size" of Windows: `1.0` is 100%.
+    pub text_scale: f32,
+}
+
+impl Default for SystemAccessibilityPrefs {
+    fn default() -> Self {
+        Self {
+            high_contrast: false,
+            reduced_transparency: false,
+            hc_palette: None,
+            text_scale: 1.0,
+        }
+    }
+}
+
+impl SystemAccessibilityPrefs {
+    /// Our own text size on top of the one of Windows, within what every layout can hold.
+    pub fn effective_text_scale(&self, own: f32) -> f32 {
+        (own * self.text_scale).clamp(0.85, 1.25)
+    }
 }
 
 static GLOBAL_ACCESSIBILITY: OnceLock<Mutex<SystemAccessibilityPrefs>> = OnceLock::new();
@@ -486,7 +506,7 @@ impl DesignTokens {
         a11y: SystemAccessibilityPrefs,
     ) -> Self {
         let density_scale = theme.ui_density.row_scale();
-        let text_scale = theme.text_scale.clamp(0.85, 1.25);
+        let text_scale = a11y.effective_text_scale(theme.text_scale);
 
         let glass_opacity = theme.glass_opacity.clamp(0.15, 0.98);
         let border_opacity = theme.border_opacity.clamp(0.05, 0.60);
@@ -3719,9 +3739,27 @@ mod tests {
             SystemAccessibilityPrefs {
                 high_contrast: false,
                 reduced_transparency: true,
-                hc_palette: None,
+                ..Default::default()
             },
         );
+        let large = DesignTokens::from_theme_with_accessibility(
+            &cfg,
+            &anim,
+            true,
+            false,
+            false,
+            SystemAccessibilityPrefs {
+                text_scale: 1.2,
+                ..Default::default()
+            },
+        );
+        assert!((large.text_scale - cfg.text_scale * 1.2).abs() < 1e-6);
+        assert!(large.typography.body > rt.typography.body);
+        let huge = SystemAccessibilityPrefs {
+            text_scale: 2.25,
+            ..Default::default()
+        };
+        assert_eq!(huge.effective_text_scale(1.0), 1.25);
         assert!(rt.effects.reduced_transparency);
         assert!(!rt.effects.high_contrast);
         assert!(!rt.effects.blur_enabled);
@@ -3741,8 +3779,8 @@ mod tests {
                 false,
                 SystemAccessibilityPrefs {
                     high_contrast: true,
-                    reduced_transparency: false,
                     hc_palette: Some(pal),
+                    ..Default::default()
                 },
             );
             assert!(hc.effects.high_contrast);

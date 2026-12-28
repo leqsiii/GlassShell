@@ -19,7 +19,7 @@ pub mod tray_tooltip;
 pub mod weather_flyout;
 
 pub use bar::{
-    is_logo_menu_open, is_topbar_animating_global, open_system_logo_menu,
+    apply_dark_mode_live, is_logo_menu_open, is_topbar_animating_global, open_system_logo_menu,
     refresh_topbar_wallpaper_global, step_topbar_frame_global, sync_topbar_fullscreen_global,
     TopBarAction, TopBarController,
 };

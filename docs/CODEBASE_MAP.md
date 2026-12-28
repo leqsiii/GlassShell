@@ -45,7 +45,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 9. Spotlight hotkey, volume keys (while notifications are on) and 8 `SetWinEventHook`; delayed memory trim (3.5 s) and update check (~3 s).
 
 ### Main loop
-- One UI thread (STA). Queue: `CMD_QUEUE` + `push_cmd`, wake-up `wake_main_loop` (`WM_NULL`); the enum `ShellCommand` holds all cross-module actions (`ApplyConfig`, `RestartApp`, `Quit`, …).
+- One UI thread (STA). Queue: `CMD_QUEUE` + `push_cmd`, wake-up `wake_main_loop` (`WM_NULL`); the enum `ShellCommand` holds all cross-module actions (`ApplyConfig`, `RestartApp`, `Quit`, …). What waits in it and who is told: [INTERFACE_LOGIC.md](INTERFACE_LOGIC.md).
 - While animating: frame step (topbar/island `step_frame`, `step_widgets_frame_global`, `step_overlays_frame`,) → `pump_messages_coalescing_mouse` → `wait_for_vblank_or_fallback` (`gfx/surface.rs`, `DwmFlush`).
 - No animation: `GetMessageW` (), 0% idle CPU.
 - Modal windows run their own loop `gfx/popover.rs run_modal_frame_loop`; the background (Dock and others) ticks through `register_bg_shell_tick`.

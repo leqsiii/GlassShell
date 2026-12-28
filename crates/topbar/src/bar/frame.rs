@@ -365,6 +365,10 @@ impl TopBarState {
             self.sync_backdrop_visibility();
         }
 
+        self.hover_left.config = motion.paced(SpringConfig::MACOS_MAGNIFY);
+        self.hover_right.config = self.hover_left.config;
+        self.hover_alpha.config = motion.paced(SpringConfig::MACOS_FADE);
+        self.cursor_light.config = self.hover_alpha.config;
         if motion.step_spring(&mut self.hover_left, dt) {
             still = true;
         }
@@ -393,12 +397,18 @@ impl TopBarState {
                 still = true;
             }
             for sp in self.edit_capsule_shifts.values_mut() {
+                sp.config = motion.paced(EDIT_SHIFT_SPRING_CFG);
                 if motion.step_spring(sp, dt) {
                     still = true;
                 }
             }
         }
         let prev_slide = self.slide_y.value;
+        // The bar comes and goes together with the Dock.
+        self.slide_y.config = SpringConfig {
+            epsilon: 0.02,
+            ..motion.dock_hide_preset(self.slide_y.target >= 0.0, 1.0)
+        };
         if motion.step_spring(&mut self.slide_y, dt) {
             still = true;
         }

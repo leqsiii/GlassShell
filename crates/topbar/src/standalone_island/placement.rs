@@ -84,7 +84,7 @@ impl StandaloneState {
         let transient = matches!(
             self.view,
             IslandView::HoverPeek
-                | IslandView::HudToast { .. }
+                | IslandView::HudToast(_)
                 | IslandView::BluetoothCard(_)
                 | IslandView::PowerCard(_)
                 | IslandView::LevelCard(_)
@@ -140,9 +140,19 @@ impl StandaloneState {
     }
 
     pub(super) fn target_dims(&self) -> (f32, f32, f32, f32, f32) {
+        self.dims_of(&self.view)
+    }
+
+    /// A card, not the opened Island, is on its way out.
+    pub(super) fn card_leaving(&self) -> bool {
+        matches!(self.view, IslandView::Resting)
+            && !matches!(self.shown, IslandView::Resting | IslandView::Expanded)
+    }
+
+    pub(super) fn dims_of(&self, view: &IslandView) -> (f32, f32, f32, f32, f32) {
         let has_media = self.island_cfg.show_media
             && self.media.as_ref().map(|m| m.has_track()).unwrap_or(false);
-        match self.view {
+        match *view {
             IslandView::Resting => (self.resting_width_dip(), REST_H_DIP, REST_R_DIP, 0.0, 1.0),
             IslandView::HoverPeek => (356.0, 60.0, PEEK_R_DIP, 1.0, 1.0),
             IslandView::Expanded => match self.active_tab {
@@ -188,7 +198,10 @@ impl StandaloneState {
                     (404.0, h, EXPANDED_R_DIP, 1.0, 1.0)
                 }
             },
-            IslandView::HudToast { .. } => (272.0, 40.0, 20.0, 1.0, 1.0),
+            IslandView::HudToast(ref toast) => {
+                let (w, h) = toast_size(toast);
+                (w, h, 20.0, 1.0, 1.0)
+            }
             IslandView::BluetoothCard(_) => (320.0, 56.0, PEEK_R_DIP, 1.0, 1.0),
             IslandView::PowerCard(_) => (284.0, 52.0, PEEK_R_DIP, 1.0, 1.0),
             IslandView::LevelCard(_) => (256.0, 44.0, PEEK_R_DIP, 1.0, 1.0),
@@ -264,7 +277,11 @@ impl StandaloneState {
             self.inbox.rewind();
             self.mixer.rewind();
             self.browse = LyricsBrowse::default();
+        } else {
+            self.shown = self.view.clone();
         }
+        // Nobody asked a card to go, so it leaves softly.
+        let soft = self.card_leaving();
         let expanded = matches!(self.view, IslandView::Expanded);
         if !expanded {
             self.notice.clear();
@@ -274,7 +291,9 @@ impl StandaloneState {
             th = self.notice.grown(th);
         }
         self.read_backdrop(tw, th);
-        let cfg = if matches!(self.view, IslandView::Resting) {
+        let cfg = if soft {
+            glass_gfx::global_motion().layout_spring
+        } else if matches!(self.view, IslandView::Resting) {
             glass_gfx::morph_spring(false)
         } else {
             glass_gfx::morph_spring(true)
@@ -284,12 +303,13 @@ impl StandaloneState {
         self.radius_s.config = cfg;
         self.retract_s.config = glass_gfx::morph_spring(true);
         self.scale_s.config = glass_gfx::snappy_spring(true);
-        self.content_alpha.config =
-            glass_gfx::paced_spring(if matches!(self.view, IslandView::Resting) {
-                SpringConfig::ISLAND_CONTENT_EXIT
-            } else {
-                SpringConfig::ISLAND_CONTENT_ENTER
-            });
+        self.content_alpha.config = glass_gfx::paced_spring(if soft {
+            SpringConfig::MACOS_FADE
+        } else if matches!(self.view, IslandView::Resting) {
+            SpringConfig::ISLAND_CONTENT_EXIT
+        } else {
+            SpringConfig::ISLAND_CONTENT_ENTER
+        });
         if !self.tokens.motion.enabled {
             self.width_s.snap(tw);
             self.height_s.snap(th);
@@ -480,7 +500,7 @@ impl StandaloneState {
             return;
         }
         let held = self.tokens.backdrop;
-        self.tokens = DesignTokens::over_backdrop(&self.config.theme, held);
+        self.tokens = DesignTokens::over_backdrop(&Self::live_theme(&self.config), held);
         self.battery = get_battery_info();
         // Position off-screen/hidden first so Frame 0 D2D Present completes before SWP_SHOWWINDOW.
         self.update_window_geometry();
@@ -550,6 +570,7 @@ impl StandaloneState {
         self.shelf_icons.clear();
         self.shelf_icons_pending.clear();
         self.art_bitmap = None;
+        self.swap.drop_cover();
         self.surface = None;
         report_banner_obstacle(BannerObstacleSource::GlassIsland, None);
         glass_gfx::trim_gpu_memory();

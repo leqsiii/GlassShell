@@ -92,34 +92,6 @@ impl DockItem {
     }
 }
 
-/// Shape of the mark under an icon at a (possibly in-between) `DockItem::mark_level`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DockMark {
-    pub half_w: f32,
-    pub half_h: f32,
-    pub alpha: f32,
-    /// Share of the accent color, `0..=1`.
-    pub accent: f32,
-}
-
-impl DockMark {
-    fn at_level(level: f32) -> Self {
-        use glass_core::design as d;
-        let appear = level.clamp(0.0, 1.0);
-        let open = (level - 1.0).clamp(0.0, 1.0);
-        // Not capped: the spring's small overshoot stretches the capsule.
-        let front = (level - 2.0).max(0.0);
-        let half_h = d::DOCK_MARK_MIN_R * appear + (d::DOCK_MARK_R - d::DOCK_MARK_MIN_R) * open;
-        Self {
-            half_w: half_h + (d::DOCK_MARK_ACTIVE_HALF_W - d::DOCK_MARK_R) * front,
-            half_h,
-            alpha: d::DOCK_MARK_MIN_ALPHA * appear
-                + (d::DOCK_MARK_ALPHA - d::DOCK_MARK_MIN_ALPHA) * open,
-            accent: front.min(1.0),
-        }
-    }
-}
-
 pub struct DockLayoutMetrics {
     pub pill_left: f32,
     pub pill_top: f32,
@@ -166,6 +138,11 @@ pub struct DockModel {
     pub preview_visible: bool,
     pub tooltip_alpha: Spring,
     pub tooltip_index: Option<usize>,
+    /// Item id and level (`None`: no sound) shown in place of its tooltip while the pointer
+    /// stays on it.
+    pub volume_note: Option<(String, Option<f32>)>,
+    /// The bar of that read-out, gliding to the new level.
+    pub volume_fill: Spring,
     pub visible_slide: Spring,
     pub hover_envelope: Spring,
     pub cursor_prism: Spring,
@@ -793,6 +770,8 @@ impl DockModel {
             preview_visible: false,
             tooltip_alpha: Spring::new(0.0, glass_gfx::popover_spring(true)),
             tooltip_index: None,
+            volume_note: None,
+            volume_fill: Spring::new(0.0, glass_gfx::popover_spring(true)),
             visible_slide: Spring::new(0.0, slide_cfg),
             available_width: f32::INFINITY,
             hover_envelope: Spring::new(0.0, glass_gfx::snappy_spring(true)),
@@ -1294,9 +1273,9 @@ impl DockModel {
     }
 
     /// Mark to draw under `item` now, `None` when there is nothing to see.
-    pub fn mark(&self, item: &DockItem) -> Option<DockMark> {
+    pub fn mark(&self, item: &DockItem) -> Option<glass_gfx::StateMark> {
         let level = self.marks.get(&item.id)?.value;
-        (level > 0.01).then(|| DockMark::at_level(level))
+        (level > 0.01).then(|| glass_gfx::StateMark::at_level(level))
     }
 
     fn make_separator(id: &str) -> DockItem {
@@ -1731,6 +1710,7 @@ impl DockModel {
                     item.bounce_spring.snap(item.bounce_spring.target);
                 } else {
                     let before = item.size_spring.value;
+                    item.size_spring.config = motion.paced(SpringConfig::MACOS_MAGNIFY);
                     let moving = item.size_spring.step(dt);
                     if follow > 0.0 {
                         let size = &mut item.size_spring;
@@ -1837,6 +1817,11 @@ impl DockModel {
         }
 
         self.hovered_index = new_hovered;
+        if self.volume_note.as_ref().is_some_and(|(id, _)| {
+            new_hovered.and_then(|i| self.items.get(i)).map(|i| &i.id) != Some(id)
+        }) {
+            self.volume_note = None;
+        }
         if let Some(idx) = new_hovered {
             if !self.menu_locked {
                 self.tooltip_index = Some(idx);
@@ -1849,6 +1834,11 @@ impl DockModel {
         } else {
             self.tooltip_alpha.config = glass_gfx::popover_spring(false);
             self.tooltip_alpha.set_target(0.0);
+        }
+        if anim_off {
+            self.volume_fill.snap(self.volume_fill.target);
+        } else if self.volume_fill.step(dt) {
+            content_animating = true;
         }
         if anim_off {
             self.tooltip_alpha.snap(self.tooltip_alpha.target);
@@ -3439,7 +3429,7 @@ mod tests {
             aumid: None,
         }];
         let mut model = DockModel::new(cfg);
-        fn settle(model: &mut DockModel) -> Option<DockMark> {
+        fn settle(model: &mut DockModel) -> Option<glass_gfx::StateMark> {
             for _ in 0..240 {
                 model.update_and_layout(1.0 / 120.0, 1200.0, 200.0);
             }

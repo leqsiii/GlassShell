@@ -33,7 +33,7 @@ mod tabs;
 mod wndproc;
 
 use crate::island_common::{
-    draw_compact_transport, draw_text_solid, fmt_mmss, IslandPaint, LayerMaskGuard,
+    draw_compact_transport, draw_text_solid, fmt_mmss, IslandPaint, LayerMaskGuard, TrackSwap,
 };
 use crate::island_drop::{IslandDropCallbacks, IslandDropTarget};
 use crate::island_mixer::{self, Mixer, MixerStyle};
@@ -43,8 +43,8 @@ use crate::lyrics_card::{LyricsBrowse, LYRICS_CARD_H};
 use crate::notch_island::cam_probe_due;
 use crate::notch_island::{
     connected_chips, draw_flat_transfer_strip, draw_inline_bt_card, draw_inline_level_card,
-    draw_inline_power_card, draw_island_header, draw_layout_inline_badge, format_clock_hm,
-    format_localized_date, glyph_tip, island_lyrics, media_artist_display, source_badge,
+    draw_inline_power_card, draw_inline_toast, draw_island_header, draw_layout_inline_badge,
+    format_clock_hm, format_localized_date, glyph_tip, island_lyrics, source_badge, toast_size,
     IslandHeader, IslandTab, NotchHitAction, WAVE_STAGE_H,
 };
 use glass_core::config::LogLevel;
@@ -73,7 +73,7 @@ use glass_powertools::{
     retracted_island_transform, sanitize_layout_tag, set_glass_island_standalone_active,
     BannerObstacleSource, IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote,
     IslandNoteQueue, IslandPowerCard, IslandPriorityQueue, IslandShelfItem, IslandTimerCommand,
-    IslandTimerSnapshot, IslandTransferSnapshot, TopEdgeDwellState, TOP_EDGE_DWELL_MS,
+    IslandTimerSnapshot, IslandToast, IslandTransferSnapshot, TopEdgeDwellState, TOP_EDGE_DWELL_MS,
     TOP_EDGE_ZONE_DIP, WM_APP_ISLAND_EVENT,
 };
 use glass_win_shell::enumerate_monitors;
@@ -166,6 +166,8 @@ pub enum StandaloneIslandAction {
     OpenSystemMenu,
     OpenCalendar,
     SwitchIslandMode(GlassIslandMode),
+    /// A theme picked in a popup while there is no TopBar to report it.
+    SetDarkMode(bool),
     ToggleTopBar,
     NotificationClick(u32),
 }
@@ -175,9 +177,7 @@ enum IslandView {
     Resting,
     HoverPeek,
     Expanded,
-    HudToast {
-        message: String,
-    },
+    HudToast(IslandToast),
     BluetoothCard(IslandBluetoothCard),
     PowerCard(IslandPowerCard),
     LevelCard(IslandLevelCard),
@@ -308,7 +308,7 @@ thread_local! {
     static ISLAND_CALLBACK: RefCell<Option<Box<dyn FnMut(StandaloneIslandAction)>>> = const { RefCell::new(None) };
 }
 
-fn emit_action(action: StandaloneIslandAction) {
+pub(crate) fn emit_action(action: StandaloneIslandAction) {
     // Invoke callback without holding `ISLAND_STATE` so callers may safely re-enter `apply_config`.
     let cb = ISLAND_CALLBACK.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.take()));
     if let Some(mut f) = cb {
@@ -479,6 +479,8 @@ struct StandaloneState {
     suspended: bool,
     fullscreen_hidden: bool,
     view: IslandView,
+    /// The last open view: a card keeps its content while it fades away.
+    shown: IslandView,
     hovered: bool,
     tracking_mouse: bool,
     hover_action: Option<NotchHitAction>,
@@ -514,6 +516,7 @@ struct StandaloneState {
     art_key: String,
     art_retry_after: Option<Instant>,
     art_bitmap: Option<IconBitmap>,
+    swap: TrackSwap,
     art_accent: Option<D2D1_COLOR_F>,
     /// Springs moved in the last frame, equalizer aside.
     moving: bool,
@@ -569,7 +572,15 @@ impl StandaloneState {
     }
 
     fn compute_tokens(cfg: &AppConfig) -> DesignTokens {
-        DesignTokens::from_theme(&cfg.theme)
+        DesignTokens::from_theme(&Self::live_theme(cfg))
+    }
+
+    /// The saved theme with the blur as it should be right now.
+    fn live_theme(cfg: &AppConfig) -> glass_core::ThemeConfig {
+        glass_core::ThemeConfig {
+            blur_enabled: cfg.effective_blur(glass_win_shell::is_energy_saver_effective()),
+            ..cfg.theme.clone()
+        }
     }
 
     fn select_tab(&mut self, tab: IslandTab) {
@@ -634,7 +645,8 @@ impl StandaloneState {
                 self.retarget();
                 return true;
             }
-            if self.revert_at.is_some() {
+            // A new track keeps its time: a pointer that only passes by does not cut it short.
+            if self.revert_at.is_some() && !matches!(self.view, IslandView::HoverPeek) {
                 self.revert_at = None;
                 self.sync_timers();
             }
@@ -650,14 +662,21 @@ impl StandaloneState {
         if matches!(self.view, IslandView::Resting) {
             return had_rim || (was_hov && self.island_cfg.click_only_expand);
         }
+        // The pointer moves elsewhere: only a card it has left closes sooner.
+        if !was_hov {
+            return had_rim;
+        }
         if matches!(self.view, IslandView::HoverPeek) {
+            if self.revert_at.is_some() {
+                return true;
+            }
             self.hover_leave_at = Some(Instant::now() + HOVER_LEAVE_GRACE);
             self.sync_timers();
             return true;
         }
         if matches!(
             self.view,
-            IslandView::HudToast { .. }
+            IslandView::HudToast(_)
                 | IslandView::BluetoothCard(_)
                 | IslandView::PowerCard(_)
                 | IslandView::LevelCard(_)
@@ -739,9 +758,8 @@ impl StandaloneState {
             return;
         }
         if already_transient {
-            let v =
-                pulse_velocity_for_peak(SpringConfig::CARD_PULSE.stiffness, CARD_PULSE_PEAK_DELTA);
-            self.scale_s.config = SpringConfig::CARD_PULSE;
+            self.scale_s.config = glass_gfx::paced_spring(SpringConfig::CARD_PULSE);
+            let v = pulse_velocity_for_peak(self.scale_s.config.stiffness, CARD_PULSE_PEAK_DELTA);
             self.scale_s.set_target(1.0);
             self.scale_s.velocity = (self.scale_s.velocity.clamp(0.0, 0.6) + v).min(v * 1.25);
             self.content_alpha.value = self.content_alpha.value.min(0.35);
@@ -810,6 +828,7 @@ impl StandaloneState {
             }
         }
         active |= self.browse.step(dt, self.tokens.motion.enabled);
+        active |= self.swap.step(dt);
         let eq_changed = self.step_eq(dt);
         let eq_active = self.eq_needs_frames();
         self.moving = active || lit;
@@ -935,6 +954,7 @@ impl StandaloneState {
             &format!("GPU device lost, surface rebuilt: {error}"),
         );
         self.art_bitmap = None;
+        self.swap.drop_cover();
         self.art_retry_after = None;
         self.cached_art_clip = None;
         self.cached_pill_mask = None;
@@ -956,6 +976,11 @@ impl StandaloneState {
         }
         self.hover_fade
             .follow(self.hover_action, &self.tokens.motion);
+        self.swap.follow(self.media.as_ref());
+        if self.swap.is_moving() && !self.animating {
+            self.last_frame = Instant::now();
+            self.animating = true;
+        }
         let pill = self.live_pill_rect_dip();
         let pill_h = (pill.bottom - pill.top).max(16.0);
         let rad = if matches!(self.view, IslandView::Resting) && (pill_h - REST_H_DIP).abs() <= 4.0
@@ -1201,7 +1226,6 @@ impl StandaloneState {
             let show_mic = self.island_cfg.show_camera_mic && self.mic_active;
             let show_cam = self.island_cfg.show_camera_mic && self.cam_active;
 
-            let view_clone = self.view.clone();
             let paint = IslandPaint {
                 surface,
                 tokens: &tokens,
@@ -1216,161 +1240,197 @@ impl StandaloneState {
                 viz_start,
                 viz_end,
             };
-            match view_clone {
-                IslandView::Resting => {
-                    self.render_resting_view(
-                        &paint,
-                        show_cam,
-                        show_mic,
-                        &timer_live,
-                        &media_live,
-                        &time_str,
-                        pill,
-                    );
+            // A leaving card keeps its layout, is cut by the shrinking pill and makes way for the
+            // resting content.
+            let ca = self.content_alpha.value.clamp(0.0, 1.0);
+            let layers = if self.card_leaving() && ca > 0.02 {
+                let (gone, coming) = crate::media_banner::text_swap_alphas(1.0 - ca);
+                let (card_w, card_h, ..) = self.dims_of(&self.shown);
+                let mid = (pill.left + pill.right) * 0.5;
+                let (card_top, card_bottom) = if self.is_bottom() {
+                    (pill.bottom - card_h, pill.bottom)
+                } else {
+                    (pill.top, pill.top + card_h)
+                };
+                let card = D2D_RECT_F {
+                    left: mid - card_w * 0.5,
+                    top: card_top,
+                    right: mid + card_w * 0.5,
+                    bottom: card_bottom,
+                };
+                vec![
+                    (self.shown.clone(), gone, card),
+                    (IslandView::Resting, coming, pill),
+                ]
+            } else {
+                vec![(self.view.clone(), 1.0, pill)]
+            };
+            for (view, opacity, pill) in layers {
+                if opacity <= 0.0 {
+                    continue;
                 }
-                IslandView::BluetoothCard(card) => {
-                    draw_inline_bt_card(
-                        surface,
-                        D2D_RECT_F {
-                            left: pill.left + 8.0,
-                            top: pill.top + 6.0,
-                            right: pill.right - 8.0,
-                            bottom: pill.bottom - 6.0,
-                        },
-                        &card,
-                        lang,
-                        &tokens,
-                        fg_primary,
-                        fg_secondary,
-                        accent,
-                        rtl,
-                        ts,
-                    );
-                }
-                IslandView::PowerCard(card) => {
-                    draw_inline_power_card(
-                        surface,
-                        D2D_RECT_F {
-                            left: pill.left + 10.0,
-                            top: pill.top + 6.0,
-                            right: pill.right - 10.0,
-                            bottom: pill.bottom - 6.0,
-                        },
-                        &card,
-                        lang,
-                        &tokens,
-                        fg_primary,
-                        fg_secondary,
-                        accent,
-                        rtl,
-                        ts,
-                    );
-                }
-                IslandView::LevelCard(card) => {
-                    draw_inline_level_card(
-                        surface,
-                        D2D_RECT_F {
-                            left: pill.left + 12.0,
-                            top: pill.top + 6.0,
-                            right: pill.right - 12.0,
-                            bottom: pill.bottom - 6.0,
-                        },
-                        &card,
-                        self.level_s.value,
-                        &tokens,
-                        fg_primary,
-                        accent,
-                        rtl,
-                        ts,
-                    );
-                }
-                IslandView::HudToast { message } => {
-                    draw_text_solid(
-                        surface,
-                        &message,
-                        (glass_core::T_BODY * ts).min(15.0),
-                        FontWeight::SemiBold,
-                        TextAlign::Center,
-                        rtl,
-                        D2D_RECT_F {
-                            left: pill.left + 12.0,
-                            top: pill.top,
-                            right: pill.right - 12.0,
-                            bottom: pill.bottom,
-                        },
-                        fg_primary,
-                    );
-                }
-                IslandView::Notification {
-                    app_name,
-                    title,
-                    body,
-                    ..
-                } => {
-                    let c = D2D_RECT_F {
-                        left: pill.left + 16.0,
-                        top: pill.top + 8.0,
-                        right: pill.right - 16.0,
-                        bottom: pill.bottom - 8.0,
-                    };
-                    draw_text_solid(
-                        surface,
-                        &self.notes.header(&app_name),
-                        (glass_core::T_CAPTION * ts).min(13.0),
-                        FontWeight::SemiBold,
-                        TextAlign::Leading,
-                        rtl,
-                        D2D_RECT_F {
-                            bottom: c.top + 16.0,
-                            ..c
-                        },
-                        fg_secondary,
-                    );
-                    draw_text_solid(
-                        surface,
-                        &title,
-                        (glass_core::T_BODY * ts).min(15.5),
-                        FontWeight::SemiBold,
-                        TextAlign::Leading,
-                        rtl,
-                        D2D_RECT_F {
-                            top: c.top + 18.0,
-                            bottom: c.top + 36.0,
-                            ..c
-                        },
-                        fg_primary,
-                    );
-                    if !body.is_empty() {
+                let _fade = (opacity < 1.0).then(|| surface.push_opacity_layer(opacity, pill));
+                match view {
+                    IslandView::Resting => {
+                        self.render_resting_view(
+                            &paint,
+                            show_cam,
+                            show_mic,
+                            &timer_live,
+                            &media_live,
+                            &time_str,
+                            pill,
+                        );
+                    }
+                    IslandView::BluetoothCard(card) => {
+                        draw_inline_bt_card(
+                            surface,
+                            D2D_RECT_F {
+                                left: pill.left + 8.0,
+                                top: pill.top + 6.0,
+                                right: pill.right - 8.0,
+                                bottom: pill.bottom - 6.0,
+                            },
+                            &card,
+                            lang,
+                            &tokens,
+                            fg_primary,
+                            fg_secondary,
+                            accent,
+                            rtl,
+                            ts,
+                        );
+                    }
+                    IslandView::PowerCard(card) => {
+                        draw_inline_power_card(
+                            surface,
+                            D2D_RECT_F {
+                                left: pill.left + 10.0,
+                                top: pill.top + 6.0,
+                                right: pill.right - 10.0,
+                                bottom: pill.bottom - 6.0,
+                            },
+                            &card,
+                            lang,
+                            &tokens,
+                            fg_primary,
+                            fg_secondary,
+                            accent,
+                            rtl,
+                            ts,
+                        );
+                    }
+                    IslandView::LevelCard(card) => {
+                        draw_inline_level_card(
+                            surface,
+                            D2D_RECT_F {
+                                left: pill.left + 12.0,
+                                top: pill.top + 6.0,
+                                right: pill.right - 12.0,
+                                bottom: pill.bottom - 6.0,
+                            },
+                            &card,
+                            self.level_s.value,
+                            &tokens,
+                            fg_primary,
+                            accent,
+                            rtl,
+                            ts,
+                        );
+                    }
+                    IslandView::HudToast(toast) => {
+                        draw_inline_toast(
+                            surface,
+                            pill,
+                            &toast,
+                            fg_primary,
+                            fg_secondary,
+                            accent,
+                            rtl,
+                            ts,
+                        );
+                    }
+                    IslandView::Notification {
+                        app_name,
+                        title,
+                        body,
+                        ..
+                    } => {
+                        let c = D2D_RECT_F {
+                            left: pill.left + 16.0,
+                            top: pill.top + 8.0,
+                            right: pill.right - 16.0,
+                            bottom: pill.bottom - 8.0,
+                        };
                         draw_text_solid(
                             surface,
-                            &body,
-                            (glass_core::T_SECONDARY * ts).min(13.5),
-                            FontWeight::Regular,
+                            &self.notes.header(&app_name),
+                            (glass_core::T_CAPTION * ts).min(13.0),
+                            FontWeight::SemiBold,
                             TextAlign::Leading,
                             rtl,
                             D2D_RECT_F {
-                                top: c.top + 37.0,
+                                bottom: c.top + 16.0,
                                 ..c
                             },
                             fg_secondary,
                         );
+                        draw_text_solid(
+                            surface,
+                            &title,
+                            (glass_core::T_BODY * ts).min(15.5),
+                            FontWeight::SemiBold,
+                            TextAlign::Leading,
+                            rtl,
+                            D2D_RECT_F {
+                                top: c.top + 18.0,
+                                bottom: c.top + 36.0,
+                                ..c
+                            },
+                            fg_primary,
+                        );
+                        if !body.is_empty() {
+                            draw_text_solid(
+                                surface,
+                                &body,
+                                (glass_core::T_SECONDARY * ts).min(13.5),
+                                FontWeight::Regular,
+                                TextAlign::Leading,
+                                rtl,
+                                D2D_RECT_F {
+                                    top: c.top + 37.0,
+                                    ..c
+                                },
+                                fg_secondary,
+                            );
+                        }
+                        self.hit_rects
+                            .push((pill, NotchHitAction::OpenNotificationCenter));
                     }
-                    self.hit_rects
-                        .push((pill, NotchHitAction::OpenNotificationCenter));
+                    IslandView::HoverPeek => {
+                        self.render_hover_peek_view(
+                            &paint,
+                            &timer_live,
+                            &media_live,
+                            pill,
+                            &time_str,
+                            &date_str,
+                        );
+                    }
+                    IslandView::Expanded => {
+                        self.render_expanded_view(
+                            &paint,
+                            &timer_live,
+                            &media_live,
+                            seek_track,
+                            pill,
+                        );
+                    }
                 }
-                IslandView::HoverPeek => {
-                    self.render_hover_peek_view(
-                        &paint,
-                        &timer_live,
-                        &media_live,
-                        pill,
-                        &time_str,
-                        &date_str,
-                    );
-                }
-                IslandView::Expanded => {
-                    self.render_expanded_view(&paint, &timer_live, &media_live, seek_track, pill);
-                }
+            }
+            if matches!(self.view, IslandView::Resting) {
+                // The buttons of a leaving card are only a picture now.
+                self.hit_rects.clear();
             }
         }
         let presented = frame.finish_immediate(surface);
@@ -1441,6 +1501,27 @@ impl StandaloneState {
         self.cached_pill_mask = Some((key, geo.clone()));
         Some(geo)
     }
+}
+
+/// The cover, over the one it replaces while the swap runs.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_cover(
+    surface: &GfxSurface,
+    swap: &TrackSwap,
+    art_bitmap: &Option<IconBitmap>,
+    cached_art_clip: &mut Option<(
+        (u64, i32, i32, i32, i32, i32),
+        ID2D1RoundedRectangleGeometry,
+    )>,
+    r: D2D_RECT_F,
+    rad: f32,
+    accent: D2D1_COLOR_F,
+) {
+    if swap.art_mix < 1.0 {
+        draw_art_raw(surface, &swap.prev_art, cached_art_clip, r, rad, accent);
+    }
+    let _fade = surface.push_opacity_layer(swap.art_mix, r);
+    draw_art_raw(surface, art_bitmap, cached_art_clip, r, rad, accent);
 }
 
 unsafe fn draw_art_raw(
@@ -1601,6 +1682,7 @@ impl StandaloneIslandController {
                 suspended: false,
                 fullscreen_hidden: false,
                 view: IslandView::Resting,
+                shown: IslandView::Resting,
                 hovered: false,
                 tracking_mouse: false,
                 hover_action: None,
@@ -1636,6 +1718,7 @@ impl StandaloneIslandController {
                 art_key: String::new(),
                 art_retry_after: None,
                 art_bitmap: None,
+                swap: TrackSwap::default(),
                 art_accent: None,
                 moving: false,
                 eq_bars: [0.22; 4],
@@ -1785,7 +1868,7 @@ pub fn apply_standalone_island_config_global(cfg: AppConfig) {
             if let Some(st) = g.as_mut() {
                 st.island_cfg = cfg.topbar.glass_island.clone();
                 let held = st.tokens.backdrop;
-                st.tokens = DesignTokens::over_backdrop(&cfg.theme, held);
+                st.tokens = DesignTokens::over_backdrop(&StandaloneState::live_theme(&cfg), held);
                 st.config = cfg;
                 let was_visible = st.visible;
                 st.sync_visibility();
@@ -1847,6 +1930,7 @@ impl Drop for StandaloneIslandController {
                         let _ = KillTimer(st.hwnd, TIMER_DWELL_ID);
                     }
                     st.art_bitmap = None;
+                    st.swap.drop_cover();
                     st.shelf_icons.clear();
                     st.shelf_icons_pending.clear();
                     st.cached_art_clip = None;

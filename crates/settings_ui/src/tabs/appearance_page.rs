@@ -228,7 +228,8 @@ pub(super) fn render_appearance(
         "app.blur",
         p.lang.t("app_cfg.blur"),
         p.lang.t("app_cfg.blur_desc"),
-        cfg.theme.blur_enabled,
+        cfg.theme
+            .blur_choice(glass_core::PerformanceProfile::current()),
         ControlAction::ToggleBlur,
         controls,
     );

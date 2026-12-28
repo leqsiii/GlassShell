@@ -1,7 +1,10 @@
 //! Home tab: player, timer and quick actions.
 
 use super::*;
-use crate::island_tabs::{draw_quick_actions, draw_transport_row};
+use crate::island_tabs::{draw_quick_actions, draw_seek_row, draw_transport_row};
+use crate::lyrics_card::{
+    art_rect, draw_lyrics_button, draw_lyrics_card, media_clock_ms, LyricsCard, LYRICS_BUTTON,
+};
 
 impl NotchIsland {
     /// # Safety
@@ -32,7 +35,6 @@ impl NotchIsland {
             lang,
             ..
         } = *paint;
-        let ctx = &paint.surface.d2d_ctx;
         let mut y = body_r.top;
         if let Some(m) = media_live {
             // Card 6D: 56×56 DIP concentric 14 DIP art + Source ↗ + bold title + muted artist (NO timestamps beside artist!).
@@ -61,20 +63,16 @@ impl NotchIsland {
             } else {
                 (body_r.left + art_sz + 14.0, body_r.right - 4.0)
             };
-            // The page dots take the far end of this row.
-            let dots = self
-                .lyrics
-                .enabled
-                .then(|| island_page_dots_rect(body_r, y, art_sz, rtl));
-            let tx_l = if rtl && dots.is_some() {
-                tx_l + 12.0
+            // The lyrics button takes the far end of this row.
+            let button_w = if self.lyrics.enabled {
+                LYRICS_BUTTON + 4.0
             } else {
-                tx_l
+                0.0
             };
-            let tx_r = if !rtl && dots.is_some() {
-                tx_r - 12.0
+            let (tx_l, tx_r) = if rtl {
+                (tx_l + button_w, tx_r)
             } else {
-                tx_r
+                (tx_l, tx_r - button_w)
             };
             let badge = source_badge(surface, ts, m, tx_l, tx_r, y, rtl);
             self.light(NotchHitAction::CycleSource).draw_fill(
@@ -141,279 +139,54 @@ impl NotchIsland {
                 self.hit_rects.push((area, NotchHitAction::CycleSource));
             }
 
-            let page = self.lyrics_page();
-            let lyrics = island_lyrics(page, m);
-            let stage_h = if page { LYRICS_STAGE_H } else { WAVE_STAGE_H };
-            let stage_r = D2D_RECT_F {
+            if self.lyrics.enabled {
+                let row = D2D_RECT_F {
+                    top: y,
+                    bottom: y + art_sz,
+                    ..body_r
+                };
+                self.with_tab_state(|_, state, hits| {
+                    draw_lyrics_button(paint, row, false, state, hits);
+                });
+            }
+            let wave_r = D2D_RECT_F {
                 left: body_r.left,
                 top: y + art_sz + 4.0,
                 right: body_r.right,
-                bottom: y + art_sz + 4.0 + stage_h,
+                bottom: y + art_sz + 4.0 + WAVE_STAGE_H,
             };
-            if let Some(r) = dots {
-                glass_gfx::draw_page_dots(
+            let viz_off = if self.visualizer_enabled {
+                let grow = ((self.ext_h.value - 64.0) / 140.0).clamp(0.32, 1.0);
+                draw_synchronized_soundwave(
                     surface,
-                    (r.left + r.right) * 0.5,
-                    (r.top + r.bottom) * 0.5,
-                    usize::from(page),
-                    2,
-                    self.hover_action == Some(NotchHitAction::TurnPage),
-                    tokens,
+                    wave_r,
+                    &self.expanded_bars,
+                    grow,
+                    m.is_playing,
+                    viz_start,
+                    viz_end,
+                    fg_primary,
                     1.0,
                 );
-                self.hit_rects.push((r, NotchHitAction::TurnPage));
-                self.pages_zone = D2D_RECT_F {
-                    top: y,
-                    bottom: stage_r.bottom,
-                    ..body_r
-                };
-            }
-            // The wave keeps its height, centred in a taller stage.
-            let wave_top = stage_r.top + (stage_h - WAVE_STAGE_H) * 0.5;
-            let wave_r = D2D_RECT_F {
-                top: wave_top,
-                bottom: wave_top + WAVE_STAGE_H,
-                ..stage_r
-            };
-            let viz_off = if self.visualizer_enabled || page {
-                // Lyrics of the track take the wave's place.
-                if self.visualizer_enabled && lyrics.is_none() {
-                    let grow = ((self.ext_h.value - 64.0) / 140.0).clamp(0.32, 1.0);
-                    draw_synchronized_soundwave(
-                        surface,
-                        wave_r,
-                        &self.expanded_bars,
-                        grow,
-                        m.is_playing,
-                        viz_start,
-                        viz_end,
-                        fg_primary,
-                        1.0,
-                    );
-                }
-                stage_h + 4.0
+                WAVE_STAGE_H + 4.0
             } else {
                 0.0
             };
 
-            // Full-width gradient seek bar flush edge-to-edge with 28-bar wave + tabular timestamps directly below!
-            let bar_y = y + art_sz + 6.0 + viz_off;
-            let track_r = D2D_RECT_F {
-                left: body_r.left,
-                top: bar_y - 2.0,
-                right: body_r.right,
-                bottom: bar_y + 2.0,
-            };
-            let track_sig = format!(
-                "{}|{}|{:?}|{}|{}|{}",
-                m.source_app,
-                m.title,
-                m.position_sample,
-                m.duration_secs,
-                m.is_live as u8,
-                m.playback_rate_x100
+            let bar_y = y + art_sz + 12.0 + viz_off;
+            let position_ms = media_clock_ms(
+                &mut self.media_pos_track_sig,
+                &mut self.media_pos_base_secs,
+                &mut self.media_pos_anchor,
+                m,
             );
-            if self.media_pos_track_sig != track_sig {
-                self.media_pos_track_sig = track_sig;
-                (self.media_pos_base_secs, self.media_pos_anchor) = media_position_anchor(m);
-            }
-            let is_live = m.is_live;
-            let can_seek = !is_live && m.seek_enabled && m.duration_secs > 0;
-            let disp_ms = if is_live {
-                m.position_secs.saturating_mul(1000)
-            } else {
-                live_media_position_ms(
-                    self.media_pos_base_secs,
-                    self.media_pos_anchor.elapsed().as_secs_f64()
-                        * (m.playback_rate_x100 as f64 / 100.0).clamp(0.25, 4.0),
-                    m.duration_secs,
-                    m.is_playing,
-                )
-            };
-            let disp_pos = disp_ms / 1000;
-            if let Some(key) = lyrics.as_ref().and_then(LyricsState::message_key) {
-                self.lyric_wake = lyrics.as_ref().and_then(LyricsState::look_again_ms);
-                draw_text_solid(
-                    surface,
-                    lang.t(key),
-                    (glass_core::T_SECONDARY * ts).min(13.5),
-                    FontWeight::Regular,
-                    TextAlign::Center,
-                    rtl,
-                    stage_r,
-                    fg_secondary,
-                );
-            }
-            if let Some(LyricsState::Found(lines)) = &lyrics {
-                let change_in = draw_lyrics(
-                    surface,
-                    stage_r,
-                    lines,
-                    disp_ms,
-                    LyricsStyle {
-                        current: fg_primary,
-                        dim: fg_secondary,
-                        text_scale: ts,
-                        motion: tokens.motion.enabled,
-                        prefs: self.lyrics,
-                    },
-                );
-                if m.is_playing {
-                    self.lyric_wake =
-                        change_in.map(|ms| lyric_wake_ms(ms, m.playback_rate_x100, 10));
-                }
-            }
-            let prog = if is_live {
-                if m.is_playing {
-                    1.0
-                } else {
-                    0.0
-                }
-            } else if m.duration_secs > 0 {
-                (disp_pos as f32 / m.duration_secs as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            if let Ok(trb) = surface.get_or_create_brush(pal.seek_track) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: track_r,
-                        radiusX: 2.0,
-                        radiusY: 2.0,
-                    },
-                    &trb,
-                );
-            }
-            if is_live {
-                if m.is_playing {
-                    if let Ok(lb) =
-                        surface.get_or_create_brush(color_with_alpha(glass_tokens.danger, 0.85))
-                    {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: track_r,
-                                radiusX: 2.0,
-                                radiusY: 2.0,
-                            },
-                            &lb,
-                        );
-                    }
-                }
-                self.seek_bar_rect = None;
-                let live_lbl = lang.t("media.live");
-                let live_r = D2D_RECT_F {
-                    left: body_r.left,
-                    top: bar_y + 6.0,
-                    right: body_r.right,
-                    bottom: bar_y + 20.0,
-                };
-                let dot_x = if rtl {
-                    live_r.right - 3.5
-                } else {
-                    live_r.left + 3.5
-                };
-                let dot_c = if m.is_playing {
-                    glass_tokens.danger
-                } else {
-                    fg_secondary
-                };
-                if let Ok(db) = surface.get_or_create_brush(dot_c) {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: dot_x,
-                                y: (live_r.top + live_r.bottom) * 0.5,
-                            },
-                            radiusX: 3.0,
-                            radiusY: 3.0,
-                        },
-                        &db,
-                    );
-                }
-                draw_text_solid(
-                    surface,
-                    live_lbl,
-                    (glass_core::T_CAPTION * ts).min(12.5),
-                    FontWeight::SemiBold,
-                    TextAlign::Leading,
-                    rtl,
-                    D2D_RECT_F {
-                        left: if rtl { live_r.left } else { live_r.left + 10.0 },
-                        right: if rtl {
-                            live_r.right - 10.0
-                        } else {
-                            live_r.right
-                        },
-                        ..live_r
-                    },
-                    dot_c,
-                );
-            } else {
-                if prog > 0.005 {
-                    let fill_right = track_r.left + (track_r.right - track_r.left) * prog;
-                    let fill_r = D2D_RECT_F {
-                        right: fill_right.max(track_r.left + 4.0),
-                        ..track_r
-                    };
-                    if let Ok(gb) = surface.get_or_create_horizontal_gradient(
-                        viz_start,
-                        viz_end,
-                        track_r.left,
-                        track_r.right.max(track_r.left + 1.0),
-                    ) {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: fill_r,
-                                radiusX: 2.0,
-                                radiusY: 2.0,
-                            },
-                            &gb,
-                        );
-                    }
-                }
-                self.seek_bar_rect = if can_seek {
-                    Some((track_r, m.duration_secs))
-                } else {
-                    None
-                };
-                surface.draw_tabular_line(
-                    &format_media_duration(disp_pos),
-                    (glass_core::T_CAPTION * ts).min(12.5),
-                    FontWeight::Medium,
-                    TextAlign::Leading,
-                    false,
-                    D2D_RECT_F {
-                        left: body_r.left,
-                        top: bar_y + 6.0,
-                        right: body_r.left + 64.0,
-                        bottom: bar_y + 20.0,
-                    },
-                    fg_secondary,
-                );
-                if m.duration_secs > 0 {
-                    surface.draw_tabular_line(
-                        &format_media_duration(m.duration_secs),
-                        (glass_core::T_CAPTION * ts).min(12.5),
-                        FontWeight::Medium,
-                        TextAlign::Trailing,
-                        false,
-                        D2D_RECT_F {
-                            left: body_r.right - 64.0,
-                            top: bar_y + 6.0,
-                            right: body_r.right,
-                            bottom: bar_y + 20.0,
-                        },
-                        fg_secondary,
-                    );
-                }
-            }
-
-            // 5-button transport row: Shuffle / ⏮ / ⏸ (36×36 frosted circle) / ⏭ / Repeat
-            let btn_cy = bar_y + 42.0;
+            self.seek_bar_rect =
+                draw_seek_row(paint, body_r, bar_y, m, pal.seek_track, position_ms / 1000);
+            let btn_cy = bar_y + 33.0;
             self.with_tab_state(|_, state, hits| {
-                draw_transport_row(paint, body_r, btn_cy, m, state, hits)
+                draw_transport_row(paint, body_r, btn_cy, m, true, state, hits)
             });
-            y = btn_cy + 28.0;
+            y = btn_cy + 26.0;
             // 1 DIP hairline divider separating transport from the quick actions.
             draw_inset_row_divider(surface, body_r.left, body_r.right, y, glass_tokens, 1.0);
             y += 10.0;
@@ -524,5 +297,50 @@ impl NotchIsland {
                 hits,
             )
         });
+    }
+
+    /// The lyrics view in place of the header and the tab.
+    ///
+    /// # Safety
+    /// Call between `BeginDraw` and `EndDraw` of `paint.surface`.
+    pub(super) unsafe fn render_lyrics_card(
+        &mut self,
+        paint: &IslandPaint,
+        content: D2D_RECT_F,
+        seek_track: D2D1_COLOR_F,
+        m: &MediaTrackInfo,
+    ) {
+        let lyrics = island_lyrics(m);
+        let _fade = paint
+            .surface
+            .push_opacity_layer(self.tab_fade_s.value.clamp(0.0, 1.0), content);
+        let art = art_rect(content, paint.rtl);
+        self.draw_artwork(paint.surface, art, 11.0, paint.viz_start);
+        let at_ms = media_clock_ms(
+            &mut self.media_pos_track_sig,
+            &mut self.media_pos_base_secs,
+            &mut self.media_pos_anchor,
+            m,
+        );
+        let mut browse = std::mem::take(&mut self.browse);
+        let mut drawn = None;
+        self.with_tab_state(|island, state, hits| {
+            let card = LyricsCard {
+                content,
+                m,
+                lyrics: &lyrics,
+                at_ms,
+                prefs: island.lyrics,
+                wave: island.visualizer_enabled.then_some(&island.micro_bars[..]),
+                seek_track,
+            };
+            // SAFETY: the caller is between `BeginDraw` and `EndDraw`.
+            drawn = Some(unsafe { draw_lyrics_card(paint, &card, &mut browse, state, hits) });
+        });
+        self.browse = browse;
+        if let Some(drawn) = drawn {
+            self.lyric_wake = drawn.wake;
+            self.seek_bar_rect = drawn.seek_bar;
+        }
     }
 }

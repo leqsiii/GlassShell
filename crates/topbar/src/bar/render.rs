@@ -3149,6 +3149,9 @@ impl TopBarState {
                     .battery
                     .map(|(pct, plugged_in, _)| (pct, plugged_in)),
             );
+            if self.notch.lyrics_returning() {
+                self.mark_animating();
+            }
             if let Some(ms) = self.notch.lyric_wake.take() {
                 unsafe {
                     // Without the timer the line waits for the next repaint of the bar.

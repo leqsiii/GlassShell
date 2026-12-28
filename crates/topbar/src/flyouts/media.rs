@@ -1,6 +1,7 @@
 //! Media flyout: drawing and clicks.
 
 use super::*;
+use crate::lyrics_card::{draw_lyrics_stage, LyricsStage, STAGE_H};
 
 impl FlyoutState {
     /// Draws the panel. `false` leaves the frame unpresented.
@@ -474,18 +475,42 @@ impl FlyoutState {
             if badge_hover || !dark { text_b } else { &sub_b },
         );
 
+        let mut titles_r = self.width - 16.0;
         if lyrics.enabled {
-            let dots = media_page_dots_rect(self.width, art_top);
-            glass_gfx::draw_page_dots(
+            let place = media_lyrics_button_rect(self.width, art_top);
+            titles_r = place.left - 8.0;
+            let fill = |on: bool| color_with_alpha(tokens.surface_hover, if on { a } else { 0.0 });
+            let light = ControlLight {
+                hover: if *hovered_btn == Some(11) { 1.0 } else { 0.0 },
+                pressed: false,
+            };
+            light.draw_fill(
                 &self.surface,
-                (dots.left + dots.right) * 0.5,
-                (dots.top + dots.bottom) * 0.5,
-                usize::from(*lyrics_on),
-                2,
-                *hovered_btn == Some(11),
+                place,
+                tokens.radii.control,
+                fill(*lyrics_on),
+                fill(true),
                 tokens,
-                a,
+                1.0,
             );
+            let color = if *lyrics_on {
+                tokens.text
+            } else {
+                tokens.muted
+            };
+            if let Err(e) = glass_gfx::draw_vec_lyrics(
+                &self.surface,
+                (place.left + place.right) * 0.5,
+                (place.top + place.bottom) * 0.5,
+                16.0,
+                color_with_alpha(color, a),
+            ) {
+                glass_core::logging::log_once(
+                    glass_core::LogLevel::Warn,
+                    "flyout",
+                    &format!("lyrics button: {e}"),
+                );
+            }
         }
 
         // Clean balanced title + artist/album beside 56×56 art (zero dead gap!)
@@ -496,7 +521,7 @@ impl FlyoutState {
             D2D_RECT_F {
                 left: 86.0,
                 top: art_top + 20.0,
-                right: self.width - 16.0,
+                right: titles_r,
                 bottom: art_top + 39.0,
             },
             &text_b_base,
@@ -516,7 +541,7 @@ impl FlyoutState {
             D2D_RECT_F {
                 left: 86.0,
                 top: art_top + 39.0,
-                right: self.width - 16.0,
+                right: titles_r,
                 bottom: art_top + 56.0,
             },
             &sub_b,
@@ -524,57 +549,43 @@ impl FlyoutState {
 
         let viz_off = media_viz_offset(*viz_enabled, *lyrics_on);
         if *lyrics_on {
-            let panel = D2D_RECT_F {
+            let area = D2D_RECT_F {
                 left: 16.0,
-                top: art_top + 60.0,
+                top: art_top + 64.0,
                 right: self.width - 16.0,
-                bottom: art_top + 60.0 + MEDIA_LYRICS_H,
+                bottom: art_top + 64.0 + STAGE_H,
             };
-            let state = active_sess.map_or(LyricsState::NotAsked, |s| {
-                lyrics_for(
-                    &s.info.source_app,
-                    &s.info.artist,
-                    &s.info.title,
-                    s.info.duration_secs,
-                )
-            });
-            self.lyric_wake.set(state.look_again_ms());
-            if let LyricsState::Found(found) = &state {
-                if let Some(info) = active_sess.map(|s| &s.info) {
-                    let at = scrub_frac.map_or_else(
-                        || info.position_ms_now(),
-                        |sf| (sf * info.duration_secs as f32 * 1000.0) as u32,
-                    );
-                    let change_in = draw_lyrics(
-                        &self.surface,
-                        panel,
-                        found,
-                        at,
-                        LyricsStyle {
-                            current: color_with_alpha(tokens.text, a),
-                            dim: meta_c,
-                            text_scale: tokens.text_scale,
-                            motion: tokens.motion.enabled,
-                            prefs: *lyrics,
-                        },
-                    );
-                    if info.is_playing {
-                        self.lyric_wake.set(
-                            change_in.map(|ms| lyric_wake_ms(ms, info.playback_rate_x100, 10)),
-                        );
-                    }
-                }
-            }
-            if let Some(key) = state.message_key() {
-                self.surface.draw_tabular_line(
-                    self.lang.t(key),
-                    glass_core::T_SECONDARY,
-                    FontWeight::Regular,
-                    TextAlign::Center,
-                    self.lang.is_rtl(),
-                    panel,
-                    meta_c,
+            let mut words = self.player_lyrics.borrow_mut();
+            let PlayerLyrics {
+                browse,
+                rows,
+                hovered,
+            } = &mut *words;
+            rows.clear();
+            if let Some(info) = active_sess.map(|s| &s.info) {
+                let state = crate::notch_island::island_lyrics(info);
+                let at_ms = scrub_frac.map_or_else(
+                    || info.position_ms_now(),
+                    |sf| (sf * info.duration_secs as f32 * 1000.0) as u32,
                 );
+                self.lyric_wake.set(draw_lyrics_stage(
+                    &self.surface,
+                    &LyricsStage {
+                        area,
+                        lyrics: &state,
+                        m: info,
+                        at_ms,
+                        prefs: *lyrics,
+                        current: color_with_alpha(tokens.text, a),
+                        dim: meta_c,
+                        text_scale: tokens.text_scale,
+                        motion: tokens.motion.enabled,
+                        hovered: *hovered,
+                        lang: self.lang,
+                    },
+                    browse,
+                    rows,
+                ));
             }
         } else if *viz_enabled {
             let grow = tokens.motion.enter_scale(0.36, a);
@@ -1171,8 +1182,22 @@ impl FlyoutState {
         let sel_idx = (*selected).min(sessions.len().saturating_sub(1));
         let art_top = 16.0 + top_off;
 
-        if lyrics.enabled && media_page_dots_hit(self.width, art_top, x, y) {
-            self.turn_lyrics_page();
+        if lyrics.enabled && media_lyrics_button_hit(self.width, art_top, x, y) {
+            self.toggle_lyrics();
+            return;
+        }
+        let line = self.player_lyrics.borrow().line_at(x, y);
+        if let Some(at) = line.filter(|_| *lyrics_on) {
+            if let Some(s) = sessions.get_mut(sel_idx) {
+                s.info.position_secs = at;
+                s.info.position_sample = Some((at.saturating_mul(1000), Instant::now()));
+                *live_pos_secs = at as f32;
+                *last_tick = Instant::now();
+                seek_media_session(&s.info.source_app, at);
+            }
+            self.player_lyrics.borrow_mut().browse.follow();
+            self.mark_animating();
+            self.render();
             return;
         }
 

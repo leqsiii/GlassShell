@@ -68,12 +68,7 @@ impl NotchIsland {
             }
             NotchHitAction::SelectTab(i) => {
                 let tab = IslandTab::from_index(i);
-                // The bell and the speaker are toggles: pressing again goes back.
-                if tab.index() >= 3 && self.active_tab == tab {
-                    self.select_tab(IslandTab::Home);
-                } else {
-                    self.select_tab(tab);
-                }
+                self.select_tab(tab);
                 NotchActionResult::Redraw
             }
             NotchHitAction::ToggleMicMute => NotchActionResult::ToggleMicMute,
@@ -88,8 +83,8 @@ impl NotchIsland {
                 }
                 NotchActionResult::Redraw
             }
-            NotchHitAction::TurnPage => {
-                self.turn_page();
+            NotchHitAction::LyricsMode => {
+                self.toggle_lyrics_card();
                 NotchActionResult::Redraw
             }
             NotchHitAction::CycleSource => {
@@ -144,6 +139,16 @@ impl NotchIsland {
             NotchHitAction::OpenSettings => {
                 self.collapse_to_resting();
                 NotchActionResult::OpenSettings
+            }
+            NotchHitAction::OpenNotice => {
+                let id = self.notice.note_id();
+                self.collapse_to_resting();
+                NotchActionResult::OpenNotification(id)
+            }
+            NotchHitAction::DismissNotice => {
+                self.notice.hide();
+                self.retarget();
+                NotchActionResult::Redraw
             }
             NotchHitAction::OpenNotificationCenter => {
                 let id = if let NotchView::Notification { id, .. } = self.view {
@@ -222,7 +227,8 @@ impl NotchIsland {
                 }
                 NotchActionResult::None
             }
-            NotchHitAction::SeekAt(sec) => {
+            NotchHitAction::SeekAt(sec) | NotchHitAction::PlayLineAt(sec) => {
+                self.browse.follow();
                 if let Some(m) =
                     media.filter(|m| !m.is_live && m.seek_enabled && m.duration_secs > 0)
                 {

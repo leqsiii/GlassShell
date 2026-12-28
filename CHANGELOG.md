@@ -4,7 +4,16 @@ All notable changes to GlassShell are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Pointer motion blur** (Settings → Animations, off by default): a soft trail of the pointer's own picture during fast movement, with length, strength and starting speed. The real pointer is never hidden or delayed. It also works over programs of the administrator, except those Windows keeps in a higher layer, such as Task Manager with "Always on top". Over fullscreen programs and games it has a switch of its own, off by default. With Reduced Motion there is no blur.
+- **Lyrics view:** the lyrics button in the Glass Island, the opened player and the music widget shows large lines in place of the player, and the same button closes them. All lines have one size, long ones wrap, and the sung words fill softly. In the Island and the player a click on a line plays from there, and the wheel reads elsewhere in the song; the lines return to the music after four seconds.
+- **A second lyrics service:** a song without synced lyrics on LRCLIB is looked up on [lrcmux](https://lrcmux.dev). It gets the same data: the title, the artist and the length.
+
 ### Changed
+- **Glass Island menu:** all five pages (Home, Shelf, Devices, Notifications, Sound) are in one strip of icons, and the open page shows its name. Focus and the microphone stand apart as switches and take a colour while they are on. Pressing the open page again leaves it open. Icons have tooltips, times stand next to the seek bar, the quick actions lost their cards. The open page and the quick actions are as wide as their names, so no language is cut.
+- **Glass Island notices:** a notification, a device, power or volume change that comes while the Island is open now shows in a small strip inside it, on any page and over the lyrics. Before, it waited until the Island closed or was not shown.
+- **Lyrics:** the page with small lyrics is gone from the Glass Island, the player and the music widget, together with its dots; the lyrics view takes its place.
+- **Dock marks:** the marks under open apps are calmer, without the ring and the glow: a small faint dot for a minimized app, a dot for an open one, an accent capsule for the one in front. They now flow from one into another.
 - **Dock:** a first start pins only a few Windows programs: File Explorer, Microsoft Edge, Notepad, Calculator and Settings. A saved Dock stays as it is.
 - **Start Menu:** pinned apps that do not fit move to the next page, and a new page is added when needed. Recent files and folders can be pinned with a right click. An app pinned on another page shows "Unpin".
 - Translated texts are found through a hash index instead of a scan of the whole catalog on every lookup.
@@ -12,6 +21,7 @@ All notable changes to GlassShell are documented in this file.
 - Internal: the largest Top Bar, Glass Island, flyout, Control Center, Dock, Start Menu, widget, banner, Settings, system call and app files are split by topic; both Islands share their device and shelf tabs; unused settings actions, config fields and 165 unused texts are gone.
 
 ### Fixed
+- **Tooltips:** they are as wide as their text, with the text in the middle, in the Top Bar, the Glass Island, the tray, flyouts and the Dock. A long name ends with an ellipsis. A tooltip no longer shows the name of the previous button.
 - **Restore:** if one file cannot be written, all of them go back to what they were. A restore of one category no longer changes the others, and does not start without a safety copy. A failed restore now says so and offers to try again, and the chosen backup is never cleaned up as an old one.
 - **Restore in Settings** keeps your unsaved changes in the other sections and waits while changes are being applied.
 - **Backup list:** only backups made by GlassShell are listed and can be deleted, after a question that shows the full path.

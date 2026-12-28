@@ -1522,6 +1522,41 @@ impl SettingsDraftManager {
             SliderKind::AnimIntensity,
             old_c.animations.intensity != new_c.animations.intensity,
         );
+        push_bool!(
+            SettingsTab::Animations,
+            "anim.cursor_blur",
+            "anim.cursor_blur",
+            old_c.animations.cursor_blur,
+            new_c.animations.cursor_blur,
+        );
+        push_slider!(
+            SettingsTab::Animations,
+            "anim.cursor_blur_length",
+            "anim.cursor_blur_length",
+            SliderKind::CursorBlurLength,
+            old_c.animations.cursor_blur_length_ms != new_c.animations.cursor_blur_length_ms,
+        );
+        push_slider!(
+            SettingsTab::Animations,
+            "anim.cursor_blur_strength",
+            "anim.cursor_blur_strength",
+            SliderKind::CursorBlurStrength,
+            old_c.animations.cursor_blur_strength_pct != new_c.animations.cursor_blur_strength_pct,
+        );
+        push_slider!(
+            SettingsTab::Animations,
+            "anim.cursor_blur_min_speed",
+            "anim.cursor_blur_min_speed",
+            SliderKind::CursorBlurMinSpeed,
+            old_c.animations.cursor_blur_min_speed != new_c.animations.cursor_blur_min_speed,
+        );
+        push_bool!(
+            SettingsTab::Animations,
+            "anim.cursor_blur_fullscreen",
+            "anim.cursor_blur_fullscreen",
+            old_c.animations.cursor_blur_fullscreen,
+            new_c.animations.cursor_blur_fullscreen,
+        );
 
         // Wallpaper Studio
         if old_c.wallpaper.mode != new_c.wallpaper.mode {

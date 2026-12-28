@@ -62,6 +62,19 @@ impl DockItem {
         self.is_running() && self.windows.iter().all(|w| w.is_minimized)
     }
 
+    /// State the mark under the icon shows: 0 closed, 1 minimized, 2 open, 3 in front.
+    fn mark_level(&self) -> f32 {
+        if !self.is_running() || matches!(self.kind, DockItemKind::MinimizedWindow { .. }) {
+            0.0
+        } else if self.is_active() {
+            3.0
+        } else if self.is_minimized() {
+            1.0
+        } else {
+            2.0
+        }
+    }
+
     pub fn is_separator(&self) -> bool {
         matches!(
             self.kind,
@@ -76,6 +89,34 @@ impl DockItem {
             .or_else(|| self.windows.iter().find(|w| !w.is_minimized))
             .or_else(|| self.windows.first())
             .map(|w| w.hwnd)
+    }
+}
+
+/// Shape of the mark under an icon at a (possibly in-between) `DockItem::mark_level`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockMark {
+    pub half_w: f32,
+    pub half_h: f32,
+    pub alpha: f32,
+    /// Share of the accent color, `0..=1`.
+    pub accent: f32,
+}
+
+impl DockMark {
+    fn at_level(level: f32) -> Self {
+        use glass_core::design as d;
+        let appear = level.clamp(0.0, 1.0);
+        let open = (level - 1.0).clamp(0.0, 1.0);
+        // Not capped: the spring's small overshoot stretches the capsule.
+        let front = (level - 2.0).max(0.0);
+        let half_h = d::DOCK_MARK_MIN_R * appear + (d::DOCK_MARK_R - d::DOCK_MARK_MIN_R) * open;
+        Self {
+            half_w: half_h + (d::DOCK_MARK_ACTIVE_HALF_W - d::DOCK_MARK_R) * front,
+            half_h,
+            alpha: d::DOCK_MARK_MIN_ALPHA * appear
+                + (d::DOCK_MARK_ALPHA - d::DOCK_MARK_MIN_ALPHA) * open,
+            accent: front.min(1.0),
+        }
     }
 }
 
@@ -135,6 +176,8 @@ pub struct DockModel {
     pub menu_locked: bool,
     pub is_fullscreen_hidden: bool,
     initial_sync_done: bool,
+    /// Animated `mark_level` by item id; an item that was never open has none.
+    marks: HashMap<String, Spring>,
 }
 
 fn normalize_full_path(path: &str) -> String {
@@ -761,6 +804,7 @@ impl DockModel {
             menu_locked: false,
             is_fullscreen_hidden: false,
             initial_sync_done: false,
+            marks: HashMap::new(),
         };
         model.sync_windows(&[]);
         model.initial_sync_done = true;
@@ -1219,12 +1263,40 @@ impl DockModel {
             });
 
         self.items = new_items;
+        let marks_changed = self.sync_marks();
         if let Some(idx) = self.hovered_index {
             if idx >= self.items.len() {
                 self.hovered_index = None;
             }
         }
+        changed || marks_changed
+    }
+
+    /// Points every mark at its item's state. Returns `true` if one has to move.
+    fn sync_marks(&mut self) -> bool {
+        let mut old = std::mem::take(&mut self.marks);
+        let mut changed = false;
+        for item in &self.items {
+            let level = item.mark_level();
+            let mut mark = match old.remove(&item.id) {
+                Some(mark) => mark,
+                None if level == 0.0 => continue,
+                None => Spring::new(0.0, glass_gfx::morph_spring(true)),
+            };
+            if mark.target != level {
+                mark.config = glass_gfx::morph_spring(level > mark.target);
+                mark.set_target(level);
+                changed = true;
+            }
+            self.marks.insert(item.id.clone(), mark);
+        }
         changed
+    }
+
+    /// Mark to draw under `item` now, `None` when there is nothing to see.
+    pub fn mark(&self, item: &DockItem) -> Option<DockMark> {
+        let level = self.marks.get(&item.id)?.value;
+        (level > 0.01).then(|| DockMark::at_level(level))
     }
 
     fn make_separator(id: &str) -> DockItem {
@@ -1675,6 +1747,13 @@ impl DockModel {
                         content_animating = true;
                     }
                 }
+            }
+        }
+        for mark in self.marks.values_mut() {
+            if anim_off || reduced {
+                mark.snap(mark.target);
+            } else if mark.step(dt) {
+                content_animating = true;
             }
         }
         let mut slide_moving = false;
@@ -3347,5 +3426,48 @@ mod tests {
             ),
             spring_before
         );
+    }
+
+    #[test]
+    fn mark_grows_with_the_window_state_and_shrinks_away_on_close() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "Alpha".into(),
+            path: r"C:\Apps\alpha.exe".into(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        }];
+        let mut model = DockModel::new(cfg);
+        fn settle(model: &mut DockModel) -> Option<DockMark> {
+            for _ in 0..240 {
+                model.update_and_layout(1.0 / 120.0, 1200.0, 200.0);
+            }
+            let item = model.items.iter().find(|i| i.label == "Alpha").unwrap();
+            model.mark(item)
+        }
+        assert_eq!(settle(&mut model), None);
+
+        let front = test_window(1, "Alpha", r"C:\Apps\alpha.exe", true);
+        let mut open = front.clone();
+        open.is_active = false;
+        let mut minimized = open.clone();
+        minimized.is_minimized = true;
+
+        assert!(model.sync_windows(&[front]));
+        let front = settle(&mut model).unwrap();
+        assert!(model.sync_windows(std::slice::from_ref(&open)));
+        let dot = settle(&mut model).unwrap();
+        // A background window that gets minimized changes nothing but the mark.
+        assert!(model.sync_windows(std::slice::from_ref(&minimized)));
+        assert!(!model.sync_windows(&[minimized]));
+        let small = settle(&mut model).unwrap();
+
+        assert!(front.half_w > front.half_h && front.accent == 1.0);
+        assert!(dot.half_w == dot.half_h && dot.accent == 0.0);
+        assert!(small.half_w < dot.half_w && small.alpha < dot.alpha);
+
+        assert!(model.sync_windows(&[]));
+        assert_eq!(settle(&mut model), None);
     }
 }

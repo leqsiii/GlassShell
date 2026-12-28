@@ -52,7 +52,7 @@ pub(super) fn apply_shell_config_diff(
         sync_performance_runtime(current);
     }
     if diff.animations {
-        glass_gfx::set_global_motion(&current.animations, is_os_reduced_motion_enabled());
+        sync_motion(&current.animations, is_os_reduced_motion_enabled());
     }
     if diff.general || diff.animations {
         glass_win_shell::set_haptics_enabled(

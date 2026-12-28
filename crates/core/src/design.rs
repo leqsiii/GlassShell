@@ -37,18 +37,16 @@ pub const T_TITLE: f32 = 15.0;
 pub const T_PAGE: f32 = 18.0;
 pub const T_DISPLAY: f32 = 20.0;
 
-/// Dock state under an icon: filled dot = open, ring = minimized, glowing capsule = in front.
-pub const DOCK_DOT_R: f32 = 2.3;
-pub const DOCK_RING_STROKE: f32 = 1.3;
-pub const DOCK_CAPSULE_HALF_W: f32 = 6.0;
-pub const DOCK_CAPSULE_HALF_H: f32 = 1.9;
-/// Opposite-tone outline, so a mark stays visible whatever the glass lies over.
-pub const DOCK_MARK_KEYLINE: f32 = 1.0;
-pub const DOCK_MARK_KEYLINE_ALPHA: f32 = 0.60;
-pub const DOCK_MARK_ALPHA: f32 = 0.92;
-/// Glow rings around the capsule as `(spread, alpha)`, outermost first.
-pub const DOCK_GLOW_DARK: [(f32, f32); 3] = [(5.0, 0.08), (3.0, 0.16), (1.4, 0.30)];
-pub const DOCK_GLOW_LIGHT: [(f32, f32); 3] = [(4.0, 0.07), (2.4, 0.13), (1.2, 0.24)];
+/// Mark under a Dock icon, one shape that grows with the state: small faint dot = minimized,
+/// dot = open, accent capsule of the same height = in front.
+pub const DOCK_MARK_MIN_R: f32 = 1.5;
+pub const DOCK_MARK_R: f32 = 2.0;
+pub const DOCK_MARK_ACTIVE_HALF_W: f32 = 7.0;
+pub const DOCK_MARK_MIN_ALPHA: f32 = 0.45;
+pub const DOCK_MARK_ALPHA: f32 = 0.85;
+/// Soft opposite-tone edge, so a mark stays visible whatever the glass lies over.
+pub const DOCK_MARK_KEYLINE: f32 = 0.75;
+pub const DOCK_MARK_KEYLINE_ALPHA: f32 = 0.28;
 
 /// Soft light that follows the cursor along the Top Bar.
 pub const CURSOR_LIGHT_ALPHA: f32 = 0.20;

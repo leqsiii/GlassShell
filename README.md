@@ -162,6 +162,7 @@ Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats, X
 - On by default: Glass Alt+Tab.
 - Optional: Center Window, Always On Top, Awake, Color Picker, Window Hopper, Plain Text Paste, Light Switch, Screen Ruler, Window Snap Zones with the Spaces Grid editor, Power Display, Grab & Move, Clipboard History and Quick Look with offline text recognition.
 - Clipboard History is encrypted with DPAPI, skips password managers and can pause for 5 minutes.
+- Optional pointer motion blur (Settings → Animations): a soft trail behind the real pointer, which stays exact.
 
 **Settings and data**
 - One *Music* page for the visualizer, the glow to the beat and the lyrics.

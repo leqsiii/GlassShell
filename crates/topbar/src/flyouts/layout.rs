@@ -976,7 +976,7 @@ pub(super) fn media_focus_rects(
         .map(|s| (s.info.shuffle_supported, s.info.repeat_supported))
         .unwrap_or((false, false));
     if pages {
-        rects.push(media_page_dots_rect(width, 16.0 + top_off));
+        rects.push(media_lyrics_button_rect(width, art_top));
     }
     let cy = art_top + 100.0 + viz_off;
     let cx = width * 0.5;

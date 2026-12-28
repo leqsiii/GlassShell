@@ -20,10 +20,10 @@ pub struct FeatureHighlight {
 
 pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
     FeatureHighlight {
-        id: "start_menu",
-        title_key: "wn.start_title",
-        desc_key: "wn.start_desc",
-        target_tab_id: "start_menu",
+        id: "cursor_blur",
+        title_key: "anim.cursor_blur",
+        desc_key: "anim.cursor_blur_desc",
+        target_tab_id: "animations",
         is_new: true,
     },
     FeatureHighlight {
@@ -31,20 +31,20 @@ pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
         title_key: "wn.lyrics_title",
         desc_key: "wn.lyrics_desc",
         target_tab_id: "music",
-        is_new: false,
+        is_new: true,
     },
     FeatureHighlight {
-        id: "app_volume",
-        title_key: "wn.volume_title",
-        desc_key: "wn.volume_desc",
+        id: "island_menu",
+        title_key: "wn.island_title",
+        desc_key: "wn.island_desc",
         target_tab_id: "island",
-        is_new: false,
+        is_new: true,
     },
     FeatureHighlight {
-        id: "focus_timer",
-        title_key: "wn.focus_title",
-        desc_key: "wn.focus_desc",
-        target_tab_id: "island",
+        id: "start_menu",
+        title_key: "wn.start_title",
+        desc_key: "wn.start_desc",
+        target_tab_id: "start_menu",
         is_new: false,
     },
     FeatureHighlight {

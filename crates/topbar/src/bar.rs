@@ -3031,15 +3031,6 @@ fn scroll_notch_notifications(hwnd: HWND, raw_delta: i16) -> bool {
         }
         let x_dip = (pt.x - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
         let y_dip = (pt.y - st.monitor_rect.top - st.last_slide_px) as f32 * 96.0 / st.dpi;
-        if st.notch.turns_page_at(x_dip, y_dip) {
-            if glass_gfx::wheel_notches(hwnd.0 as isize, raw_delta) != 0
-                && glass_gfx::wheel_page_ready()
-            {
-                st.notch.turn_page();
-                st.mark_animating();
-            }
-            return true;
-        }
         if !st.notch.scrolls_list_at(x_dip, y_dip) {
             return false;
         }

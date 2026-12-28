@@ -541,14 +541,6 @@ impl DockRenderer {
             // 2. Separators, Icons & Running Dots
             let sep_brush = surface.get_or_create_brush(tokens.divider)?;
 
-            let mark_brush = surface
-                .get_or_create_brush(color_with_alpha(tokens.text, glass_core::DOCK_MARK_ALPHA))?;
-            let keyline_brush = surface.get_or_create_brush(color_with_alpha(
-                contrasting_text_on(tokens.text),
-                glass_core::DOCK_MARK_KEYLINE_ALPHA,
-            ))?;
-            let active_brush = surface.get_or_create_brush(color_with_alpha(tokens.accent, 1.0))?;
-
             let fallback_bg_brush =
                 surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, 0.92))?;
 
@@ -790,56 +782,43 @@ impl DockRenderer {
                     }
                 }
 
-                // Open = dot, minimized = ring, in front = glowing capsule, closed = nothing.
-                if model.config.dock.show_running_indicators
-                    && item.is_running()
-                    && !matches!(item.kind, DockItemKind::MinimizedWindow { .. })
-                {
-                    let at = D2D_POINT_2F {
-                        x: item.layout_cx,
-                        y: metrics.pill_top + metrics.pill_height - 5.2,
-                    };
-                    let line = glass_core::DOCK_MARK_KEYLINE;
-                    let circle = |r: f32| D2D1_ELLIPSE {
-                        point: at,
-                        radiusX: r,
-                        radiusY: r,
-                    };
-                    let capsule = |spread: f32| {
-                        let half_h = glass_core::DOCK_CAPSULE_HALF_H + spread;
-                        let half_w = glass_core::DOCK_CAPSULE_HALF_W + spread;
+                // Small dot = minimized, dot = open, accent capsule = in front, closed = nothing.
+                let mark = model.mark(item);
+                if let Some(mark) = mark.filter(|_| model.config.dock.show_running_indicators) {
+                    let cy = metrics.pill_top + metrics.pill_height - 5.2;
+                    let shape = |spread: f32| {
+                        let (half_w, half_h) = (mark.half_w + spread, mark.half_h + spread);
                         D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
-                                left: at.x - half_w,
-                                top: at.y - half_h,
-                                right: at.x + half_w,
-                                bottom: at.y + half_h,
+                                left: item.layout_cx - half_w,
+                                top: cy - half_h,
+                                right: item.layout_cx + half_w,
+                                bottom: cy + half_h,
                             },
                             radiusX: half_h,
                             radiusY: half_h,
                         }
                     };
-                    if item.is_active() {
-                        let glow = if tokens.dark {
-                            glass_core::DOCK_GLOW_DARK
-                        } else {
-                            glass_core::DOCK_GLOW_LIGHT
-                        };
-                        for (spread, alpha) in glow {
-                            let brush = surface
-                                .get_or_create_brush(color_with_alpha(tokens.accent, alpha))?;
-                            ctx.FillRoundedRectangle(&capsule(spread), &brush);
-                        }
-                        ctx.FillRoundedRectangle(&capsule(0.0), &active_brush);
-                    } else if item.is_minimized() {
-                        let r = glass_core::DOCK_DOT_R;
-                        let stroke = glass_core::DOCK_RING_STROKE;
-                        ctx.DrawEllipse(&circle(r), &keyline_brush, stroke + line * 2.0, None);
-                        ctx.DrawEllipse(&circle(r), &mark_brush, stroke, None);
+                    let fill = |spread: f32, color, alpha: f32| -> Result<()> {
+                        let brush = surface.get_or_create_brush(color_with_alpha(color, alpha))?;
+                        ctx.FillRoundedRectangle(&shape(spread), &brush);
+                        Ok(())
+                    };
+                    let alpha = if tokens.effects.high_contrast {
+                        1.0
                     } else {
-                        let r = glass_core::DOCK_DOT_R;
-                        ctx.FillEllipse(&circle(r + line), &keyline_brush);
-                        ctx.FillEllipse(&circle(r), &mark_brush);
+                        mark.alpha
+                    };
+                    fill(
+                        glass_core::DOCK_MARK_KEYLINE,
+                        contrasting_text_on(tokens.text),
+                        glass_core::DOCK_MARK_KEYLINE_ALPHA * alpha,
+                    )?;
+                    if mark.accent < 1.0 {
+                        fill(0.0, tokens.text, alpha)?;
+                    }
+                    if mark.accent > 0.0 {
+                        fill(0.0, tokens.accent, mark.accent)?;
                     }
                 }
             }

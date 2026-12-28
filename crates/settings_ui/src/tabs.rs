@@ -535,6 +535,7 @@ const NEW_SETTINGS: &[&str] = &[
     "dock.reveal_width",
     "dock.glint",
     "topbar.cursor_light",
+    "anim.cursor_blur",
 ];
 
 /// Room the "New" badge of a row takes from its control; zero for the other rows.
@@ -2456,6 +2457,59 @@ fn render_animations(
         bat,
         sliders,
     );
+    grp.end(p, y);
+
+    let blur = cfg.animations.cursor_blur;
+    section_heading(p, y, p.lang.t("anim.sec_pointer"));
+    let mut grp = InsetGroup::begin(p, *y, th + if blur { sh * 3.0 + th } else { 0.0 });
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "anim.cursor_blur",
+        p.lang.t("anim.cursor_blur"),
+        p.lang.t("anim.cursor_blur_desc"),
+        blur,
+        ControlAction::ToggleCursorBlur,
+        controls,
+    );
+    let slow_desc = p.lang.t("anim.cursor_blur_min_speed_desc");
+    for (id, desc, kind) in [
+        ("anim.cursor_blur_length", "", SliderKind::CursorBlurLength),
+        (
+            "anim.cursor_blur_strength",
+            "",
+            SliderKind::CursorBlurStrength,
+        ),
+        (
+            "anim.cursor_blur_min_speed",
+            slow_desc,
+            SliderKind::CursorBlurMinSpeed,
+        ),
+    ] {
+        if blur {
+            let title = p.lang.t(id);
+            group_slider_row(&mut grp, p, y, id, title, desc, kind, cfg, bat, sliders);
+        } else {
+            // Search leads to the switch while the sliders are hidden.
+            p.note_setting_y(id, *y - th);
+        }
+    }
+    if blur {
+        group_toggle_row(
+            &mut grp,
+            p,
+            y,
+            "anim.cursor_blur_fullscreen",
+            p.lang.t("anim.cursor_blur_fullscreen"),
+            p.lang.t("anim.cursor_blur_fullscreen_desc"),
+            cfg.animations.cursor_blur_fullscreen,
+            ControlAction::ToggleCursorBlurFullscreen,
+            controls,
+        );
+    } else {
+        p.note_setting_y("anim.cursor_blur_fullscreen", *y - th);
+    }
     grp.end(p, y);
 }
 

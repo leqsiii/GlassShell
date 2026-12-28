@@ -20,18 +20,13 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use windows::core::{w, HSTRING};
+use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::{
-    IDWriteTextFormat, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_WRAP,
-};
+use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -646,6 +641,19 @@ fn short_day_label(iso_date: &str, idx: usize, lang: UiLang) -> String {
     iso_date.to_string()
 }
 
+/// A message under its title, on as many rows as it needs.
+fn draw_message_text(
+    surface: &GfxSurface,
+    text: &str,
+    font: &IDWriteTextFormat,
+    rect: D2D_RECT_F,
+    color: D2D1_COLOR_F,
+) {
+    if let Ok(brush) = surface.get_or_create_brush(color) {
+        surface.draw_text_wrapped_ellipsis(text, font, rect, &brush.into());
+    }
+}
+
 fn draw_dwrite_text(
     surface: &GfxSurface,
     text: &str,
@@ -1120,42 +1128,14 @@ impl WeatherFlyoutState {
                         rtl,
                     )
                     .ok()?;
-                let f_msg_sub = unsafe {
-                    let fam = HSTRING::from("Segoe UI Variable Text");
-                    let fmt = s
-                        .dwrite_factory
-                        .CreateTextFormat(
-                            &fam,
-                            None,
-                            DWRITE_FONT_WEIGHT_NORMAL,
-                            DWRITE_FONT_STYLE_NORMAL,
-                            DWRITE_FONT_STRETCH_NORMAL,
-                            (glass_core::T_SECONDARY * ts).max(6.0),
-                            w!(""),
-                        )
-                        .or_else(|_| {
-                            let fb = HSTRING::from("Segoe UI");
-                            s.dwrite_factory.CreateTextFormat(
-                                &fb,
-                                None,
-                                DWRITE_FONT_WEIGHT_NORMAL,
-                                DWRITE_FONT_STYLE_NORMAL,
-                                DWRITE_FONT_STRETCH_NORMAL,
-                                (glass_core::T_SECONDARY * ts).max(6.0),
-                                w!(""),
-                            )
-                        })
-                        .ok()?;
-                    let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                    let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-                    let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                    let _ = fmt.SetReadingDirection(if rtl {
-                        DWRITE_READING_DIRECTION_RIGHT_TO_LEFT
-                    } else {
-                        DWRITE_READING_DIRECTION_LEFT_TO_RIGHT
-                    });
-                    fmt
-                };
+                let f_msg_sub = s
+                    .create_font_ex(
+                        glass_core::T_SECONDARY * ts,
+                        FontWeight::Regular,
+                        TextAlign::Center,
+                        rtl,
+                    )
+                    .ok()?;
 
                 *slot = Some(CachedWeatherFonts {
                     gfx_gen,
@@ -1596,7 +1576,7 @@ impl WeatherFlyoutState {
                                     t.text,
                                 );
                                 if let Some(sub) = sub_k {
-                                    draw_dwrite_text(
+                                    draw_message_text(
                                         &self.surface,
                                         sub,
                                         &fonts.f_msg_sub,
@@ -2051,7 +2031,7 @@ impl WeatherFlyoutState {
                             },
                             t.text,
                         );
-                        draw_dwrite_text(
+                        draw_message_text(
                             &self.surface,
                             sub,
                             &fonts.f_msg_sub,

@@ -417,7 +417,7 @@ pub struct WidgetInstance {
     pub timer_preset_secs: u32,
     #[serde(default)]
     pub calendar_sunday_first: bool,
-    /// The "now playing" card stands on its second page, the lyrics.
+    /// The "now playing" card shows the lyrics in place of the player.
     #[serde(default)]
     pub media_lyrics: bool,
     #[serde(default = "default_true_flag")]
@@ -576,53 +576,28 @@ impl WidgetInstance {
         self.set_note_book(notes, next);
     }
 
-    /// Every page as (stack card, is the lyrics page). Lyrics are a second page of Music, also
-    /// inside a Smart Stack; the smallest size has no room for them.
-    fn page_list(&self, lyrics: bool) -> Vec<(usize, bool)> {
-        let kinds = if self.kind == WidgetKind::Stack {
-            self.stack_items.as_slice()
-        } else {
-            std::slice::from_ref(&self.kind)
-        };
-        let lyrics = lyrics && self.size != WidgetSize::Mini;
-        kinds
-            .iter()
-            .enumerate()
-            .flat_map(|(i, kind)| {
-                let second = (lyrics && *kind == WidgetKind::Media).then_some((i, true));
-                std::iter::once((i, false)).chain(second)
-            })
-            .collect()
+    /// The card can show the lyrics of the song; the smallest size has no room for them.
+    pub fn has_lyrics_view(&self) -> bool {
+        self.active_stack_kind() == WidgetKind::Media && self.size != WidgetSize::Mini
     }
 
-    /// The shown page and the number of pages, for the dots on the edge.
-    pub fn page(&self, lyrics: bool) -> (usize, usize) {
-        let pages = self.page_list(lyrics);
-        let card = if self.kind == WidgetKind::Stack {
-            self.stack_index % self.stack_items.len().max(1)
+    /// The shown card of a Smart Stack and the number of cards, for the dots on the edge.
+    pub fn page(&self) -> (usize, usize) {
+        let count = if self.kind == WidgetKind::Stack {
+            self.stack_items.len().max(1)
         } else {
-            0
+            1
         };
-        let shown = pages
-            .iter()
-            .position(|p| *p == (card, self.media_lyrics))
-            .or_else(|| pages.iter().position(|p| p.0 == card))
-            .unwrap_or(0);
-        (shown, pages.len().max(1))
+        (self.stack_index % count, count)
     }
 
-    /// Turns to the next or the previous page. `false` when there is only one.
-    pub fn turn_page(&mut self, forward: bool, lyrics: bool) -> bool {
-        let (shown, len) = self.page(lyrics);
-        if len < 2 {
+    /// Turns to the next or the previous card. `false` when there is only one.
+    pub fn turn_page(&mut self, forward: bool) -> bool {
+        let (shown, count) = self.page();
+        if count < 2 {
             return false;
         }
-        let next = (shown + if forward { 1 } else { len - 1 }) % len;
-        let (card, words) = self.page_list(lyrics)[next];
-        if self.kind == WidgetKind::Stack {
-            self.stack_index = card;
-        }
-        self.media_lyrics = words;
+        self.stack_index = (shown + if forward { 1 } else { count - 1 }) % count;
         true
     }
 
@@ -1174,26 +1149,24 @@ impl WidgetsConfig {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn lyrics_are_a_second_page_of_music_also_inside_a_stack() {
-        use super::*;
+    fn a_stack_turns_its_cards_and_music_has_lyrics_but_not_in_the_smallest_size() {
         let mut one = WidgetInstance::new(1, WidgetKind::Media, WidgetSize::Small, 0.0, 0.0);
-        assert_eq!(one.page(true), (0, 2));
-        assert!(one.turn_page(true, true) && one.media_lyrics);
-        assert!(one.turn_page(true, true) && !one.media_lyrics);
-        assert!(!one.turn_page(true, false), "lyrics off: one page");
+        assert_eq!(one.page(), (0, 1));
+        assert!(!one.turn_page(true));
+        assert!(one.has_lyrics_view());
         one.size = WidgetSize::Mini;
-        assert_eq!(one.page(true), (0, 1));
+        assert!(!one.has_lyrics_view());
 
         let mut stack = WidgetInstance::new(2, WidgetKind::Stack, WidgetSize::Large, 0.0, 0.0);
         stack.stack_items = vec![WidgetKind::Clock, WidgetKind::Media];
         stack.stack_index = 0;
-        assert_eq!(stack.page(true), (0, 3));
-        // Backwards from the first card lands on the lyrics, the last page.
-        assert!(stack.turn_page(false, true));
-        assert_eq!((stack.stack_index, stack.media_lyrics), (1, true));
-        assert_eq!(stack.page(true), (2, 3));
-        assert!(stack.turn_page(true, true));
-        assert_eq!((stack.stack_index, stack.media_lyrics), (0, false));
+        assert_eq!(stack.page(), (0, 2));
+        assert!(!stack.has_lyrics_view());
+        assert!(stack.turn_page(false));
+        assert_eq!(stack.page(), (1, 2));
+        assert!(stack.has_lyrics_view());
+        assert!(stack.turn_page(true));
+        assert_eq!(stack.stack_index, 0);
     }
 
     use super::*;

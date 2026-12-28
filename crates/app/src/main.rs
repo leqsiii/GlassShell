@@ -683,6 +683,11 @@ fn queued_cmd_count() -> usize {
     CMD_QUEUE.with(|q| q.try_borrow().map_or(0, |q| q.len()))
 }
 
+fn sync_motion(anim: &glass_core::AnimationConfig, os_reduced_motion: bool) {
+    glass_gfx::set_global_motion(anim, os_reduced_motion);
+    glass_powertools::sync_cursor_blur(anim, os_reduced_motion);
+}
+
 fn sync_performance_runtime(cfg: &AppConfig) {
     let budget = cfg.performance.memory_budget();
     let d2d_max_tex_bytes: u64 = match cfg.performance.profile {
@@ -700,7 +705,7 @@ fn sync_performance_runtime(cfg: &AppConfig) {
         budget.media_max_cached_sessions,
     );
     let os_reduced_motion = is_os_reduced_motion_enabled();
-    glass_gfx::set_global_motion(&cfg.animations, os_reduced_motion);
+    sync_motion(&cfg.animations, os_reduced_motion);
     glass_win_shell::set_haptics_enabled(cfg.general.haptics_enabled && !os_reduced_motion);
     let _ = sync_global_accessibility();
 }
@@ -3240,7 +3245,7 @@ fn main() {
                         push_cmd(ShellCommand::ClockChanged);
                         sync_managed_monitor_work_areas();
                         let os_reduced_motion = is_os_reduced_motion_enabled();
-                        glass_gfx::set_global_motion(&config.animations, os_reduced_motion);
+                        sync_motion(&config.animations, os_reduced_motion);
                         glass_win_shell::set_haptics_enabled(
                             config.general.haptics_enabled && !os_reduced_motion,
                         );

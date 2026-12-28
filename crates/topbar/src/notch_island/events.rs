@@ -44,8 +44,14 @@ impl NotchIsland {
         };
         let waiting_note =
             (matches!(self.view, NotchView::Resting) && !self.notes.is_empty()).then_some(now);
+        let notice = if self.is_expanded() {
+            self.notice.deadline(&self.notes)
+        } else {
+            None
+        };
         let earliest = [
             self.revert_at,
+            notice,
             self.hover_leave_at,
             layout_at,
             seek_tick,
@@ -90,6 +96,13 @@ impl NotchIsland {
                 }
             }
         }
+        if self.is_expanded() {
+            let held = self.hover_action == Some(NotchHitAction::OpenNotice);
+            if self.notice.advance(held, NOTIF_TTL, &mut self.notes) {
+                self.retarget();
+                changed = true;
+            }
+        }
         if matches!(self.view, NotchView::Resting) {
             if let Some(note) = self.notes.pop() {
                 let was_open = self.ext_h.value > 4.0;
@@ -99,6 +112,15 @@ impl NotchIsland {
             }
         }
         changed
+    }
+
+    /// Something came in while the Island is open. The Sound page shows levels itself.
+    fn show_notice(&mut self, notice: Notice, stay: Duration) {
+        if matches!(notice, Notice::Level(_)) && self.active_tab == IslandTab::Mixer {
+            return;
+        }
+        self.notice.show(notice, stay, &mut self.notes);
+        self.retarget();
     }
 
     pub(super) fn present_note(&mut self, note: IslandNote) {
@@ -141,6 +163,10 @@ impl NotchIsland {
                 }
             }
             IslandEvent::HudToast { message } => {
+                if matches!(self.view, NotchView::Expanded) {
+                    self.show_notice(Notice::Message(message), HUD_TTL);
+                    return true;
+                }
                 if !matches!(self.view, NotchView::Expanded) {
                     let was_open = self.ext_h.value > 4.0;
                     self.keep_note_for_later();
@@ -164,6 +190,10 @@ impl NotchIsland {
             }
             IslandEvent::BluetoothActivity(card) => {
                 self.bt_devices = get_glass_island_bt_devices_snapshot();
+                if self.show_devices && matches!(self.view, NotchView::Expanded) {
+                    self.show_notice(Notice::Device(card), BT_CARD_TTL);
+                    return true;
+                }
                 if self.show_devices && !matches!(self.view, NotchView::Expanded) {
                     let was_open = self.ext_h.value > 4.0;
                     self.keep_note_for_later();
@@ -175,6 +205,10 @@ impl NotchIsland {
                 return true;
             }
             IslandEvent::PowerActivity(card) => {
+                if self.show_devices && matches!(self.view, NotchView::Expanded) {
+                    self.show_notice(Notice::Power(card), POWER_CARD_TTL);
+                    return true;
+                }
                 if self.show_devices && !matches!(self.view, NotchView::Expanded) {
                     let was_open = self.ext_h.value > 4.0;
                     self.keep_note_for_later();
@@ -186,6 +220,10 @@ impl NotchIsland {
                 return true;
             }
             IslandEvent::LevelActivity(card) => {
+                if matches!(self.view, NotchView::Expanded) {
+                    self.show_notice(Notice::Level(card), LEVEL_CARD_TTL);
+                    return true;
+                }
                 if !matches!(self.view, NotchView::Expanded) {
                     let was_open = self.ext_h.value > 4.0;
                     let same_kind = matches!(
@@ -244,6 +282,7 @@ impl NotchIsland {
                     self.present_note(note);
                 } else if !listed {
                     self.notes.push(note);
+                    self.notice.hurry(self.notes.dwell(NOTIF_TTL));
                     // The card on screen makes way sooner, unless the pointer is holding it.
                     if matches!(self.view, NotchView::Notification { .. }) {
                         let soon = Instant::now() + self.notes.dwell(NOTIF_TTL);

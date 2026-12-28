@@ -834,6 +834,15 @@ impl SettingsState {
                     !self.config.animations.respect_os_reduced_motion;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleCursorBlur => {
+                self.config.animations.cursor_blur = !self.config.animations.cursor_blur;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleCursorBlurFullscreen => {
+                self.config.animations.cursor_blur_fullscreen =
+                    !self.config.animations.cursor_blur_fullscreen;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleHaptics => {
                 self.config.general.haptics_enabled = !self.config.general.haptics_enabled;
                 self.on_draft_mutated();

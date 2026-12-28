@@ -1,6 +1,9 @@
 //! Window procedure and context menu.
 
 use super::*;
+use crate::tray_tooltip::{hide_tray_tooltip, show_tray_tooltip_themed};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 
 pub(super) fn open_context_menu(anchor_x: i32, anchor_y: i32) {
     let menu_meta = ISLAND_STATE.with(|c| {
@@ -152,13 +155,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
                 ISLAND_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
-                            if st.turns_page_at(lparam) {
-                                if glass_gfx::wheel_page_ready() {
-                                    st.turn_page();
-                                }
-                            } else {
-                                st.scroll_list(notches);
-                            }
+                            st.scroll_list(notches);
                         }
                     }
                 });
@@ -323,6 +320,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
         WM_MOUSEMOVE => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut tip = None;
             let start_drag_paths = ISLAND_STATE.with(|c| {
                 let Ok(mut g) = c.try_borrow_mut() else {
                     return None;
@@ -377,8 +375,31 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
                 if hov_changed || act_changed || glint_moved {
                     st.request_repaint();
                 }
+                let expanded = matches!(st.view, IslandView::Expanded);
+                tip = glyph_tip(
+                    // While the tabs glide, the one under the pointer is about to move away.
+                    next_act.filter(|_| expanded && st.tab_indicator_s.is_settled()),
+                    &st.hit_rects,
+                    st.active_tab,
+                    glass_win_shell::detect_os_lang(&st.config.general.language),
+                )
+                .map(|(r, text)| {
+                    let px = |dip: f32| (dip * st.eff_dpi / 96.0).round() as i32;
+                    let at = POINT {
+                        x: px((r.left + r.right) * 0.5),
+                        y: px(r.bottom + 6.0),
+                    };
+                    (at, text, st.config.theme.clone())
+                });
                 None
             });
+            if let Some((mut at, text, theme)) = tip {
+                if ClientToScreen(hwnd, &mut at).as_bool() {
+                    show_tray_tooltip_themed(at.x, at.y, text, &theme);
+                }
+            } else {
+                hide_tray_tooltip();
+            }
             // Execute modal OLE DoDragDrop strictly OUTSIDE `ISLAND_STATE` RefCell borrow!
             if let Some(paths) = start_drag_paths {
                 let _ = start_native_file_drag(&paths);
@@ -386,6 +407,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
+            hide_tray_tooltip();
             ISLAND_STATE.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
@@ -400,6 +422,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            hide_tray_tooltip();
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut slider_pressed = false;

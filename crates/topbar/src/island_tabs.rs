@@ -15,7 +15,9 @@ use glass_gfx::{
 use glass_powertools::{
     IslandBluetoothCard, IslandShelfItem, IslandTimerSnapshot, IslandTransferSnapshot,
 };
-use glass_win_shell::{format_transfer_bytes, MediaRepeatMode, MediaTrackInfo};
+use glass_win_shell::{
+    format_media_duration, format_transfer_bytes, MediaRepeatMode, MediaTrackInfo,
+};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
@@ -894,7 +896,131 @@ pub(crate) unsafe fn draw_shelf_tab<'a>(
     }
 }
 
-/// Shuffle, previous, play, next and repeat, centred on `btn_cy`.
+/// Seek bar between the elapsed and the full time, or the live mark. Returns the bar when it can be
+/// dragged, with the length of the track.
+///
+/// # Safety
+/// Call between `BeginDraw` and `EndDraw` of `paint.surface`.
+pub(crate) unsafe fn draw_seek_row(
+    paint: &IslandPaint,
+    body_r: D2D_RECT_F,
+    bar_y: f32,
+    m: &MediaTrackInfo,
+    seek_track: D2D1_COLOR_F,
+    position: u32,
+) -> Option<(D2D_RECT_F, u32)> {
+    let IslandPaint {
+        surface,
+        tokens,
+        rtl,
+        fg_secondary,
+        ..
+    } = *paint;
+    let text = (glass_core::T_CAPTION * paint.ts).min(12.5);
+    let row = D2D_RECT_F {
+        top: bar_y - 8.0,
+        bottom: bar_y + 8.0,
+        ..body_r
+    };
+    // Room for the longest text that can stand there: `0:00:00`, `0:00` or the live mark.
+    let side = match m.duration_secs {
+        _ if m.is_live => 76.0,
+        3600.. => 54.0,
+        _ => 40.0,
+    };
+    let track = D2D_RECT_F {
+        left: body_r.left + if m.is_live && rtl { 0.0 } else { side },
+        top: bar_y - 2.0,
+        right: body_r.right - if m.is_live && !rtl { 0.0 } else { side },
+        bottom: bar_y + 2.0,
+    };
+    let rounded = |rect: D2D_RECT_F| D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: 2.0,
+        radiusY: 2.0,
+    };
+    let ctx = &surface.d2d_ctx;
+    if let Ok(brush) = surface.get_or_create_brush(seek_track) {
+        ctx.FillRoundedRectangle(&rounded(track), &brush);
+    }
+    if m.is_live {
+        let color = if m.is_playing {
+            tokens.danger
+        } else {
+            fg_secondary
+        };
+        if let Ok(brush) = surface.get_or_create_brush(color) {
+            if m.is_playing {
+                ctx.FillRoundedRectangle(&rounded(track), &brush);
+            }
+            let x = if rtl { row.right - 3.5 } else { row.left + 3.5 };
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x, y: bar_y },
+                    radiusX: 3.0,
+                    radiusY: 3.0,
+                },
+                &brush,
+            );
+        }
+        let (left, right) = if rtl {
+            (row.right - side + 6.0, row.right - 10.0)
+        } else {
+            (row.left + 10.0, row.left + side - 6.0)
+        };
+        draw_text_solid(
+            surface,
+            paint.lang.t("media.live"),
+            text,
+            FontWeight::SemiBold,
+            TextAlign::Leading,
+            rtl,
+            D2D_RECT_F { left, right, ..row },
+            color,
+        );
+        return None;
+    }
+    let progress = if m.duration_secs > 0 {
+        (position as f32 / m.duration_secs as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if progress > 0.005 {
+        if let Ok(brush) = surface.get_or_create_horizontal_gradient(
+            paint.viz_start,
+            paint.viz_end,
+            track.left,
+            track.right.max(track.left + 1.0),
+        ) {
+            let right = track.left + (track.right - track.left) * progress;
+            ctx.FillRoundedRectangle(
+                &rounded(D2D_RECT_F {
+                    right: right.max(track.left + 4.0),
+                    ..track
+                }),
+                &brush,
+            );
+        }
+    }
+    let time = |secs: u32, align: TextAlign| {
+        surface.draw_tabular_line(
+            &format_media_duration(secs),
+            text,
+            FontWeight::Medium,
+            align,
+            false,
+            row,
+            fg_secondary,
+        );
+    };
+    time(position, TextAlign::Leading);
+    if m.duration_secs > 0 {
+        time(m.duration_secs, TextAlign::Trailing);
+    }
+    (m.seek_enabled && m.duration_secs > 0).then_some((track, m.duration_secs))
+}
+
+/// Previous, play and next, centred on `btn_cy`; `full` adds shuffle, repeat and the disc of play.
 ///
 /// # Safety
 /// Call between `BeginDraw` and `EndDraw` of `paint.surface`.
@@ -903,6 +1029,7 @@ pub(crate) unsafe fn draw_transport_row(
     body_r: D2D_RECT_F,
     btn_cy: f32,
     m: &MediaTrackInfo,
+    full: bool,
     state: &TabState,
     hits: &mut Vec<(D2D_RECT_F, NotchHitAction)>,
 ) {
@@ -941,7 +1068,8 @@ pub(crate) unsafe fn draw_transport_row(
             m.repeat_supported,
         ),
     ];
-    for &(bx, bw, br_h, act, enabled) in specs.iter() {
+    let shown = if full { &specs[..] } else { &specs[1..4] };
+    for &(bx, bw, br_h, act, enabled) in shown {
         let is_play = act == NotchHitAction::PlayPause;
         let hov = enabled && state.hover_action == Some(act);
         let (light, balpha) = if enabled {
@@ -949,7 +1077,7 @@ pub(crate) unsafe fn draw_transport_row(
         } else {
             (ControlLight::default(), 0.34)
         };
-        let (idle, lit) = if !is_play {
+        let (idle, lit) = if !is_play || !full {
             (color_with_alpha(glass_hover, 0.0), glass_hover)
         } else if tokens.dark {
             let idle = D2D1_COLOR_F {
@@ -975,7 +1103,7 @@ pub(crate) unsafe fn draw_transport_row(
             bottom: btn_cy + br_h,
         };
         let br = light.draw_fill(surface, raw, br_h, idle, lit, tokens, balpha);
-        if is_play {
+        if is_play && full {
             draw_specular_rim(
                 surface,
                 br,
@@ -1072,7 +1200,6 @@ pub(crate) unsafe fn draw_quick_actions(
         rtl,
         ts,
         fg_primary,
-        glass_idle,
         glass_hover,
         ..
     } = *paint;
@@ -1080,7 +1207,6 @@ pub(crate) unsafe fn draw_quick_actions(
     let p_bot = (p_top + 44.0).min(body_r.bottom);
     if p_bot > p_top + 22.0 {
         let gap = 8.0;
-        let pw = ((body_r.right - body_r.left) - gap * 3.0).max(40.0) / 4.0;
         let mut actions = [
             (lang.t("common.search"), NotchHitAction::OpenSpotlight),
             (
@@ -1093,20 +1219,47 @@ pub(crate) unsafe fn draw_quick_actions(
         if rtl {
             actions.reverse();
         }
-        for (i, (label, act)) in actions.iter().enumerate() {
+        // Equal cells, unless a long name needs a part of its neighbours.
+        let size = (glass_core::T_CAPTION * ts).min(12.5);
+        let font = surface.create_font_ex(size, FontWeight::Medium, TextAlign::Center, rtl);
+        let needs = actions.map(|(label, _)| {
+            font.as_ref()
+                .map_or(0.0, |font| surface.measure_text_width(label, font))
+                + gap
+        });
+        let whole = body_r.right - body_r.left + gap;
+        let equal = whole / 4.0;
+        let spare = (whole - needs.iter().sum::<f32>()) / 4.0;
+        let cells = needs.map(|need| {
+            if needs.iter().all(|need| *need <= equal) {
+                equal
+            } else {
+                need + spare
+            }
+        });
+        let mut next = body_r.left;
+        for ((label, act), cell) in actions.iter().zip(cells) {
             let hov = state.hover_action == Some(*act);
             let light = (state.light)(*act);
-            let base_l = body_r.left + i as f32 * (pw + gap);
+            let base_l = next;
+            next += cell;
             let hit_r = D2D_RECT_F {
                 left: base_l,
                 top: p_top,
-                right: base_l + pw,
+                right: base_l + cell - gap,
                 bottom: p_bot,
             };
             let cx_b = (hit_r.left + hit_r.right) * 0.5;
             let cy_b = (hit_r.top + hit_r.bottom) * 0.5;
-            let br = light.draw_fill(surface, hit_r, radius, glass_idle, glass_hover, tokens, 1.0);
-            glass_gfx::draw_frost_edge(surface, br, radius, tokens, 1.0);
+            let br = light.draw_fill(
+                surface,
+                hit_r,
+                radius,
+                color_with_alpha(glass_hover, 0.0),
+                glass_hover,
+                tokens,
+                1.0,
+            );
             light.draw_glint(surface, br, radius, tokens, 1.0);
             let ic_c = if hov {
                 fg_primary
@@ -1126,9 +1279,9 @@ pub(crate) unsafe fn draw_quick_actions(
                 TextAlign::Center,
                 rtl,
                 D2D_RECT_F {
-                    left: br.left + 3.0,
+                    left: hit_r.left - gap * 0.5,
                     top: cy_b + 2.5,
-                    right: br.right - 3.0,
+                    right: hit_r.right + gap * 0.5,
                     bottom: br.bottom - 2.0,
                 },
                 color_with_alpha(fg_primary, 0.84),

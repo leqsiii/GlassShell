@@ -438,3 +438,21 @@ fn closing_a_visible_shell_window_quits_the_shell() {
         assert!(code_of(file).contains("quits_on_close(msg)"), "{file}");
     }
 }
+
+/// Text, display and mono: the three families with their fallbacks are chosen in one place.
+#[test]
+fn font_families_are_named_in_one_place() {
+    for file in rust_files(&repo().join("crates")) {
+        if !is_shipped(&file) || file.ends_with("gfx/src/surface.rs") {
+            continue;
+        }
+        let src = read(&file);
+        for name in ["\"Segoe UI", "\"Cascadia", "CreateTextFormat("] {
+            assert!(
+                !without_tests(&src).contains(name),
+                "{} picks its own font: use `create_font_ex`",
+                file.display()
+            );
+        }
+    }
+}

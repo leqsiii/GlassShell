@@ -454,6 +454,9 @@ pub enum SliderKind {
     DockCornerRadius,
     TextScale,
     AnimIntensity,
+    CursorBlurLength,
+    CursorBlurStrength,
+    CursorBlurMinSpeed,
     CacheLimitMb,
     BackupRetention,
     BatteryScreenTimeout,
@@ -492,6 +495,9 @@ impl SliderKind {
             Self::DockCornerRadius => (8.0, 32.0),
             Self::TextScale => (0.85, 1.25),
             Self::AnimIntensity => (0.25, 1.5),
+            Self::CursorBlurLength => (10.0, 100.0),
+            Self::CursorBlurStrength => (10.0, 90.0),
+            Self::CursorBlurMinSpeed => (0.0, 60.0),
             Self::CacheLimitMb => (16.0, 256.0),
             Self::BackupRetention => (3.0, 30.0),
             Self::BatteryScreenTimeout => (0.0, 60.0),
@@ -527,6 +533,9 @@ impl SliderKind {
             Self::DockCornerRadius => cfg.dock.corner_radius,
             Self::TextScale => cfg.theme.text_scale,
             Self::AnimIntensity => cfg.animations.intensity,
+            Self::CursorBlurLength => cfg.animations.cursor_blur_length_ms as f32,
+            Self::CursorBlurStrength => cfg.animations.cursor_blur_strength_pct as f32,
+            Self::CursorBlurMinSpeed => cfg.animations.cursor_blur_min_speed as f32,
             Self::CacheLimitMb => cfg.performance.cache_limit_mb as f32,
             Self::BackupRetention => cfg.backup.max_backups as f32,
             Self::BatteryScreenTimeout => bat.screen_timeout_dc_min as f32,
@@ -594,6 +603,15 @@ impl SliderKind {
             Self::DockCornerRadius => cfg.dock.corner_radius = v.round(),
             Self::TextScale => cfg.theme.text_scale = (v * 20.0).round() / 20.0,
             Self::AnimIntensity => cfg.animations.intensity = (v * 20.0).round() / 20.0,
+            Self::CursorBlurLength => {
+                cfg.animations.cursor_blur_length_ms = ((v / 5.0).round() * 5.0) as u32
+            }
+            Self::CursorBlurStrength => {
+                cfg.animations.cursor_blur_strength_pct = ((v / 5.0).round() * 5.0) as u32
+            }
+            Self::CursorBlurMinSpeed => {
+                cfg.animations.cursor_blur_min_speed = ((v / 5.0).round() * 5.0) as u32
+            }
             Self::CacheLimitMb => {
                 cfg.performance.cache_limit_mb = ((v / 16.0).round() * 16.0) as u32
             }
@@ -644,6 +662,9 @@ impl SliderKind {
             Self::DockCornerRadius => format!("{:.0} px", cfg.dock.corner_radius),
             Self::TextScale => format!("{:.0}%", cfg.theme.text_scale * 100.0),
             Self::AnimIntensity => format!("{:.2}x", cfg.animations.intensity),
+            Self::CursorBlurLength => format!("{} ms", cfg.animations.cursor_blur_length_ms),
+            Self::CursorBlurStrength => format!("{}%", cfg.animations.cursor_blur_strength_pct),
+            Self::CursorBlurMinSpeed => format!("{} cm/s", cfg.animations.cursor_blur_min_speed),
             Self::CacheLimitMb => format!("{} MB", cfg.performance.cache_limit_mb),
             Self::BackupRetention => format!("{}", cfg.backup.max_backups),
             Self::BatteryScreenTimeout => {
@@ -851,6 +872,8 @@ pub enum ControlAction {
     ToggleAnimations,
     ToggleReducedMotion,
     ToggleRespectOsMotion,
+    ToggleCursorBlur,
+    ToggleCursorBlurFullscreen,
     ToggleHaptics,
     // Performance
     SetPerfProfile(PerformanceProfile),

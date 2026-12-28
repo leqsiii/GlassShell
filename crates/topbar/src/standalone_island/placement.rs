@@ -148,12 +148,12 @@ impl StandaloneState {
             IslandView::Expanded => match self.active_tab {
                 IslandTab::Home => {
                     if has_media {
-                        let h = if self.lyrics_page() {
-                            292.0 + LYRICS_EXTRA_H
+                        let h = if self.lyrics_card() {
+                            LYRICS_CARD_H
                         } else if self.config.media.visualizer_in_island {
-                            292.0
+                            279.0
                         } else {
-                            252.0
+                            239.0
                         };
                         (404.0, h, EXPANDED_R_DIP, 1.0, 1.0)
                     } else if self.island_cfg.show_transfers && self.transfer_snap.is_some() {
@@ -263,8 +263,16 @@ impl StandaloneState {
         if matches!(self.view, IslandView::Resting) {
             self.inbox.rewind();
             self.mixer.rewind();
+            self.browse = LyricsBrowse::default();
         }
-        let (tw, th, tr, ta, ts) = self.target_dims();
+        let expanded = matches!(self.view, IslandView::Expanded);
+        if !expanded {
+            self.notice.clear();
+        }
+        let (tw, mut th, tr, ta, ts) = self.target_dims();
+        if expanded {
+            th = self.notice.grown(th);
+        }
         self.read_backdrop(tw, th);
         let cfg = if matches!(self.view, IslandView::Resting) {
             glass_gfx::morph_spring(false)
@@ -293,6 +301,7 @@ impl StandaloneState {
             self.transfer_progress_s
                 .snap(self.transfer_progress_s.target);
             self.level_s.snap(self.level_s.target);
+            self.notice.snap();
             self.retract_s.snap(self.retract_s.target);
             // Under Reduced Motion, keep a short clean ~105 ms opacity fade with zero slides/scales.
             self.content_alpha.set_target(ta);
@@ -421,6 +430,9 @@ impl StandaloneState {
         .then(|| Instant::now() + Duration::from_secs(1));
         let next_dl = [
             self.revert_at,
+            matches!(self.view, IslandView::Expanded)
+                .then(|| self.notice.deadline(&self.notes))
+                .flatten(),
             self.hover_leave_at,
             layout_at,
             waiting_note,

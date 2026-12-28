@@ -56,9 +56,7 @@ impl WidgetsHost {
     }
 
     pub(super) fn shows_lyrics(&self, inst: &WidgetInstance) -> bool {
-        self.config.media.lyrics_enabled
-            && inst.media_lyrics
-            && inst.active_stack_kind() == WidgetKind::Media
+        self.config.media.lyrics_enabled && inst.media_lyrics && inst.has_lyrics_view()
     }
 
     /// The Music cards on the screen, or only those that show the words (`true`) or the cover with

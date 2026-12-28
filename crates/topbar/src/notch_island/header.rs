@@ -1,533 +1,340 @@
-//! Header and tab bar of the open Island.
+//! Header of the open Island: one strip with its pages and, apart from it, two switches.
 
 use super::*;
+use crate::island_common::IslandPaint;
+use crate::island_tabs::TabState;
+use glass_gfx::{draw_vec_bell, draw_vec_headphones, draw_vec_home};
 
-/// Sheet 06 Cards 6C–6E: Compact 3-tab segmented pill (`Home | Shelf N | Devices •`) + circular `28×28` Mic button.
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn draw_island_compact_header(
-    surface: &GfxSurface,
-    hdr_r: D2D_RECT_F,
+const BUTTON: f32 = 28.0;
+const GLYPH: f32 = 14.0;
+/// Space around the page that is open, inside the strip.
+const PAD: f32 = 2.0;
+/// The narrowest a closed page can get when the name of the open one is long.
+const CLOSED_MIN: f32 = 32.0;
+/// Between the glyph and the name, and after the name.
+const NAME_GAP: f32 = 6.0;
+const NAME_END: f32 = 14.0;
+/// From the edge of the open page to the middle of its glyph.
+const OPEN_GLYPH_X: f32 = 18.0;
+
+/// What the header shows besides the page that is open.
+pub(crate) struct IslandHeader {
+    pub(crate) active_tab: IslandTab,
+    /// Position of the lit part, in tab indices.
+    pub(crate) indicator: f32,
+    pub(crate) shelf_count: usize,
+    pub(crate) devices_dot: bool,
+    /// Unread notifications; `None` when the Island does not show them.
+    pub(crate) unread: Option<usize>,
+    /// Whether a focus round runs; `None` when timers are off.
+    pub(crate) focus: Option<bool>,
+    pub(crate) mic_muted: bool,
+}
+
+/// Where the tabs stand inside the strip.
+struct TabLayout {
+    /// A hidden tab has no width.
+    widths: [f32; 5],
+    /// How far each one is open, 0 to 1.
+    open: [f32; 5],
+    /// Start and width of the lit part.
+    lit: (f32, f32),
+}
+
+/// `open_w` is what each tab needs with its name, `None` for a hidden one; `indicator` is where the
+/// lit part stands, in tab indices.
+fn tab_layout(strip_w: f32, indicator: f32, open_w: [Option<f32>; 5]) -> TabLayout {
+    let count = open_w.iter().flatten().count() as f32;
+    let widest = strip_w - CLOSED_MIN * (count - 1.0);
+    // Counted in tabs that are on screen, so a hidden one takes no part in the glide.
+    let before = |tab: usize| open_w[..tab].iter().flatten().count() as f32;
+    let from = indicator.clamp(0.0, 4.0).floor() as usize;
+    let to = (from + 1).min(4);
+    let part = (indicator - from as f32).clamp(0.0, 1.0);
+    let place = before(from) + (before(to) - before(from)) * part;
+    let from_w = open_w[from].or(open_w[to]).unwrap_or(CLOSED_MIN);
+    let to_w = open_w[to].unwrap_or(from_w);
+    // A name of one letter still gets an equal share.
+    let lit_w = (from_w + (to_w - from_w) * part)
+        .min(widest)
+        .max(strip_w / count);
+    let closed = (strip_w - lit_w) / (count - 1.0);
+    let open = std::array::from_fn(|tab| (1.0 - (before(tab) - place).abs()).max(0.0));
+    let widths = std::array::from_fn(|tab| match open_w[tab] {
+        Some(_) => closed + (lit_w - closed) * open[tab],
+        None => 0.0,
+    });
+    TabLayout {
+        widths,
+        open,
+        lit: (place * closed, lit_w),
+    }
+}
+
+/// What the glyph under the cursor does and where it stands, for a tooltip. Controls that show their
+/// name have none.
+pub(crate) fn glyph_tip(
+    act: Option<NotchHitAction>,
+    hits: &[(D2D_RECT_F, NotchHitAction)],
     active_tab: IslandTab,
-    indicator_pos: f32,
-    tab_light: [f32; 3],
-    shelf_count: usize,
-    devices_dot: bool,
-    mic_muted: bool,
-    mic_light: ControlLight,
-    mixer_light: ControlLight,
-    focus: Option<HeaderFocus>,
-    bell: Option<HeaderBell>,
     lang: UiLang,
-    tokens: &DesignTokens,
-    fg_primary: D2D1_COLOR_F,
-    fg_secondary: D2D1_COLOR_F,
-    rtl: bool,
-    ts: f32,
-) -> (
-    [D2D_RECT_F; 3],
-    D2D_RECT_F,
-    D2D_RECT_F,
-    Option<D2D_RECT_F>,
-    Option<D2D_RECT_F>,
-) {
-    let ctx = &surface.d2d_ctx;
-    let h = (hdr_r.bottom - hdr_r.top).max(24.0);
-    let cy = (hdr_r.top + hdr_r.bottom) * 0.5;
-    let btn_sz = 28.0_f32.min(h);
-    let mic_r = if rtl {
-        D2D_RECT_F {
-            left: hdr_r.left,
-            top: cy - btn_sz * 0.5,
-            right: hdr_r.left + btn_sz,
-            bottom: cy + btn_sz * 0.5,
-        }
-    } else {
-        D2D_RECT_F {
-            left: hdr_r.right - btn_sz,
-            top: cy - btn_sz * 0.5,
-            right: hdr_r.right,
-            bottom: cy + btn_sz * 0.5,
-        }
-    };
-    let (mic_idle, mic_lit) = if mic_muted {
-        let danger = color_with_alpha(tokens.danger, 0.25);
-        (danger, danger)
-    } else if tokens.dark {
-        let idle = D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.10,
-        };
-        (idle, color_with_alpha(idle, 1.6))
-    } else {
-        let idle = D2D1_COLOR_F {
-            r: 12.0 / 255.0,
-            g: 14.0 / 255.0,
-            b: 18.0 / 255.0,
-            a: 0.08,
-        };
-        (idle, color_with_alpha(idle, 1.5))
-    };
-    let mic_border = if mic_muted {
-        color_with_alpha(tokens.danger, 0.45)
-    } else if tokens.dark {
-        D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.14,
-        }
-    } else {
-        D2D1_COLOR_F {
-            r: 12.0 / 255.0,
-            g: 14.0 / 255.0,
-            b: 18.0 / 255.0,
-            a: 0.12,
-        }
-    };
-    let mcx = (mic_r.left + mic_r.right) * 0.5;
-    let mic_drawn =
-        mic_light.draw_fill(surface, mic_r, btn_sz * 0.5, mic_idle, mic_lit, tokens, 1.0);
-    let mic_radius = (mic_drawn.bottom - mic_drawn.top) * 0.5;
-    if let Ok(rb) = surface.get_or_create_brush(mic_border) {
-        ctx.DrawEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: mcx, y: cy },
-                radiusX: mic_radius,
-                radiusY: mic_radius,
-            },
-            &rb,
-            1.0,
-            None,
-        );
-    }
-    mic_light.draw_glint(surface, mic_drawn, mic_radius, tokens, 1.0);
-    if mic_muted {
-        let _ = draw_vec_mic_off(surface, mcx, cy, 13.0, tokens.danger);
-    } else {
-        let _ = draw_vec_mic(surface, mcx, cy, 13.0, fg_primary, false);
-    }
-
-    // The focus button takes the place next to the speaker and pushes the bell further.
-    let focus_slots = if focus.is_some() { 1.0 } else { 0.0 };
-    let bell_r = bell.map(|bell| {
-        let step = (2.0 + focus_slots) * (btn_sz + 6.0);
-        let left = if rtl {
-            mic_r.left + step
-        } else {
-            mic_r.left - step
-        };
-        let r = D2D_RECT_F {
-            left,
-            top: mic_r.top,
-            right: left + btn_sz,
-            bottom: mic_r.bottom,
-        };
-        let selected = active_tab == IslandTab::Notifications;
-        draw_header_bell(surface, r, &bell, selected, tokens, fg_primary);
-        r
-    });
-
-    // The volume list sits next to the mic; the bell moves one place further.
-    let step = btn_sz + 6.0;
-    let shift = if rtl { step } else { -step };
-    let mixer_r = D2D_RECT_F {
-        left: mic_r.left + shift,
-        right: mic_r.right + shift,
-        ..mic_r
-    };
-    draw_header_toggle(
-        surface,
-        mixer_r,
-        active_tab == IslandTab::Mixer,
-        mixer_light,
-        tokens,
-        fg_primary,
-    );
-    if let Err(e) = glass_gfx::draw_vec_speaker(
-        surface,
-        (mixer_r.left + mixer_r.right) * 0.5,
-        cy,
-        14.0,
-        fg_primary,
-        false,
-    ) {
-        glass_core::logging::log_msg(
-            glass_core::LogLevel::Debug,
-            "island",
-            &format!("speaker glyph failed: {e}"),
-        );
-    }
-
-    let focus_r = focus.map(|focus| {
-        let r = D2D_RECT_F {
-            left: mixer_r.left + shift,
-            right: mixer_r.right + shift,
-            ..mixer_r
-        };
-        draw_header_toggle(surface, r, focus.active, focus.light, tokens, fg_primary);
-        if let Err(e) = draw_vec_timer(
-            surface,
-            (r.left + r.right) * 0.5,
-            cy,
-            14.0,
-            if focus.active {
-                tokens.warning
+) -> Option<(D2D_RECT_F, &'static str)> {
+    let act = act?;
+    let key = match act {
+        NotchHitAction::SelectTab(tab) if tab != active_tab.index() => TAB_KEYS[tab.min(4)],
+        NotchHitAction::ToggleFocus => "island.focus",
+        NotchHitAction::ToggleMicMute => {
+            if cached_mic_muted().unwrap_or(false) {
+                "island.mic_unmute_btn"
             } else {
-                fg_primary
-            },
-        ) {
-            glass_core::logging::log_msg(
-                glass_core::LogLevel::Debug,
-                "island",
-                &format!("focus glyph failed: {e}"),
-            );
+                "island.mic_mute_btn"
+            }
         }
-        r
-    });
-
-    let bell_w = if bell_r.is_some() { step } else { 0.0 };
-    let max_tab_w =
-        (hdr_r.right - hdr_r.left - btn_sz - step * (1.0 + focus_slots) - bell_w - 12.0).max(160.0);
-    let tab_w = max_tab_w.min(248.0);
-    let tab_r = if rtl {
-        D2D_RECT_F {
-            left: hdr_r.right - tab_w,
-            top: cy - 13.5,
-            right: hdr_r.right,
-            bottom: cy + 13.5,
-        }
-    } else {
-        D2D_RECT_F {
-            left: hdr_r.left,
-            top: cy - 13.5,
-            right: hdr_r.left + tab_w,
-            bottom: cy + 13.5,
-        }
+        NotchHitAction::LyricsMode => "lyrics.title",
+        _ => return None,
     };
-    let tabs = draw_island_tab_bar(
-        surface,
-        tab_r,
-        active_tab,
-        indicator_pos,
-        tab_light,
-        shelf_count,
-        devices_dot,
-        lang,
-        tokens,
-        fg_primary,
-        fg_secondary,
-        tokens.success,
-        rtl,
-        ts,
-    );
-    (tabs, mic_r, mixer_r, focus_r, bell_r)
+    let (rect, _) = hits.iter().find(|(_, hit)| *hit == act)?;
+    Some((*rect, lang.t(key)))
 }
 
-/// Crisp `24×24 DIP` file-type icon badge for Shelf items (`sheets_fixed/06.html` Card 6E).
-/// The header's way into the notification list.
-pub(crate) struct HeaderBell {
-    pub unread: usize,
-    pub light: ControlLight,
-}
+/// Names of the tabs, by `IslandTab::index`.
+const TAB_KEYS: [&str; 5] = [
+    "island.tab_home",
+    "island.tab_shelf",
+    "island.tab_devices",
+    "cal.notifications_title",
+    "sound.title",
+];
 
-/// The header's start and stop of a focus round.
-pub(crate) struct HeaderFocus {
-    pub active: bool,
-    pub light: ControlLight,
-}
-
-/// Round header button that stays lit while its page is open.
-pub(super) fn draw_header_toggle(
-    surface: &GfxSurface,
-    r: D2D_RECT_F,
-    selected: bool,
-    light: ControlLight,
-    tokens: &DesignTokens,
-    fg: D2D1_COLOR_F,
-) {
-    let radius = (r.right - r.left) * 0.5;
-    let (idle, lit) = if selected {
-        (color_with_alpha(fg, 0.24), color_with_alpha(fg, 0.24))
-    } else {
-        (color_with_alpha(fg, 0.09), color_with_alpha(fg, 0.16))
-    };
-    let drawn = light.draw_fill(surface, r, radius, idle, lit, tokens, 1.0);
-    light.draw_glint(surface, drawn, radius, tokens, 1.0);
-}
-
-pub(super) unsafe fn draw_header_bell(
-    surface: &GfxSurface,
-    r: D2D_RECT_F,
-    bell: &HeaderBell,
-    selected: bool,
-    tokens: &DesignTokens,
-    fg: D2D1_COLOR_F,
-) {
-    let centre = D2D_POINT_2F {
-        x: (r.left + r.right) * 0.5,
-        y: (r.top + r.bottom) * 0.5,
-    };
-    draw_header_toggle(surface, r, selected, bell.light, tokens, fg);
-    if let Err(e) = glass_gfx::draw_vec_bell(surface, centre.x, centre.y, 14.0, fg) {
+fn log_glyph(result: windows::core::Result<()>) {
+    if let Err(e) = result {
         glass_core::logging::log_msg(
             glass_core::LogLevel::Debug,
             "island",
-            &format!("bell glyph failed: {e}"),
+            &format!("header glyph failed: {e}"),
         );
     }
-    if bell.unread == 0 {
-        return;
-    }
-    let label = if bell.unread > 9 {
-        "9+".to_string()
+}
+
+/// Pages on the leading side, the focus and microphone switches on the trailing one.
+///
+/// # Safety
+/// Call between `BeginDraw` and `EndDraw` of `paint.surface`.
+pub(crate) unsafe fn draw_island_header(
+    paint: &IslandPaint,
+    row: D2D_RECT_F,
+    header: &IslandHeader,
+    state: &TabState,
+    hits: &mut Vec<(D2D_RECT_F, NotchHitAction)>,
+) {
+    let IslandPaint {
+        surface,
+        tokens,
+        rtl,
+        fg_primary,
+        ..
+    } = *paint;
+    // Laid out from the leading edge and mirrored for right-to-left languages.
+    let place = |x: f32, w: f32| {
+        let left = if rtl { row.right - x - w } else { row.left + x };
+        D2D_RECT_F {
+            left,
+            right: left + w,
+            ..row
+        }
+    };
+    let cy = (row.top + row.bottom) * 0.5;
+    let mut end = row.right - row.left;
+    let mut switch = |act: NotchHitAction, on: Option<D2D1_COLOR_F>| {
+        end -= BUTTON;
+        let r = place(end, BUTTON);
+        end -= tokens.spacing;
+        let light = (state.light)(act);
+        let radius = BUTTON * 0.5;
+        // A quiet glyph while off, a tinted disc while on.
+        let (idle, lit) = match on {
+            Some(tint) => (color_with_alpha(tint, 0.24), color_with_alpha(tint, 0.24)),
+            None => (color_with_alpha(paint.glass_hover, 0.0), paint.glass_hover),
+        };
+        let drawn = light.draw_fill(surface, r, radius, idle, lit, tokens, 1.0);
+        light.draw_glint(surface, drawn, radius, tokens, 1.0);
+        hits.push((r, act));
+        ((r.left + r.right) * 0.5, on.unwrap_or(paint.fg_secondary))
+    };
+    let mic = header.mic_muted.then_some(tokens.danger);
+    let (cx, color) = switch(NotchHitAction::ToggleMicMute, mic);
+    log_glyph(if header.mic_muted {
+        draw_vec_mic_off(surface, cx, cy, GLYPH, color)
     } else {
-        bell.unread.to_string()
-    };
-    let badge = D2D_RECT_F {
-        left: r.right - 11.0,
-        top: r.top - 3.0,
-        right: r.right + 4.0,
-        bottom: r.top + 10.0,
-    };
-    if let Ok(brush) = surface.get_or_create_brush(tokens.danger) {
+        draw_vec_mic(surface, cx, cy, GLYPH, color, false)
+    });
+    if let Some(active) = header.focus {
+        let (cx, color) = switch(
+            NotchHitAction::ToggleFocus,
+            active.then_some(tokens.warning),
+        );
+        log_glyph(draw_vec_timer(surface, cx, cy, GLYPH, color));
+    }
+
+    let strip = place(0.0, end - 4.0);
+    let fill = |rect: D2D_RECT_F, color: D2D1_COLOR_F, opacity: f32| {
+        let Ok(brush) = surface.get_or_create_brush(color) else {
+            return;
+        };
+        let _light = GfxSurface::with_brush_opacity(&brush, opacity);
+        let radius = (rect.bottom - rect.top) * 0.5;
         surface.d2d_ctx.FillRoundedRectangle(
             &D2D1_ROUNDED_RECT {
-                rect: badge,
-                radiusX: tokens.radii.sm,
-                radiusY: tokens.radii.sm,
+                rect,
+                radiusX: radius,
+                radiusY: radius,
             },
             &brush,
         );
-    }
-    draw_text_solid(
-        surface,
-        &label,
-        tokens.typography.caption - 1.5,
-        FontWeight::Bold,
-        TextAlign::Center,
-        false,
-        badge,
-        D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-        },
+    };
+    fill(strip, paint.glass_idle, 1.0);
+
+    let name_size = (glass_core::T_CAPTION * paint.ts).min(12.5);
+    let name = |tab: usize| {
+        let name = paint.lang.t(TAB_KEYS[tab]);
+        if tab == IslandTab::Shelf.index() && header.shelf_count > 0 {
+            format!("{name} {}", header.shelf_count)
+        } else {
+            name.to_string()
+        }
+    };
+    let name_font =
+        surface.create_font_ex(name_size, FontWeight::SemiBold, TextAlign::Leading, rtl);
+    let open_w = std::array::from_fn(|tab| {
+        if tab == IslandTab::Notifications.index() && header.unread.is_none() {
+            return None;
+        }
+        let text_w = name_font
+            .as_ref()
+            .map_or(0.0, |font| surface.measure_text_width(&name(tab), font));
+        Some(OPEN_GLYPH_X + GLYPH * 0.5 + NAME_GAP + text_w.ceil() + NAME_END)
+    });
+    let TabLayout {
+        widths,
+        open,
+        lit: (lit_x, lit_w),
+    } = tab_layout(
+        strip.right - strip.left - PAD * 2.0,
+        header.indicator,
+        open_w,
     );
-}
+    let lit = place(PAD + lit_x, lit_w);
+    fill(
+        D2D_RECT_F {
+            top: lit.top + PAD,
+            bottom: lit.bottom - PAD,
+            ..lit
+        },
+        tokens.control_pressed,
+        1.0,
+    );
+    let mut x = PAD;
+    for (tab, width) in widths.into_iter().enumerate() {
+        if open_w[tab].is_none() {
+            continue;
+        }
+        let full = place(x, width);
+        x += width;
+        let r = D2D_RECT_F {
+            top: full.top + PAD,
+            bottom: full.bottom - PAD,
+            ..full
+        };
+        let act = NotchHitAction::SelectTab(tab);
+        let light = (state.light)(act);
+        let selected = tab == header.active_tab.index();
+        let open = open[tab];
+        if !selected {
+            fill(r, paint.glass_hover, light.hover * (1.0 - open));
+        }
+        light.draw_glint(surface, r, (r.bottom - r.top) * 0.5, tokens, 1.0);
+        hits.push((full, act));
 
-/// Draws the 3-segment Glass Island tab bar (`Home` / `Shelf` / `Devices`) with a gliding
-/// frosted glass active pill (`indicator_pos` in `0.0..=2.0`) and subtle hover highlight.
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn draw_island_tab_bar(
-    surface: &GfxSurface,
-    rect: D2D_RECT_F,
-    active_tab: IslandTab,
-    indicator_pos: f32,
-    tab_light: [f32; 3],
-    shelf_count: usize,
-    devices_dot: bool,
-    lang: UiLang,
-    tokens: &DesignTokens,
-    fg_primary: D2D1_COLOR_F,
-    fg_secondary: D2D1_COLOR_F,
-    accent: D2D1_COLOR_F,
-    rtl: bool,
-    ts: f32,
-) -> [D2D_RECT_F; 3] {
-    let ctx = &surface.d2d_ctx;
-    let h = (rect.bottom - rect.top).max(16.0);
-    let r = (h * 0.5).min(13.0);
-    let track_bg = if tokens.effects.high_contrast {
-        tokens.surface_elevated
-    } else if tokens.dark {
-        D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.055,
+        // The glyph glides from the middle of a closed tab to the start of the open one.
+        let inset = width * 0.5 + (OPEN_GLYPH_X - width * 0.5) * open;
+        let cx = if rtl { r.right - inset } else { r.left + inset };
+        let color = if selected {
+            fg_primary
+        } else {
+            paint.fg_secondary
+        };
+        log_glyph(match tab {
+            0 => draw_vec_home(surface, cx, cy, GLYPH, color),
+            1 => draw_vec_shelf_tray(surface, cx, cy, GLYPH, color),
+            2 => draw_vec_headphones(surface, cx, cy, GLYPH, color),
+            3 => draw_vec_bell(surface, cx, cy, GLYPH, color),
+            _ => draw_vec_speaker(surface, cx, cy, GLYPH, color, false),
+        });
+        if selected && open > 0.5 {
+            let glyph_side = inset + GLYPH * 0.5 + NAME_GAP;
+            let (left, right) = if rtl {
+                (r.left + NAME_END * 0.5, r.right - glyph_side)
+            } else {
+                (r.left + glyph_side, r.right - NAME_END * 0.5)
+            };
+            draw_text_solid(
+                surface,
+                &name(tab),
+                name_size,
+                FontWeight::SemiBold,
+                TextAlign::Leading,
+                rtl,
+                D2D_RECT_F { left, right, ..r },
+                color_with_alpha(fg_primary, (open - 0.5) * 2.0),
+            );
         }
-    } else {
-        D2D1_COLOR_F {
-            r: 12.0 / 255.0,
-            g: 14.0 / 255.0,
-            b: 18.0 / 255.0,
-            a: 0.06,
-        }
-    };
-    if let Ok(tb) = surface.get_or_create_brush(track_bg) {
-        ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect,
-                radiusX: r,
-                radiusY: r,
-            },
-            &tb,
-        );
-    }
-    let pad = 2.0;
-    let inner_w = (rect.right - rect.left - pad * 2.0).max(60.0);
-    let seg_w = inner_w / 3.0;
-    let visual_pos = |logical: f32| if rtl { 2.0 - logical } else { logical };
-
-    // No segment is active while the bell's list is open.
-    let segment_active = active_tab.index() < 3;
-    let gx = rect.left + pad + visual_pos(indicator_pos.clamp(0.0, 2.0)) * seg_w;
-    let pill_r = D2D_RECT_F {
-        left: gx,
-        top: rect.top + pad,
-        right: gx + seg_w,
-        bottom: rect.bottom - pad,
-    };
-    let active_pill_bg = if tokens.effects.high_contrast {
-        tokens.control_pressed
-    } else if tokens.dark {
-        D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.16,
-        }
-    } else {
-        D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.92,
-        }
-    };
-    let active_pill_rr = D2D1_ROUNDED_RECT {
-        rect: pill_r,
-        radiusX: (r - 2.0).max(4.0),
-        radiusY: (r - 2.0).max(4.0),
-    };
-    if segment_active && !tokens.dark && !tokens.effects.high_contrast {
-        if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 12.0 / 255.0,
-            g: 14.0 / 255.0,
-            b: 18.0 / 255.0,
-            a: 0.08,
-        }) {
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: pill_r.left,
-                        top: pill_r.top + 0.9,
-                        right: pill_r.right,
-                        bottom: pill_r.bottom + 1.5,
-                    },
-                    radiusX: (r - 2.0).max(4.0),
-                    radiusY: (r - 2.0).max(4.0),
+        // A dot says that something waits behind a closed page.
+        let dot = match tab {
+            1 => (header.shelf_count > 0).then_some(paint.fg_primary),
+            2 => header.devices_dot.then_some(tokens.success),
+            3 => (header.unread.unwrap_or(0) > 0).then_some(tokens.danger),
+            _ => None,
+        };
+        if let Some(color) = dot.filter(|_| !selected) {
+            let side = if rtl { -1.0 } else { 1.0 };
+            let (dx, dy) = (cx + side * (GLYPH * 0.5 + 2.0), cy - GLYPH * 0.5);
+            fill(
+                D2D_RECT_F {
+                    left: dx - 2.5,
+                    top: dy - 2.5,
+                    right: dx + 2.5,
+                    bottom: dy + 2.5,
                 },
-                &sh_b,
+                color,
+                1.0,
             );
         }
     }
-    if let Some(Ok(pb)) = segment_active.then(|| surface.get_or_create_brush(active_pill_bg)) {
-        ctx.FillRoundedRectangle(&active_pill_rr, &pb);
-    }
-    let active_rim = if tokens.dark {
-        D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.16,
-        }
-    } else {
-        D2D1_COLOR_F {
-            r: 12.0 / 255.0,
-            g: 14.0 / 255.0,
-            b: 18.0 / 255.0,
-            a: 0.08,
-        }
-    };
-    if let Some(Ok(rb)) = segment_active.then(|| surface.get_or_create_brush(active_rim)) {
-        ctx.DrawRoundedRectangle(&active_pill_rr, &rb, 0.85, None);
-    }
+}
 
-    let labels = [
-        lang.t("island.tab_home"),
-        lang.t("island.tab_shelf"),
-        lang.t("island.tab_devices"),
-    ];
-    let mut out = [D2D_RECT_F::default(); 3];
-    for (i, label) in labels.iter().enumerate() {
-        let vx = rect.left + pad + visual_pos(i as f32) * seg_w;
-        let sr = D2D_RECT_F {
-            left: vx,
-            top: rect.top + pad,
-            right: vx + seg_w,
-            bottom: rect.bottom - pad,
-        };
-        out[i] = sr;
-        if tab_light[i] > 0.0 && active_tab.index() != i {
-            let hc = if tokens.dark {
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.06,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.05,
-                }
-            };
-            if let Ok(hb) = surface.get_or_create_brush(hc) {
-                let _light = GfxSurface::with_brush_opacity(&hb, tab_light[i]);
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: sr,
-                        radiusX: (r - 2.0).max(4.0),
-                        radiusY: (r - 2.0).max(4.0),
-                    },
-                    &hb,
-                );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_fill_the_strip_wherever_the_lit_part_stands() {
+        for hidden in [false, true] {
+            let mut open_w = [80.0, 90.0, 100.0, 400.0, 20.0].map(Some);
+            if hidden {
+                open_w[3] = None;
             }
-        }
-        let txt = if i == 1 && shelf_count > 0 {
-            format!("{label} {shelf_count}")
-        } else {
-            (*label).to_string()
-        };
-        let fg = if active_tab.index() == i {
-            fg_primary
-        } else {
-            fg_secondary
-        };
-        draw_text_solid(
-            surface,
-            &txt,
-            (glass_core::T_CAPTION * ts).min(12.5),
-            if active_tab.index() == i {
-                FontWeight::SemiBold
-            } else {
-                FontWeight::Medium
-            },
-            TextAlign::Center,
-            rtl,
-            sr,
-            fg,
-        );
-        if i == 2 && devices_dot {
-            let dx = if rtl { sr.left + 10.0 } else { sr.right - 10.0 };
-            let dy = (sr.top + sr.bottom) * 0.5;
-            if let Ok(db) = surface.get_or_create_brush(accent) {
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: dx, y: dy },
-                        radiusX: 2.6,
-                        radiusY: 2.6,
-                    },
-                    &db,
-                );
+            for step in 0..=40 {
+                let layout = tab_layout(294.0, step as f32 * 0.1, open_w);
+                let total: f32 = layout.widths.iter().sum();
+                assert!((total - 294.0).abs() < 0.01, "{:?}", layout.widths);
+                let shown = layout.widths.iter().filter(|w| **w > 0.0);
+                assert!(shown.fold(f32::MAX, |a, w| a.min(*w)) >= CLOSED_MIN - 0.01);
+                let (start, width) = layout.lit;
+                assert!(start >= 0.0 && start + width <= 294.01);
+                assert_eq!(layout.widths[3] == 0.0, hidden);
             }
+            let short = tab_layout(294.0, 4.0, open_w);
+            assert!(short.widths[4] >= short.widths[0] - 0.01 && short.open[4] == 1.0);
         }
     }
-    out
 }

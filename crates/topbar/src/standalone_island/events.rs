@@ -186,6 +186,10 @@ impl StandaloneState {
                     }
                 }
                 IslandEvent::HudToast { message } => {
+                    if matches!(self.view, IslandView::Expanded) {
+                        self.show_notice(Notice::Message(message), HUD_TTL);
+                        continue;
+                    }
                     if !matches!(self.view, IslandView::Expanded) {
                         let replaced = matches!(
                             self.view,
@@ -211,6 +215,10 @@ impl StandaloneState {
                 }
                 IslandEvent::BluetoothActivity(card) => {
                     self.bt_devices = get_glass_island_bt_devices_snapshot();
+                    if self.island_cfg.show_devices && matches!(self.view, IslandView::Expanded) {
+                        self.show_notice(Notice::Device(card), BT_CARD_TTL);
+                        continue;
+                    }
                     if self.island_cfg.show_devices && !matches!(self.view, IslandView::Expanded) {
                         let replaced = matches!(
                             self.view,
@@ -226,6 +234,10 @@ impl StandaloneState {
                     }
                 }
                 IslandEvent::PowerActivity(card) => {
+                    if self.island_cfg.show_devices && matches!(self.view, IslandView::Expanded) {
+                        self.show_notice(Notice::Power(card), POWER_CARD_TTL);
+                        continue;
+                    }
                     if self.island_cfg.show_devices && !matches!(self.view, IslandView::Expanded) {
                         let replaced = matches!(
                             self.view,
@@ -241,6 +253,10 @@ impl StandaloneState {
                     }
                 }
                 IslandEvent::LevelActivity(card) => {
+                    if matches!(self.view, IslandView::Expanded) {
+                        self.show_notice(Notice::Level(card), LEVEL_CARD_TTL);
+                        continue;
+                    }
                     if !matches!(self.view, IslandView::Expanded) {
                         let same_kind = matches!(
                             &self.view,
@@ -296,6 +312,7 @@ impl StandaloneState {
                         self.present_note(note);
                     } else if !listed {
                         self.notes.push(note);
+                        self.notice.hurry(self.notes.dwell(NOTIF_TTL));
                         // The card on screen makes way sooner, unless the pointer is holding it.
                         if matches!(self.view, IslandView::Notification { .. }) {
                             let soon = Instant::now() + self.notes.dwell(NOTIF_TTL);
@@ -363,6 +380,13 @@ impl StandaloneState {
                 }
             }
         }
+        if matches!(self.view, IslandView::Expanded) {
+            let held = self.hover_action == Some(NotchHitAction::OpenNotice);
+            if self.notice.advance(held, NOTIF_TTL, &mut self.notes) {
+                self.retarget();
+                changed = true;
+            }
+        }
         if matches!(self.view, IslandView::Resting) {
             if let Some(note) = self.notes.pop() {
                 self.present_note(note);
@@ -373,6 +397,15 @@ impl StandaloneState {
             self.retarget();
         }
         changed
+    }
+
+    /// Something came in while the Island is open. The Sound page shows levels itself.
+    fn show_notice(&mut self, notice: Notice, stay: Duration) {
+        if matches!(notice, Notice::Level(_)) && self.active_tab == IslandTab::Mixer {
+            return;
+        }
+        self.notice.show(notice, stay, &mut self.notes);
+        self.retarget();
     }
 
     pub(super) fn present_note(&mut self, note: IslandNote) {

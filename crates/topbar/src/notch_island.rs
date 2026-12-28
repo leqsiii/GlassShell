@@ -30,22 +30,23 @@ use crate::island_common::{
     draw_compact_transport, draw_text_solid, fmt_mmss, IslandPaint, LayerMaskGuard,
 };
 use crate::island_mixer::{self, Mixer, MixerHit, MixerStyle};
+use crate::island_notice::{Notice, NoticeStrip};
 use crate::island_notifications::{self, Inbox, InboxHit, InboxStyle};
+use crate::lyrics_card::{LyricsBrowse, LYRICS_CARD_H};
 use glass_core::{
     concentric_radius, GlassIslandConfig, LyricsPrefs, Spring, SpringConfig, UiLang,
     VisualizerPalette, R_HERO,
 };
 use glass_gfx::{
     color_with_alpha, contrast_ratio, contrasting_text_on, draw_beat_reactive_rim_duo_intensity,
-    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_lyrics, draw_pods_gauges,
+    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_pods_gauges,
     draw_specular_rim, draw_synchronized_soundwave, draw_vec_battery_glyph, draw_vec_bolt,
     draw_vec_control_center, draw_vec_file_doc, draw_vec_file_image, draw_vec_gear, draw_vec_mic,
     draw_vec_mic_off, draw_vec_music_note, draw_vec_progress_ring, draw_vec_search,
     draw_vec_shelf_tray, draw_vec_speaker, draw_vec_sun, draw_vec_timer, draw_vec_transfer_arrow,
-    draw_vec_widgets_grid, floating_card_palette, lyric_wake_ms, pods_gauges_width,
-    pulse_velocity_for_peak, relative_luminance, resolve_visualizer_duo_colors, DesignTokens,
-    FontWeight, GfxSurface, IconBitmap, LyricsStyle, TextAlign, CARD_PULSE_PEAK_DELTA,
-    REDUCED_MOTION_FADE_MS,
+    draw_vec_widgets_grid, floating_card_palette, pods_gauges_width, pulse_velocity_for_peak,
+    relative_luminance, resolve_visualizer_duo_colors, DesignTokens, FontWeight, GfxSurface,
+    IconBitmap, TextAlign, CARD_PULSE_PEAK_DELTA, REDUCED_MOTION_FADE_MS,
 };
 use glass_gfx::{ControlLight, HoverFade};
 use glass_powertools::{
@@ -56,13 +57,13 @@ use glass_powertools::{
 };
 use glass_win_shell::{
     audio_viz_frame, cached_mic_muted, control_media_session_async,
-    control_media_session_async_notify, format_media_duration, is_camera_event_driven_live,
-    is_camera_in_use, localized_month_name, pick_next_media_source,
-    poke_active_media_session_monitor, sample_viz_bars, seek_media_session, LocalDateTime,
-    MediaControlCmd, MediaRepeatMode, MediaTrackInfo, MicrophoneUsageState,
+    control_media_session_async_notify, is_camera_event_driven_live, is_camera_in_use,
+    localized_month_name, pick_next_media_source, poke_active_media_session_monitor,
+    sample_viz_bars, seek_media_session, LocalDateTime, MediaControlCmd, MediaRepeatMode,
+    MediaTrackInfo, MicrophoneUsageState,
 };
 use glass_win_shell::{lyrics_for, LyricsState};
-pub(crate) use header::{draw_island_compact_header, HeaderBell, HeaderFocus};
+pub(crate) use header::{draw_island_header, glyph_tip, IslandHeader};
 pub(crate) use inline::{
     compute_inline_capsule_width, connected_chips, draw_inline_bt_card, draw_inline_level_card,
     draw_inline_power_card, draw_layout_inline_badge, layout_inline_island_slots,
@@ -72,8 +73,7 @@ use palette::readable_notch_accent_on;
 pub(crate) use palette::{compute_adaptive_notch_palette, NotchPalette};
 pub(crate) use parts::{
     clear_stroke_cache, draw_dashed_drop_zone, draw_flat_transfer_strip, draw_mini_transfer_bar,
-    draw_quick_action_glyph, draw_shelf_file_badge, draw_transfer_card, island_page_dots_rect,
-    source_badge,
+    draw_quick_action_glyph, draw_shelf_file_badge, draw_transfer_card, source_badge,
 };
 #[cfg(test)]
 use parts::{source_badge_label, source_badge_rect};
@@ -102,7 +102,7 @@ const LEVEL_CARD_TTL: Duration = Duration::from_millis(1_850);
 const HUD_TTL: Duration = Duration::from_millis(2_300);
 const NOTIF_TTL: Duration = Duration::from_millis(5_500);
 const HOVER_LEAVE_GRACE: Duration = Duration::from_millis(210);
-pub const NOTCH_MAX_EXT_DIP: f32 = 330.0;
+pub const NOTCH_MAX_EXT_DIP: f32 = 372.0;
 const EXPANDED_WAVE_BARS: usize = 28;
 const MICRO_WAVE_BARS: usize = 5;
 
@@ -220,9 +220,15 @@ pub enum NotchHitAction {
     /// Shows and controls the next media player.
     CycleSource,
     /// Between the player's page and the lyrics.
-    TurnPage,
+    /// Opens or closes the view with nothing but the lyrics.
+    LyricsMode,
+    /// A click on a line of the lyrics: the second it starts at.
+    PlayLineAt(u32),
     ToggleFocus,
     Mixer(MixerHit),
+    /// The strip with what has just come in.
+    OpenNotice,
+    DismissNotice,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,11 +338,11 @@ pub struct NotchIsland {
     pub click_only_expand: bool,
     pub show_media: bool,
     pub show_timers: bool,
-    /// The shared lyrics settings; `wave_page` is the island's own choice of page.
+    /// The shared lyrics settings.
     pub lyrics: LyricsPrefs,
-    wave_page: bool,
-    /// Where a wheel notch turns the page, as last drawn.
-    pages_zone: D2D_RECT_F,
+    /// The lyrics view takes the whole card.
+    lyrics_big: bool,
+    browse: LyricsBrowse,
     /// Wall time until the lyrics on screen change; the bar arms a timer with it.
     pub lyric_wake: Option<u32>,
     pub show_camera_mic: bool,
@@ -368,6 +374,7 @@ pub struct NotchIsland {
     pub beat_pulse: f32,
     pub revert_at: Option<Instant>,
     notes: IslandNoteQueue,
+    pub(crate) notice: NoticeStrip,
     pub hover_leave_at: Option<Instant>,
     pub last_art_key: String,
     pub art_retry_after: Option<Instant>,
@@ -380,7 +387,7 @@ pub struct NotchIsland {
     trigger_wave: Option<TriggerWave>,
     pub last_notch_rect: D2D_RECT_F,
     pub last_notch_radius_dip: f32,
-    hit_rects: Vec<(D2D_RECT_F, NotchHitAction)>,
+    pub(crate) hit_rects: Vec<(D2D_RECT_F, NotchHitAction)>,
     seek_bar_rect: Option<(D2D_RECT_F, u32)>,
     cached_body_mask: Option<(BodyMaskKey, ID2D1RoundedRectangleGeometry)>,
     cached_art_clip: Option<(ArtClipKey, ID2D1RoundedRectangleGeometry)>,
@@ -417,8 +424,8 @@ impl NotchIsland {
             show_media: true,
             show_timers: true,
             lyrics: LyricsPrefs::default(),
-            wave_page: false,
-            pages_zone: D2D_RECT_F::default(),
+            lyrics_big: false,
+            browse: LyricsBrowse::default(),
             lyric_wake: None,
             show_camera_mic: true,
             show_transfers: true,
@@ -448,6 +455,7 @@ impl NotchIsland {
             beat_pulse: 0.0,
             revert_at: None,
             notes: IslandNoteQueue::default(),
+            notice: NoticeStrip::default(),
             hover_leave_at: None,
             last_art_key: String::new(),
             art_retry_after: None,
@@ -537,12 +545,12 @@ impl NotchIsland {
                 self.inbox.rewind();
                 // The list shows everything that was waiting.
                 self.notes.clear();
+                self.notice.hide_app();
             } else if tab == IslandTab::Mixer {
                 self.mixer.rewind();
                 island_mixer::refresh();
-            } else {
-                self.tab_indicator_s.set_target(tab.index() as f32);
             }
+            self.tab_indicator_s.set_target(tab.index() as f32);
             self.tab_fade_s.config = glass_gfx::paced_spring(SpringConfig::MACOS_FADE);
             self.tab_fade_s.snap(0.0);
             self.tab_fade_s.set_target(1.0);
@@ -591,37 +599,38 @@ impl NotchIsland {
     pub(crate) fn scrolls_list_at(&self, x_dip: f32, y_dip: f32) -> bool {
         let card = self.last_notch_rect;
         self.is_expanded()
-            && matches!(self.active_tab, IslandTab::Notifications | IslandTab::Mixer)
+            && (self.lyrics_card()
+                || matches!(self.active_tab, IslandTab::Notifications | IslandTab::Mixer))
             && x_dip >= card.left
             && x_dip <= card.right
             && y_dip >= card.top
             && y_dip <= card.bottom
     }
 
-    /// The words take the wave's place on a page of their own.
-    pub(crate) fn lyrics_page(&self) -> bool {
-        self.lyrics.enabled && !self.wave_page
-    }
-
-    pub(crate) fn turns_page_at(&self, x_dip: f32, y_dip: f32) -> bool {
-        let zone = self.pages_zone;
-        self.is_expanded()
-            && self.active_tab == IslandTab::Home
-            && zone.right > zone.left
-            && x_dip >= zone.left
-            && x_dip <= zone.right
-            && y_dip >= zone.top
-            && y_dip <= zone.bottom
-    }
-
-    pub(crate) fn turn_page(&mut self) {
-        self.wave_page = !self.wave_page;
+    /// Opens or closes the view that shows nothing but the lyrics.
+    pub(crate) fn toggle_lyrics_card(&mut self) {
+        self.lyrics_big = !self.lyrics_big;
+        self.browse = LyricsBrowse::default();
+        self.tab_fade_s.config = glass_gfx::paced_spring(SpringConfig::MACOS_FADE);
+        self.tab_fade_s.snap(0.0);
+        self.tab_fade_s.set_target(1.0);
         self.retarget();
+    }
+
+    /// The lyrics move back to the music and need frames for it.
+    pub(crate) fn lyrics_returning(&self) -> bool {
+        self.browse.is_returning()
+    }
+
+    /// Lyrics take the whole Home tab while a track is there.
+    pub(crate) fn lyrics_card(&self) -> bool {
+        self.lyrics_big && self.lyrics.enabled && self.active_tab == IslandTab::Home
     }
 
     pub(crate) fn scroll_list(&mut self, notches: i32, animate: bool) -> bool {
         match self.active_tab {
             IslandTab::Mixer => self.mixer.scroll_notches(notches, animate),
+            IslandTab::Home => self.browse.scroll_notches(notches, animate),
             _ => self.inbox.scroll_notches(notches, animate),
         }
     }
@@ -652,7 +661,6 @@ impl NotchIsland {
         self.pulse_scale.snap(1.0);
         self.last_notch_rect = D2D_RECT_F::default();
         self.last_notch_radius_dip = 0.0;
-        self.pages_zone = D2D_RECT_F::default();
         self.hit_rects.clear();
         self.seek_bar_rect = None;
     }
@@ -736,6 +744,15 @@ impl NotchIsland {
     }
 
     fn target_dims(&self) -> (f32, f32, f32) {
+        let (width, height, alpha) = self.view_dims();
+        if self.is_expanded() {
+            (width, self.notice.grown(height), alpha)
+        } else {
+            (width, height, alpha)
+        }
+    }
+
+    fn view_dims(&self) -> (f32, f32, f32) {
         match self.view {
             NotchView::Resting => (220.0, 0.0, 0.0),
             NotchView::HoverPeek => (356.0, 58.0, 1.0),
@@ -744,12 +761,12 @@ impl NotchIsland {
                     if self.has_active_media && self.show_media {
                         (
                             404.0,
-                            if self.lyrics_page() {
-                                292.0 + LYRICS_EXTRA_H
+                            if self.lyrics_card() {
+                                LYRICS_CARD_H
                             } else if self.visualizer_enabled {
-                                292.0
+                                279.0
                             } else {
-                                252.0
+                                239.0
                             },
                             1.0,
                         )
@@ -784,11 +801,15 @@ impl NotchIsland {
     }
 
     pub(crate) fn retarget(&mut self) {
+        if !self.is_expanded() {
+            self.notice.clear();
+        }
         let (tw, th, ta) = self.target_dims();
         let closing = matches!(self.view, NotchView::Resting);
         if closing {
             self.inbox.rewind();
             self.mixer.rewind();
+            self.browse = LyricsBrowse::default();
             self.backdrop = None;
         }
         self.width.config = if closing {
@@ -927,6 +948,7 @@ impl NotchIsland {
             self.transfer_progress_s
                 .snap(self.transfer_progress_s.target);
             self.level_s.snap(self.level_s.target);
+            self.notice.snap();
 
             // Reduced Motion uses a clean ~105 ms opacity fade with zero slides or scales.
             let fade_step = dt / (REDUCED_MOTION_FADE_MS / 1000.0);
@@ -956,9 +978,12 @@ impl NotchIsland {
             active |= self.layout_pill_s.step(dt);
             active |= self.transfer_progress_s.step(dt);
             active |= self.level_s.step(dt);
+            active |= self.notice.step(dt);
             active |= self.inbox.scroll.step(dt);
             active |= self.mixer.scroll.step(dt);
         }
+
+        active |= self.browse.step(dt, !reduced_motion);
 
         let eq_changed = self.step_eq(dt, reduced_motion, media_playing);
         if !media_playing && eq_changed {
@@ -1190,7 +1215,6 @@ impl NotchIsland {
         battery: Option<(u8, bool)>,
     ) {
         self.hover_fade.follow(self.hover_action, &tokens.motion);
-        self.pages_zone = D2D_RECT_F::default();
         self.hit_rects.clear();
         self.seek_bar_rect = None;
         let pulse = self.pulse_scale.value.clamp(0.96, 1.04);
@@ -1622,21 +1646,15 @@ impl NotchIsland {
     }
 }
 
-/// Lyrics of the track while their page is shown. The first call starts the lookup.
-pub(crate) fn island_lyrics(page: bool, m: &MediaTrackInfo) -> Option<LyricsState> {
-    page.then(|| {
-        if m.is_live {
-            LyricsState::NotAsked
-        } else {
-            lyrics_for(&m.source_app, &m.artist, &m.title, m.duration_secs)
-        }
-    })
+/// Lyrics of the track. The first call starts the lookup.
+pub(crate) fn island_lyrics(m: &MediaTrackInfo) -> LyricsState {
+    if m.is_live {
+        LyricsState::NotAsked
+    } else {
+        lyrics_for(&m.source_app, &m.artist, &m.title, m.duration_secs)
+    }
 }
 
-/// Height of the lyrics stage; the wave it replaces is lower.
-pub(crate) const LYRICS_STAGE_H: f32 = 46.0;
-/// How much taller the island is with lyrics on.
-pub(crate) const LYRICS_EXTRA_H: f32 = LYRICS_STAGE_H - WAVE_STAGE_H;
 pub(crate) const WAVE_STAGE_H: f32 = 28.0;
 
 /// Returns the i18n key for the Devices tab microphone action button
@@ -1851,19 +1869,19 @@ mod tests {
             left: 558.0,
             top: 32.0 + NOTCH_TOP_GAP_DIP,
             right: 558.0 + 404.0,
-            bottom: 32.0 + NOTCH_TOP_GAP_DIP + 292.0,
+            bottom: 32.0 + NOTCH_TOP_GAP_DIP + 279.0,
         };
         let (lx, ty, w, h, r) = expanded_card_rect_px(card, R_HERO, 144.0, 1920);
         // At 150% DPI (`1.5×`): exact pixel match with zero ear overhang.
         assert_eq!(lx, (558.0_f32 * 1.5).round() as i32);
         assert_eq!(ty, (36.0_f32 * 1.5).round() as i32);
         assert_eq!(w, (404.0_f32 * 1.5).round() as i32);
-        assert_eq!(h, (292.0_f32 * 1.5).round() as i32);
+        assert_eq!(h, (279.0_f32 * 1.5).round() as i32);
         assert_eq!(r, (R_HERO * 1.5).round() as i32);
 
         // Point directly beside top-left corner outside card is NOT inside hit region (no ear bleed).
         let mut notch = NotchIsland::new();
-        notch.ext_h.snap(292.0);
+        notch.ext_h.snap(279.0);
         notch.last_notch_rect = card;
         assert!(!notch.point_in_notch(card.left - 4.0, card.top + 4.0, 32.0));
         assert!(notch.point_in_notch(card.left + 8.0, card.top + 8.0, 32.0));
@@ -2012,7 +2030,7 @@ mod tests {
     #[test]
     fn island_toast_and_compact_media_single_shell_concentric_geometry() {
         for rs in [0.35_f32, 0.72, 1.0, 1.18, 1.5] {
-            for (base_r, ext_h) in [(22.0_f32, 58.0_f32), (R_HERO, 292.0)] {
+            for (base_r, ext_h) in [(22.0_f32, 58.0_f32), (R_HERO, 279.0)] {
                 let (outer_r, inner_r) =
                     compute_island_shell_and_inner_radii(base_r, rs, ext_h, 16.0);
                 assert!((inner_r - concentric_radius(outer_r, 16.0)).abs() <= 0.01);

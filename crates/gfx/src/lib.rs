@@ -48,10 +48,10 @@ pub use components::{
     draw_status_indicator, draw_synchronized_soundwave, draw_tile_plate, draw_toast_pill,
     draw_toggle, draw_tooltip_bubble, draw_traffic_lights, fitted_segment_edges,
     measure_apply_bar_rects, resolve_visualizer_duo_colors, search_field_text_rect,
-    text_pair_rects, toggle_knob_color, whole_line_rect, ApplyBarLabels, ApplyBarRects,
-    ApplyBarState, BeatRimGeometry, ButtonVariant, ControlState, GlassSurfaceLevel,
-    SoundwaveLayout, StatusTone, TrafficLightKind, DIALOG_HEADER_H, DIALOG_NAV_W, DIALOG_PAD,
-    TOGGLE_KNOB_WHITE, VIZ_FALLBACK_END, VIZ_FALLBACK_START,
+    text_pair_rects, toggle_knob_color, tooltip_text_rect, tooltip_width, whole_line_rect,
+    ApplyBarLabels, ApplyBarRects, ApplyBarState, BeatRimGeometry, ButtonVariant, ControlState,
+    GlassSurfaceLevel, SoundwaveLayout, StatusTone, TrafficLightKind, DIALOG_HEADER_H,
+    DIALOG_NAV_W, DIALOG_PAD, TOGGLE_KNOB_WHITE, VIZ_FALLBACK_END, VIZ_FALLBACK_START,
 };
 pub use components::{draw_hover_glint, draw_hover_glint_at, ControlLight};
 pub use composition_blur::{shutdown_composition_blur, CompositionCardLayer, RoundedBlurBackdrop};
@@ -71,9 +71,9 @@ pub use icons_vec::{
     draw_vec_control_center, draw_vec_copy, draw_vec_desktop, draw_vec_display,
     draw_vec_dock_glyph, draw_vec_drag_grip, draw_vec_earbud, draw_vec_earbuds, draw_vec_ethernet,
     draw_vec_file_doc, draw_vec_file_image, draw_vec_gamepad, draw_vec_gauge, draw_vec_gear,
-    draw_vec_glass_emblem, draw_vec_headphones, draw_vec_history, draw_vec_hotspot,
+    draw_vec_glass_emblem, draw_vec_headphones, draw_vec_history, draw_vec_home, draw_vec_hotspot,
     draw_vec_hourglass, draw_vec_island, draw_vec_keyboard, draw_vec_laptop, draw_vec_leaf,
-    draw_vec_lock, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
+    draw_vec_lock, draw_vec_lyrics, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
     draw_vec_media_prev, draw_vec_mic, draw_vec_mic_off, draw_vec_minus, draw_vec_mirror,
     draw_vec_mixer_sliders, draw_vec_moon, draw_vec_motion, draw_vec_mouse, draw_vec_music_note,
     draw_vec_output_device, draw_vec_pencil, draw_vec_phone, draw_vec_plug, draw_vec_plus,
@@ -84,7 +84,7 @@ pub use icons_vec::{
     draw_vec_top_bar, draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
     draw_vec_wifi_strength, draw_vec_windows, icon_stroke,
 };
-pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle, LYRIC_ROW_H};
+pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle};
 pub use monitor::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, fit_dpi, fit_dpi_change,
     hide_before_teardown, monitor_from_cursor, monitor_from_point, monitor_from_window,

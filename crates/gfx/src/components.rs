@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::{DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_METRICS};
+use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
 /// Shared interaction state for native controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2829,6 +2829,24 @@ pub fn draw_icon_button(
     }
 }
 
+/// Room at each side of the text of a tooltip.
+const TOOLTIP_PAD_X: f32 = 11.0;
+const TOOLTIP_MAX_W: f32 = 360.0;
+
+/// Width of a tooltip that hugs its text. Never narrower than it is high.
+pub fn tooltip_width(text_w: f32, height: f32) -> f32 {
+    (text_w.ceil() + TOOLTIP_PAD_X * 2.0).clamp(height, TOOLTIP_MAX_W)
+}
+
+/// Where the text of a tooltip goes, centred. A DIP wider than the text, so rounding never cuts it.
+pub fn tooltip_text_rect(tip: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: tip.left + TOOLTIP_PAD_X - 1.0,
+        right: tip.right - TOOLTIP_PAD_X + 1.0,
+        ..tip
+    }
+}
+
 /// Draws a Sheet 02 neutral Liquid Glass capsule tooltip (`R_CAPSULE`, single outer specular rim,
 /// no pointer arrow), above or below the point it names.
 pub fn draw_tooltip_bubble(
@@ -2851,27 +2869,7 @@ pub fn draw_tooltip_bubble(
         return;
     };
     let label_h = (font_size * 2.15).clamp(26.0, 32.0);
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    let text_layout = unsafe {
-        surface
-            .dwrite_factory
-            .CreateTextLayout(&wide, &font, 2400.0, label_h)
-            .ok()
-    };
-    let measured_w = text_layout
-        .as_ref()
-        .and_then(|layout| {
-            let mut metrics = DWRITE_TEXT_METRICS::default();
-            unsafe { layout.GetMetrics(&mut metrics).ok() }
-                .map(|()| metrics.widthIncludingTrailingWhitespace.max(metrics.width))
-        })
-        .unwrap_or_else(|| surface.measure_text_width(text, &font));
-    let label_w = (measured_w + 24.0).clamp(54.0, 280.0);
-    if let Some(ref layout) = text_layout {
-        unsafe {
-            let _ = layout.SetMaxWidth(label_w);
-        }
-    }
+    let label_w = tooltip_width(surface.measure_text_width(text, &font), label_h);
     let gap = 5.5_f32;
 
     let canvas_w = (surface.width_px() as f32 * 96.0 / surface.dpi().max(96.0)).max(label_w + 8.0);
@@ -2947,26 +2945,12 @@ pub fn draw_tooltip_bubble(
 
         {
             let _txt_op = GfxSurface::with_brush_opacity(&text_b, a);
-            if let Some(ref layout) = text_layout {
-                surface.d2d_ctx.DrawTextLayout(
-                    D2D_POINT_2F {
-                        x: box_left,
-                        y: box_top,
-                    },
-                    layout,
-                    &text_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                );
-            } else {
-                surface.d2d_ctx.DrawText(
-                    &wide,
-                    &font,
-                    &tip_rect,
-                    &text_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
+            surface.draw_text_single_line_centered_ellipsis(
+                text,
+                &font,
+                tooltip_text_rect(tip_rect),
+                &text_b,
+            );
         }
     }
 }
@@ -4473,6 +4457,26 @@ pub fn draw_compact_precision_slider(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_tooltip_hugs_its_text() {
+        use super::{tooltip_text_rect, tooltip_width, D2D_RECT_F, TOOLTIP_MAX_W};
+        let tip = |text_w: f32| D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: tooltip_width(text_w, 28.0),
+            bottom: 28.0,
+        };
+        for text_w in [20.0, 41.3, 200.0] {
+            let outer = tip(text_w);
+            let text = tooltip_text_rect(outer);
+            assert_eq!(text.left - outer.left, outer.right - text.right);
+            let spare = text.right - text.left - text_w;
+            assert!((2.0..=3.0).contains(&spare), "{text_w}: {spare}");
+        }
+        assert_eq!(tip(1.0).right, 28.0);
+        assert_eq!(tip(5000.0).right, TOOLTIP_MAX_W);
+    }
     #[test]
     fn a_control_lights_up_with_the_pointer_and_shrinks_when_pressed() {
         let tokens = super::DesignTokens::from_theme(&Default::default());

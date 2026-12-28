@@ -1,4 +1,4 @@
-//! Lyrics of the playing track from lrclib.net, for the Glass Island.
+//! Lyrics of the playing track from lrclib.net, and from lrcmux.dev when it has none.
 //!
 //! Off by default: the title and the artist leave the PC. Only music players are asked about, never
 //! a browser or a video player, whose titles can name anything the user watches. Nothing is
@@ -8,13 +8,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use glass_core::logging::log_msg;
-use glass_core::lyrics::{best_search_lyrics, has_word_times, synced_lyrics_of, LyricLine};
+use glass_core::lyrics::{
+    best_search_lyrics, has_word_times, lyricsfile_for, synced_lyrics_of, LyricLine,
+};
 use glass_core::LogLevel;
 
 use crate::media_session::{find_media_app_by_source, MediaAppKind};
 use crate::weather::{http_status_error, winhttp_get_capped};
 
 const HOST: &str = "lrclib.net";
+/// Asked only when [`HOST`] gave no lyrics.
+const BACKUP_HOST: &str = "api.lrcmux.dev";
 /// Songs kept in memory, so going back to one does not ask again.
 const CACHE_SONGS: usize = 8;
 /// Songs asked about at the same time: a slow answer for a skipped one does not hold the next.
@@ -130,9 +134,45 @@ fn cache() -> std::sync::MutexGuard<'static, Cache> {
     CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The lyrics of [`HOST`], or of [`BACKUP_HOST`] when there are none. A song unknown to the first is
+/// settled by the second, even when that one does not answer: it is an extra, not a requirement.
+fn fetch(
+    artist: &str,
+    title: &str,
+    duration_secs: u32,
+    get: impl Fn(&str, &str, usize) -> Result<String, String>,
+) -> Result<Vec<LyricLine>, String> {
+    let first = fetch_main(artist, title, duration_secs, |path, max| {
+        get(HOST, path, max)
+    });
+    if first.as_ref().is_ok_and(|lines| !lines.is_empty()) {
+        return first;
+    }
+    let path = format!(
+        "/get?title={}&artist={}&duration={duration_secs}&format=lyricsfile",
+        glass_core::meta::url_encode_query_value(title),
+        glass_core::meta::url_encode_query_value(artist)
+    );
+    match get(BACKUP_HOST, &path, EXACT_MAX_BYTES) {
+        Ok(body) => {
+            let lines = lyricsfile_for(&body, duration_secs);
+            if !lines.is_empty() {
+                return Ok(lines);
+            }
+        }
+        Err(e) if e == http_status_error(404) => {}
+        Err(e) => log_msg(
+            LogLevel::Debug,
+            "lyrics",
+            &format!("backup lookup failed: {e}"),
+        ),
+    }
+    first
+}
+
 /// The exact entry of the song; when it has no word times, another version of it that does.
 /// `Ok` with no lines is a real "none"; an error means the server could not be asked.
-fn fetch(
+fn fetch_main(
     artist: &str,
     title: &str,
     duration_secs: u32,
@@ -191,9 +231,7 @@ pub fn lyrics_for(source_app: &str, artist: &str, title: &str, duration_secs: u3
         .spawn(move || {
             // A panic must still give the request slot back.
             let found = std::panic::catch_unwind(|| {
-                fetch(&artist, &title, duration_secs, |path, max_bytes| {
-                    winhttp_get_capped(HOST, path, max_bytes)
-                })
+                fetch(&artist, &title, duration_secs, winhttp_get_capped)
             })
             .unwrap_or_else(|_| Err("lyrics parser panicked".to_string()));
             if let Err(e) = &found {
@@ -216,7 +254,7 @@ mod tests {
     const SONG: &str = r#"{"syncedLyrics": "[00:01.00] a\n[00:05.00] b"}"#;
 
     fn ask(exact: Result<&str, String>, search: Result<&str, String>) -> Result<usize, String> {
-        fetch("x", "y", 100, |path, _| {
+        fetch_main("x", "y", 100, |path, _| {
             if path.starts_with("/api/get?") {
                 exact.clone().map(str::to_string)
             } else {
@@ -238,11 +276,41 @@ mod tests {
         assert!(ask(Err(http_status_error(503)), Ok("[]")).is_err());
     }
 
+    #[test]
+    fn the_backup_is_asked_only_when_the_first_service_has_none() {
+        const FILE: &str =
+            "metadata:\n    duration_ms: 100000\nlines:\n    - text: a\n      start_ms: 10\n";
+        let ask = |first: Result<&str, String>, backup: Result<&str, String>| {
+            let asked = RefCell::new(0);
+            let found = fetch("x", "y", 100, |host, path, _| {
+                if host == BACKUP_HOST {
+                    *asked.borrow_mut() += 1;
+                    backup.clone().map(str::to_string)
+                } else if path.starts_with("/api/get?") {
+                    first.clone().map(str::to_string)
+                } else {
+                    Ok("[]".to_string())
+                }
+            });
+            (found.map(|l| l.len()).ok(), asked.into_inner())
+        };
+        let none = || Err(http_status_error(404));
+        let down = || Err("No response from the server".to_string());
+        assert_eq!(ask(Ok(SONG), Ok(FILE)), (Some(2), 0));
+        // The line, and the silence after it is not marked: the file gives no end.
+        assert_eq!(ask(none(), Ok(FILE)), (Some(1), 1));
+        assert_eq!(ask(down(), Ok(FILE)), (Some(1), 1));
+        assert_eq!(ask(none(), none()), (Some(0), 1));
+        assert_eq!(ask(none(), down()), (Some(0), 1));
+        // The first one is asked again later.
+        assert_eq!(ask(down(), none()), (None, 1));
+    }
+
     /// `PRIVACY.md` names everything that is sent: keep the two the same.
     #[test]
     fn requests_carry_the_title_the_artist_and_the_length_only() {
         let asked = RefCell::new(Vec::new());
-        let _ = fetch("An Artist", "A Song", 215, |path, _| {
+        let _ = fetch("An Artist", "A Song", 215, |_, path, _| {
             asked.borrow_mut().push(path.to_string());
             Err(http_status_error(404))
         });
@@ -261,7 +329,8 @@ mod tests {
             names,
             [
                 vec!["track_name", "artist_name", "duration"],
-                vec!["track_name", "artist_name"]
+                vec!["track_name", "artist_name"],
+                vec!["title", "artist", "duration", "format"]
             ]
         );
     }

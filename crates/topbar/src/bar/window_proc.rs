@@ -282,6 +282,26 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                 st.mark_animating();
                             }
                             if hover_target {
+                                let tip = crate::notch_island::glyph_tip(
+                                    // While the tabs glide, the one under the pointer is about to move away.
+                                    next_act.filter(|_| {
+                                        st.notch.is_expanded()
+                                            && st.notch.tab_indicator_s.is_settled()
+                                    }),
+                                    &st.notch.hit_rects,
+                                    st.notch.active_tab,
+                                    st.lang,
+                                );
+                                tip_update = Some(tip.map(|(r, text)| {
+                                    let x = dip_to_px((r.left + r.right) * 0.5, st.dpi);
+                                    let y = dip_to_px(r.bottom + 6.0, st.dpi);
+                                    (
+                                        st.monitor_rect.left + x,
+                                        st.monitor_rect.top + st.last_slide_px + y,
+                                        text.to_string(),
+                                        st.config.theme.dark_mode,
+                                    )
+                                }));
                                 return;
                             }
                         }

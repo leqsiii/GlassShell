@@ -20,9 +20,10 @@ use crate::renderer::{
 use crate::settings_modal::{show_widget_settings_modal_live, WidgetSettingsFollowUp};
 use crate::state::{
     collect_notification_items, collect_sibling_images, decode_image_bounded, edit_remove_rect,
-    edit_resize_rect, format_timer_hms, hit_test_widget_ex, media_card_layout, page_side_zones,
+    edit_resize_rect, format_timer_hms, hit_test_widget_ex, media_card_layout,
     pin_center_pick_rect, query_battery_snapshot, rect_contains, shift_year_month,
-    CalcRuntimeState, CalendarGrid, ClockRuntimeState, WidgetHitAction, CALC_KEYS,
+    widget_lyrics_rect, CalcRuntimeState, CalendarGrid, ClockRuntimeState, WidgetHitAction,
+    CALC_KEYS,
 };
 use crate::timer_input::show_custom_timer_dialog;
 use glass_core::{
@@ -808,17 +809,14 @@ fn hit_test_live_widget(
     {
         return Some(WidgetHitAction::PinPickWindow);
     }
-    hit_test_widget_ex(inst, lw.w_dip, lw.h_dip, x, y, hovered).or_else(|| {
-        // A music card outside a stack turns its pages by the same strips. After the card's own
-        // controls, so a strip never takes a click from them.
-        if !hovered || inst.page(lyrics).1 < 2 {
-            return None;
-        }
-        page_side_zones(lw.w_dip, lw.h_dip)
-            .into_iter()
-            .find(|(_, r)| rect_contains(*r, x, y))
-            .map(|(action, _)| action)
-    })
+    if hovered
+        && lyrics
+        && inst.has_lyrics_view()
+        && rect_contains(widget_lyrics_rect(inst, lw.w_dip), x, y)
+    {
+        return Some(WidgetHitAction::MediaLyrics);
+    }
+    hit_test_widget_ex(inst, lw.w_dip, lw.h_dip, x, y, hovered)
 }
 
 impl WidgetsHost {
@@ -1315,13 +1313,11 @@ impl WidgetsHost {
         DesignTokens::solid_window(&self.config.theme)
     }
 
-    /// A click on a side strip: the next card of a stack, or the lyrics of Music.
+    /// A click on a side strip: the next card of a stack.
     fn turn_widget_page(&mut self, hwnd_raw: isize, widget_id: u64, forward: bool) {
-        let lyrics = self.config.media.lyrics_enabled;
-        let kind = self.widget_instance_mut(widget_id).and_then(|inst| {
-            inst.turn_page(forward, lyrics)
-                .then(|| inst.active_stack_kind())
-        });
+        let kind = self
+            .widget_instance_mut(widget_id)
+            .and_then(|inst| inst.turn_page(forward).then(|| inst.active_stack_kind()));
         if let Some(kind) = kind {
             self.emit_config_changed(false);
             self.on_stack_cycled(hwnd_raw, kind);
@@ -1577,6 +1573,14 @@ impl WidgetsHost {
             }
             WidgetHitAction::StackNext => {
                 self.turn_widget_page(hwnd_raw, widget_id, true);
+                DeferredModal::None
+            }
+            WidgetHitAction::MediaLyrics => {
+                if let Some(inst) = self.widget_instance_mut(widget_id) {
+                    inst.media_lyrics = !inst.media_lyrics;
+                    self.emit_config_changed(false);
+                    self.on_stack_cycled(hwnd_raw, WidgetKind::Media);
+                }
                 DeferredModal::None
             }
             WidgetHitAction::CalcKey(idx) => {

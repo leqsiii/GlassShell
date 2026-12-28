@@ -1,23 +1,35 @@
 //! Time-synced lyrics, drawn the same way in the Glass Island, the player and the widget.
 //!
-//! The current line is large, the others small and dim. A new line rises into place; with
-//! Reduced Motion it only fades. When the song has word times, the words fill as they are sung.
+//! Every line has one size and one weight, so nothing jumps when the next one comes: the list moves
+//! up and the light passes on. A long line wraps. With Reduced Motion only the light changes. When
+//! the song has word times, the words fill as they are sung.
 
 use glass_core::lyrics::{lyric_frame, LyricFrame, LyricLine, SungWord};
-use glass_core::{LyricsPrefs, T_BODY, T_SECONDARY, T_TITLE};
+use glass_core::{LyricsPrefs, T_DISPLAY, T_TITLE};
+use std::mem::ManuallyDrop;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    ID2D1Brush, ID2D1LinearGradientBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
 };
-use windows::Win32::Graphics::DirectWrite::{DWRITE_HIT_TEST_METRICS, DWRITE_WORD_WRAPPING_WRAP};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteTextLayout, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_WRAP,
+};
 
 use crate::motion::{ease_out_cubic, LYRIC_SWAP_MS, REDUCED_MOTION_FADE_MS};
 use crate::surface::{FontWeight, GfxSurface, TextAlign};
+use crate::theme::color_with_alpha;
 
-/// Height of one line at 100% text, and the distance a line travels when the next one arrives.
-pub const LYRIC_ROW_H: f32 = 22.0;
-const NOTE: &str = "\u{266a}";
+/// Narrower than this, the lines take the size of a title.
+const ROOMY_W: f32 = 280.0;
+/// Line height of the UI font against its size.
+const LINE_H: f32 = 1.33;
+/// Rows of a wrapped line before it is cut.
+const MAX_ROWS: f32 = 4.0;
+/// How bright the lines are that do not sound.
+const REST: f32 = 0.55;
 
 #[derive(Debug, Clone, Copy)]
 pub struct LyricsStyle {
@@ -30,6 +42,11 @@ pub struct LyricsStyle {
     pub motion: bool,
     /// The user's shared lyrics settings: word by word, and the shift against the music.
     pub prefs: LyricsPrefs,
+    /// The line at the top while the user reads elsewhere in the song, with a fraction while it
+    /// moves; `None` follows the music.
+    pub browse: Option<f32>,
+    /// The line under the pointer, when a click on it does something.
+    pub hovered: Option<usize>,
 }
 
 /// Right-to-left by the lyrics' own script: the fill must run the way the words are read.
@@ -57,292 +74,364 @@ pub fn lyrics_frame_at(
     lyric_frame(lines, shifted, swap_ms, prefs.words)
 }
 
-/// Draws as many rows as fit in `area`. Returns the song time until the picture changes again
-/// (0 while something is moving), or `None` when it no longer will.
+/// Draws the lines around the one that sounds and fades them out at both ends of `area`. `rows` gets
+/// the place of every line on screen and its number, for a click. Returns the song time until the
+/// picture changes again (0 while something is moving), or `None` when it no longer will.
 pub fn draw_lyrics(
     surface: &GfxSurface,
     area: D2D_RECT_F,
     lines: &[LyricLine],
     position_ms: u32,
     style: LyricsStyle,
+    rows: &mut Vec<(D2D_RECT_F, usize)>,
 ) -> Option<u32> {
     let frame = lyrics_frame_at(lines, position_ms, style.motion, style.prefs);
     let e = ease_out_cubic(frame.settle);
-    // Larger text takes higher rows, and fewer of them, up to one that fills the area.
-    let ts = style
-        .text_scale
-        .min((area.bottom - area.top) / LYRIC_ROW_H)
-        .max(0.85);
-    let row_h = LYRIC_ROW_H * ts.max(1.0);
-    let rise = if style.motion { (1.0 - e) * row_h } else { 0.0 };
-    let big = [T_TITLE, T_BODY, T_SECONDARY].map(|s| s * ts);
-    let small = T_SECONDARY * ts;
     let width = (area.right - area.left).max(1.0);
-
-    let rows = (((area.bottom - area.top) / row_h) as i64).max(1);
-    // Lines shown above the current one.
-    let above = (rows - 1) / 2;
-    let top = area.top + ((area.bottom - area.top) - rows as f32 * row_h) * 0.5;
+    let ts = style.text_scale.clamp(0.85, 1.25);
+    let (size, gap) = if width >= ROOMY_W {
+        (T_DISPLAY * ts, 12.0)
+    } else {
+        (T_TITLE * ts, 8.0)
+    };
+    let row_h = size * LINE_H;
     let now = frame.line.map_or(-1, |i| i as i64);
-    let text_of = |i: i64| match usize::try_from(i) {
-        Ok(i) => lines
-            .get(i)
-            .map(|l| if l.text.is_empty() { NOTE } else { &l.text }),
-        // Before the first line.
-        Err(_) => (i == -1).then_some(NOTE),
+    let line = |i: i64| -> Option<Line> {
+        let text = match usize::try_from(i) {
+            Ok(i) => lines.get(i)?.text.as_str(),
+            // Before the first line.
+            Err(_) if i == -1 => "",
+            Err(_) => return None,
+        };
+        Line::new(surface, text, size, width, row_h)
     };
 
-    // SAFETY: drawing on the surface's device context inside the caller's frame; the clip is
-    // popped before returning.
-    unsafe {
-        surface
-            .d2d_ctx
-            .PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    }
-    // A line too long for one row takes two, and the lines under it move down.
-    let current = text_of(now).filter(|t| *t != NOTE).map(|text| {
-        Row {
-            surface,
-            text,
-            left: area.left,
-            top: 0.0,
-            width,
-            height: row_h,
-            wraps: false,
-            brush_key: style.dim,
+    // The line that sounds stands under one row of what was sung before it, or at the top when it
+    // would reach the faded end from there.
+    let under = row_h * 1.2;
+    let anchor = |height: f32| {
+        let top = area.top + row_h + gap;
+        if top + height.max(row_h * 2.0) <= area.bottom - under {
+            top
+        } else {
+            area.top
         }
-        .fitting(&big)
-    });
-    let wraps = current.is_some_and(|(_, fits)| !fits) && rows > 1;
-    for k in -(above + 1)..(rows - above) {
-        let Some(text) = text_of(now + k) else {
-            continue;
-        };
-        // How much of the "current line" look this row has.
-        let strong = match k {
+    };
+    let height = |i: i64| line(i).map_or(0.0, |l| l.height);
+    let (center, stand, shift) = match style.browse {
+        Some(at) => {
+            let center = at.max(0.0).floor();
+            let step = height(center as i64) + gap;
+            (center as i64, anchor(row_h), (center - at) * step)
+        }
+        None => {
+            let stand = anchor(height(now));
+            let from = if style.motion && e < 1.0 && now >= 0 {
+                let before = height(now - 1);
+                anchor(before) + before + gap - stand
+            } else {
+                0.0
+            };
+            (now, stand, (1.0 - e) * from)
+        }
+    };
+
+    let _fade = EdgeFade::push(surface, area, [stand - area.top, under], row_h);
+    let mut show = |i: i64, top: f32, l: &Line| {
+        // How much of the light of the current line this one has.
+        let strong = match i - now {
             0 => e,
-            -1 if style.motion => 1.0 - e,
+            -1 => 1.0 - e,
             _ => 0.0,
         };
-        // The last row is the one a wrapped line pushes out.
-        let last = rows - above - 1 - i64::from(wraps);
-        let shown = if k < -above {
-            1.0 - e
-        } else if k > last && k > 0 {
-            continue;
-        } else if k == last && k > 0 {
-            e
-        } else {
+        let rest = if style.browse.is_some() || style.hovered == usize::try_from(i).ok() {
             1.0
-        };
-        let depth = match k {
-            -1..=1 => 1.0,
-            _ => 0.6,
-        } * if k < 0 { 0.7 } else { 1.0 };
-        let below = if wraps && k > 0 { row_h } else { 0.0 };
-        let height = if wraps && k == 0 { 2.0 * row_h } else { row_h };
-        let row = Row {
-            surface,
-            text,
-            left: area.left,
-            top: top + row_h * (above + k) as f32 + below + rise,
-            width,
-            height,
-            wraps: wraps && k == 0,
-            brush_key: style.dim,
-        };
-        // Without motion a line has its final size at once and only its color changes.
-        if strong <= 0.01 && (style.motion || k != 0) {
-            row.draw(
-                small,
-                FontWeight::Regular,
-                style.dim,
-                shown * depth,
-                None,
-                1.0,
-            );
-            continue;
-        }
-        // One drawing that grows and brightens: two sizes on top of each other read as a double.
-        let (size, _) = row.fitting(&big);
-        let size = if wraps && k == 0 { big[1] } else { size };
-        let grown = if style.motion { strong } else { 1.0 };
-        let scale = small / size + (1.0 - small / size) * grown;
-        let weight = if grown > 0.5 {
-            FontWeight::SemiBold
         } else {
-            FontWeight::Regular
+            REST
         };
-        let alpha = shown * (depth + (1.0 - depth) * strong);
-        match frame.word.filter(|_| k == 0 && text != NOTE) {
-            Some(word) => {
-                row.draw(size, weight, style.dim, alpha, None, scale);
-                row.draw(
-                    size,
-                    weight,
-                    style.current,
-                    alpha * strong,
-                    Some(word),
-                    scale,
-                );
-            }
-            None => {
-                let color = mix(style.dim, style.current, strong);
-                row.draw(size, weight, color, alpha, None, scale);
-            }
+        let alpha = rest + (1.0 - rest) * strong;
+        let origin = D2D_POINT_2F {
+            x: area.left,
+            y: top,
+        };
+        let sung = frame.word.filter(|_| i == now && l.layout.is_some());
+        if let Some(word) = sung {
+            l.draw(surface, origin, style.dim, style.dim, alpha);
+            l.draw_sung(surface, origin, style.current, alpha * strong, word, size);
+        } else {
+            let color = mix(style.dim, style.current, strong);
+            l.draw(surface, origin, color, style.dim, alpha);
         }
+        let place = D2D_RECT_F {
+            left: area.left,
+            top: (top - gap * 0.5).max(area.top),
+            right: area.right,
+            bottom: (top + l.height + gap * 0.5).min(area.bottom),
+        };
+        if let (Ok(number), true) = (
+            usize::try_from(i),
+            l.layout.is_some() && place.bottom > place.top,
+        ) {
+            rows.push((place, number));
+        }
+    };
+    let mut top = stand + shift;
+    let mut i = center;
+    while top < area.bottom {
+        let Some(l) = line(i) else { break };
+        show(i, top, &l);
+        top += l.height + gap;
+        i += 1;
     }
-    unsafe { surface.d2d_ctx.PopAxisAlignedClip() };
+    let mut bottom = stand + shift - gap;
+    let mut i = center - 1;
+    while bottom > area.top {
+        let Some(l) = line(i) else { break };
+        show(i, bottom - l.height, &l);
+        bottom -= l.height + gap;
+        i -= 1;
+    }
     frame.next_change_ms
 }
 
-struct Row<'a> {
+/// Fades what is drawn at the top and the bottom of an area until it is dropped.
+struct EdgeFade<'a> {
     surface: &'a GfxSurface,
-    text: &'a str,
-    left: f32,
-    top: f32,
-    width: f32,
-    /// One row, or two for a wrapped line.
-    height: f32,
-    wraps: bool,
-    /// The cached brush every row borrows: fading colors must not fill the brush cache.
-    brush_key: D2D1_COLOR_F,
+    layers: Vec<D2D1_LAYER_PARAMETERS1>,
 }
 
-impl Row<'_> {
-    /// The largest size at which the line fits one row, and whether any does.
-    fn fitting(&self, sizes: &[f32; 3]) -> (f32, bool) {
-        sizes
-            .iter()
-            .copied()
-            .find(|&size| {
-                self.surface
-                    .create_font_ex(size, FontWeight::SemiBold, TextAlign::Center, false)
-                    .is_ok_and(|f| self.surface.measure_text_width(self.text, &f) <= self.width)
-            })
-            .map_or((sizes[2], false), |size| (size, true))
+impl<'a> EdgeFade<'a> {
+    fn push(
+        surface: &'a GfxSurface,
+        area: D2D_RECT_F,
+        [room, under]: [f32; 2],
+        row_h: f32,
+    ) -> Self {
+        let solid = D2D1_COLOR_F {
+            a: 1.0,
+            ..Default::default()
+        };
+        let clear = D2D1_COLOR_F::default();
+        // The row over the current line stays readable, and without one the current line itself; the
+        // last row may go further.
+        let over = row_h * if room > 0.0 { 0.5 } else { 0.15 };
+        let masks = [
+            surface.get_or_create_vertical_gradient(clear, solid, area.top, area.top + over),
+            surface.get_or_create_vertical_gradient(solid, clear, area.bottom - under, area.bottom),
+        ];
+        let mut layers = Vec::with_capacity(2);
+        for mask in masks {
+            // Without its mask an edge is cut instead of faded.
+            let brush: Option<ID2D1Brush> = mask.ok().map(Into::into);
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: area,
+                geometricMask: ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(brush),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            // SAFETY: inside the caller's frame; `drop` pops every layer pushed here.
+            unsafe { surface.d2d_ctx.PushLayer(&params, None) };
+            layers.push(params);
+        }
+        Self { surface, layers }
+    }
+}
+
+impl Drop for EdgeFade<'_> {
+    fn drop(&mut self) {
+        for layer in &mut self.layers {
+            // SAFETY: one pop for every push; the brush is released once, after its layer is gone.
+            unsafe {
+                self.surface.d2d_ctx.PopLayer();
+                ManuallyDrop::drop(&mut layer.opacityBrush);
+            }
+        }
+    }
+}
+
+/// One line of the song, wrapped to the width of the list.
+struct Line {
+    /// `None` for a gap without words, which shows three dots.
+    layout: Option<IDWriteTextLayout>,
+    rtl: bool,
+    width: f32,
+    height: f32,
+}
+
+impl Line {
+    fn new(surface: &GfxSurface, text: &str, size: f32, width: f32, row_h: f32) -> Option<Self> {
+        let rtl = reads_right_to_left(text);
+        if text.is_empty() {
+            return Some(Self {
+                layout: None,
+                rtl,
+                width,
+                height: row_h,
+            });
+        }
+        let font = surface
+            .create_font_ex(size, FontWeight::Bold, TextAlign::Leading, rtl)
+            .ok()?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let layout = surface
+            .create_text_layout(&wide, &font, width, row_h * MAX_ROWS)
+            .ok()?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: calls on a layout this function owns; `metrics` is a local.
+        unsafe {
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
+            layout
+                .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)
+                .ok()?;
+            layout.GetMetrics(&mut metrics).ok()?;
+        }
+        Some(Self {
+            layout: Some(layout),
+            rtl,
+            width,
+            height: metrics.height.max(row_h),
+        })
     }
 
-    /// With `sung`, only the part of the line that has been sung is drawn. `scale` shrinks the
-    /// text about its centre.
+    /// `key` names the cached brush that every line borrows: fading colors must not fill the cache.
     fn draw(
         &self,
-        size: f32,
-        weight: FontWeight,
+        surface: &GfxSurface,
+        origin: D2D_POINT_2F,
+        color: D2D1_COLOR_F,
+        key: D2D1_COLOR_F,
+        alpha: f32,
+    ) {
+        let Ok(brush) = surface.get_or_create_brush(key) else {
+            return;
+        };
+        let ctx = &surface.d2d_ctx;
+        // SAFETY: inside the caller's frame; the brush is cached and shared, so it is put back.
+        unsafe {
+            brush.SetColor(&color);
+            brush.SetOpacity(alpha);
+            if let Some(layout) = &self.layout {
+                ctx.DrawTextLayout(origin, layout, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            } else {
+                let r = self.height * 0.11;
+                for dot in 0..3 {
+                    let point = D2D_POINT_2F {
+                        x: origin.x + r + dot as f32 * r * 3.6,
+                        y: origin.y + self.height * 0.5,
+                    };
+                    let dot = D2D1_ELLIPSE {
+                        point,
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    ctx.FillEllipse(&dot, &brush);
+                }
+            }
+            brush.SetColor(&key);
+            brush.SetOpacity(1.0);
+        }
+    }
+
+    /// The sung part over the dim line. The light has a soft front, so it never cuts a letter.
+    fn draw_sung(
+        &self,
+        surface: &GfxSurface,
+        origin: D2D_POINT_2F,
         color: D2D1_COLOR_F,
         alpha: f32,
-        sung: Option<SungWord>,
-        scale: f32,
+        word: SungWord,
+        size: f32,
     ) {
-        if alpha <= 0.01 || sung.is_some_and(|w| w.to == 0) {
+        let Some(layout) = self.layout.as_ref().filter(|_| word.to > 0) else {
             return;
-        }
-        let rtl = reads_right_to_left(self.text);
-        let (Ok(font), Ok(brush)) = (
-            self.surface
-                .create_font_ex(size, weight, TextAlign::Center, rtl),
-            self.surface.get_or_create_brush(self.brush_key),
+        };
+        let at = |position: u32, trailing: bool| {
+            let (mut x, mut y) = (0.0, 0.0);
+            let mut metrics = DWRITE_HIT_TEST_METRICS::default();
+            // SAFETY: a call on a live layout with locals to write to.
+            unsafe { layout.HitTestTextPosition(position, trailing, &mut x, &mut y, &mut metrics) }
+                .is_ok()
+                .then_some((x, metrics.top, metrics.height))
+        };
+        let (Some(from), Some(to)) = (at(word.from, false), at(word.to - 1, true)) else {
+            return;
+        };
+        // A word that starts a new row fills from where that row's reading begins.
+        let start = if from.1 == to.1 {
+            from.0
+        } else if self.rtl {
+            self.width
+        } else {
+            0.0
+        };
+        let front = origin.x + start + (to.0 - start) * word.progress;
+        // The soft part runs ahead of the voice only inside the word.
+        let soft = size * if self.rtl { -1.0 } else { 1.0 } * (1.0 - word.progress).max(0.02);
+        // One cached brush for every line: its ends move, not its stops.
+        let Ok(light) = surface.get_or_create_horizontal_gradient(
+            color,
+            color_with_alpha(color, 0.0),
+            0.0,
+            1.0,
         ) else {
             return;
         };
-        let wide: Vec<u16> = self.text.encode_utf16().collect();
-        let Ok(layout) = self
-            .surface
-            .create_text_layout(&wide, &font, self.width, self.height)
-        else {
-            return;
+        let row = |top: f32, bottom: f32| D2D_RECT_F {
+            left: origin.x,
+            top: origin.y + top,
+            right: origin.x + self.width,
+            bottom: origin.y + bottom,
         };
-        let ctx = &self.surface.d2d_ctx;
-        let origin = D2D_POINT_2F {
-            x: self.left,
-            y: self.top,
-        };
-        // SAFETY: the layout and the brush live through these calls on the UI thread; the
-        // transform is put back and every clip popped before returning.
-        unsafe {
-            if self.wraps && layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).is_err() {
-                return;
-            }
-            // Where the fill is: above this line everything is sung, on it up to the edge.
-            let mut clips = [None, None];
-            if let Some(word) = sung {
-                let at = |position: u32, trailing: bool| {
-                    let (mut x, mut y) = (0.0, 0.0);
-                    let mut metrics = DWRITE_HIT_TEST_METRICS::default();
-                    layout
-                        .HitTestTextPosition(position, trailing, &mut x, &mut y, &mut metrics)
-                        .is_ok()
-                        .then_some((x, metrics.top, metrics.height))
-                };
-                let (Some(from), Some(to)) = (at(word.from, false), at(word.to - 1, true)) else {
-                    return;
-                };
-                // A word that starts a new line fills from where that line's reading begins.
-                let start = if from.1 == to.1 {
-                    from.0
-                } else if rtl {
-                    self.width
-                } else {
-                    0.0
-                };
-                let edge = self.left + start + (to.0 - start) * word.progress;
-                let line_top = self.top + to.1;
-                let right_edge = self.left + self.width;
-                let (left, right) = if rtl {
-                    (edge, right_edge)
-                } else {
-                    (self.left, edge)
-                };
-                // A centred line does not start at 0: compare with where the first one does.
-                let wrapped_below = at(0, false).is_some_and(|first| to.1 > first.1 + 1.0);
-                clips = [
-                    wrapped_below.then_some(D2D_RECT_F {
-                        left: self.left,
-                        top: self.top,
-                        right: right_edge,
-                        bottom: line_top,
-                    }),
-                    Some(D2D_RECT_F {
-                        left,
-                        top: line_top,
-                        right,
-                        bottom: line_top + to.2,
-                    }),
-                ];
-            }
-            let mut old = Matrix3x2::identity();
-            ctx.GetTransform(&mut old);
-            if scale < 0.999 {
-                let (cx, cy) = (self.left + self.width * 0.5, self.top + self.height * 0.5);
-                let shrink = Matrix3x2 {
-                    M11: scale,
-                    M12: 0.0,
-                    M21: 0.0,
-                    M22: scale,
-                    M31: cx * (1.0 - scale),
-                    M32: cy * (1.0 - scale),
-                };
-                ctx.SetTransform(&(shrink * old));
-            }
-            brush.SetColor(&color);
-            brush.SetOpacity(alpha);
-            let text = || {
-                ctx.DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        let far = origin.x
+            + if self.rtl {
+                -self.width
+            } else {
+                self.width * 2.0
             };
-            if sung.is_none() {
-                text();
+        // SAFETY: inside the caller's frame; the clip is popped and the shared brush put back.
+        unsafe {
+            light.SetOpacity(alpha);
+            // Rows over the one being sung are lit whole.
+            if to.1 > 1.0 {
+                fill_clipped(
+                    surface,
+                    layout,
+                    origin,
+                    &light,
+                    row(0.0, to.1),
+                    far,
+                    far + soft,
+                );
             }
-            for clip in clips.iter().flatten() {
-                ctx.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                text();
-                ctx.PopAxisAlignedClip();
-            }
-            // The brush is cached and shared.
-            brush.SetColor(&self.brush_key);
-            brush.SetOpacity(1.0);
-            ctx.SetTransform(&old);
+            let edge = row(to.1, to.1 + to.2);
+            fill_clipped(surface, layout, origin, &light, edge, front, front + soft);
+            light.SetOpacity(1.0);
+            light.SetStartPoint(D2D_POINT_2F { x: 0.0, y: 0.0 });
+            light.SetEndPoint(D2D_POINT_2F { x: 1.0, y: 0.0 });
         }
     }
+}
+
+/// # Safety
+/// Call between `BeginDraw` and `EndDraw` of `surface`.
+unsafe fn fill_clipped(
+    surface: &GfxSurface,
+    layout: &IDWriteTextLayout,
+    origin: D2D_POINT_2F,
+    light: &ID2D1LinearGradientBrush,
+    clip: D2D_RECT_F,
+    from: f32,
+    to: f32,
+) {
+    light.SetStartPoint(D2D_POINT_2F { x: from, y: 0.0 });
+    light.SetEndPoint(D2D_POINT_2F { x: to, y: 0.0 });
+    let ctx = &surface.d2d_ctx;
+    ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    ctx.DrawTextLayout(origin, layout, light, D2D1_DRAW_TEXT_OPTIONS_NONE);
+    ctx.PopAxisAlignedClip();
 }
 
 fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {

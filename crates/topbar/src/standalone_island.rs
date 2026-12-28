@@ -37,14 +37,15 @@ use crate::island_common::{
 };
 use crate::island_drop::{IslandDropCallbacks, IslandDropTarget};
 use crate::island_mixer::{self, Mixer, MixerStyle};
+use crate::island_notice::{Notice, NoticeStrip};
 use crate::island_notifications::{self, Inbox, InboxHit, InboxStyle};
+use crate::lyrics_card::{LyricsBrowse, LYRICS_CARD_H};
 use crate::notch_island::cam_probe_due;
 use crate::notch_island::{
     connected_chips, draw_flat_transfer_strip, draw_inline_bt_card, draw_inline_level_card,
-    draw_inline_power_card, draw_island_compact_header, draw_layout_inline_badge, format_clock_hm,
-    format_localized_date, island_lyrics, island_page_dots_rect, live_media_position_ms,
-    media_artist_display, media_position_anchor, source_badge, HeaderBell, HeaderFocus, IslandTab,
-    NotchHitAction, LYRICS_EXTRA_H, LYRICS_STAGE_H, WAVE_STAGE_H,
+    draw_inline_power_card, draw_island_header, draw_layout_inline_badge, format_clock_hm,
+    format_localized_date, glyph_tip, island_lyrics, media_artist_display, source_badge,
+    IslandHeader, IslandTab, NotchHitAction, WAVE_STAGE_H,
 };
 use glass_core::config::LogLevel;
 use glass_core::logging::{log_msg, log_once};
@@ -54,13 +55,12 @@ use glass_core::{
 };
 use glass_gfx::{
     color_with_alpha, contrast_ratio, contrasting_text_on, draw_beat_reactive_rim_duo_intensity,
-    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_lyrics, draw_specular_rim,
+    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_specular_rim,
     draw_synchronized_soundwave, draw_vec_music_note, draw_vec_progress_ring, draw_vec_timer,
-    draw_vec_transfer_arrow, lyric_wake_ms, monitor_from_cursor, os_backdrop_tier,
-    pulse_velocity_for_peak, relative_luminance, resolve_visualizer_duo_colors,
-    show_glass_popover_themed_rtl, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    IconBitmap, LyricsStyle, OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
-    TextAlign, CARD_PULSE_PEAK_DELTA, REDUCED_MOTION_FADE_MS,
+    draw_vec_transfer_arrow, monitor_from_cursor, os_backdrop_tier, pulse_velocity_for_peak,
+    relative_luminance, resolve_visualizer_duo_colors, show_glass_popover_themed_rtl, DesignTokens,
+    FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, OsBackdropTier, PopoverAnchor,
+    PopoverEntry, RoundedBlurBackdrop, TextAlign, CARD_PULSE_PEAK_DELTA, REDUCED_MOTION_FADE_MS,
 };
 use glass_gfx::{monitor_from_point, MonitorBounds};
 use glass_gfx::{ControlLight, HoverFade};
@@ -80,11 +80,11 @@ use glass_win_shell::enumerate_monitors;
 use glass_win_shell::{
     audio_viz_frame, audio_viz_is_quiet, audio_viz_set_client, cached_mic_muted,
     control_media_session_async, control_media_session_async_notify, copy_files_to_clipboard_hdrop,
-    extract_icon_from_path, focus_media_source_window, format_media_duration, get_battery_info,
+    extract_icon_from_path, focus_media_source_window, get_battery_info,
     is_camera_event_driven_live, is_camera_in_use, is_foreground_window_maximized_on,
     open_windows_notification_center, pick_next_media_source, poke_active_media_session_monitor,
     query_primary_media_with_artwork, sample_viz_bars, seek_media_session, start_native_file_drag,
-    toggle_master_mic_mute_returning, LocalDateTime, LyricsState, MediaControlCmd, MediaRepeatMode,
+    toggle_master_mic_mute_returning, LocalDateTime, MediaControlCmd, MediaRepeatMode,
     MediaThumbnail, MediaTrackInfo, VIZ_CLIENT_ISLAND,
 };
 use std::cell::{Cell, RefCell};
@@ -121,7 +121,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use wndproc::standalone_wnd_proc;
 
 const CANVAS_W_DIP: f32 = 448.0;
-const CANVAS_H_DIP: f32 = 356.0;
+const CANVAS_H_DIP: f32 = crate::notch_island::NOTCH_MAX_EXT_DIP + 4.0;
 const REST_H_DIP: f32 = 36.0;
 const REST_R_DIP: f32 = 18.0;
 const PEEK_R_DIP: f32 = 22.0;
@@ -465,10 +465,9 @@ struct StandaloneState {
     surface: Option<Rc<GfxSurface>>,
     config: AppConfig,
     island_cfg: GlassIslandConfig,
-    /// The island's own choice of page while lyrics are on.
-    wave_page: bool,
-    /// Where a wheel notch turns the page, as last drawn.
-    pages_zone: D2D_RECT_F,
+    /// The lyrics view takes the whole card.
+    lyrics_big: bool,
+    browse: LyricsBrowse,
     tokens: DesignTokens,
     mon_dpi: f32,
     eff_dpi: f32,
@@ -543,6 +542,7 @@ struct StandaloneState {
     mon_rect: RECT,
     revert_at: Option<Instant>,
     notes: IslandNoteQueue,
+    notice: NoticeStrip,
     inbox: Inbox,
     mixer: Mixer,
     hover_leave_at: Option<Instant>,
@@ -584,12 +584,12 @@ impl StandaloneState {
                 self.inbox.rewind();
                 // The list shows everything that was waiting.
                 self.notes.clear();
+                self.notice.hide_app();
             } else if tab == IslandTab::Mixer {
                 self.mixer.rewind();
                 island_mixer::refresh();
-            } else {
-                self.tab_indicator_s.set_target(tab.index() as f32);
             }
+            self.tab_indicator_s.set_target(tab.index() as f32);
             self.tab_fade_s.config = glass_gfx::paced_spring(SpringConfig::MACOS_FADE);
             self.tab_fade_s.snap(0.0);
             self.tab_fade_s.set_target(1.0);
@@ -779,6 +779,7 @@ impl StandaloneState {
             active |= self.layout_pill_s.step(dt);
             active |= self.transfer_progress_s.step(dt);
             active |= self.level_s.step(dt);
+            active |= self.notice.step(dt);
             active |= self.retract_s.step(dt);
             active |= self.inbox.scroll.step(dt);
             active |= self.mixer.scroll.step(dt);
@@ -793,6 +794,7 @@ impl StandaloneState {
             self.transfer_progress_s
                 .snap(self.transfer_progress_s.target);
             self.level_s.snap(self.level_s.target);
+            self.notice.snap();
             self.retract_s.snap(self.retract_s.target);
             self.inbox.scroll.snap(self.inbox.scroll.target);
             self.mixer.scroll.snap(self.mixer.scroll.target);
@@ -807,6 +809,7 @@ impl StandaloneState {
                 active = true;
             }
         }
+        active |= self.browse.step(dt, self.tokens.motion.enabled);
         let eq_changed = self.step_eq(dt);
         let eq_active = self.eq_needs_frames();
         self.moving = active || lit;
@@ -873,19 +876,22 @@ impl StandaloneState {
         matches!(self.view, IslandView::Expanded) && self.active_tab == IslandTab::Mixer
     }
 
-    /// The wheel moves whichever list is open.
-    fn lyrics_page(&self) -> bool {
-        self.config.media.lyrics_enabled && !self.wave_page
-    }
-
-    fn turn_page(&mut self) {
-        self.wave_page = !self.wave_page;
+    /// Opens or closes the view that shows nothing but the lyrics.
+    pub(crate) fn toggle_lyrics_card(&mut self) {
+        self.lyrics_big = !self.lyrics_big;
+        self.browse = LyricsBrowse::default();
+        self.tab_fade_s.config = glass_gfx::paced_spring(SpringConfig::MACOS_FADE);
+        self.tab_fade_s.snap(0.0);
+        self.tab_fade_s.set_target(1.0);
         self.retarget();
-        self.last_frame = Instant::now();
-        self.animating = self.tokens.motion.enabled;
-        self.render();
     }
 
+    /// Lyrics take the whole Home tab while a track is there.
+    pub(crate) fn lyrics_card(&self) -> bool {
+        self.lyrics_big && self.config.media.lyrics_enabled && self.active_tab == IslandTab::Home
+    }
+
+    /// The wheel moves whichever list is open.
     fn scroll_list(&mut self, notches: i32) {
         if !matches!(self.view, IslandView::Expanded) {
             return;
@@ -894,6 +900,7 @@ impl StandaloneState {
         let moved = match self.active_tab {
             IslandTab::Notifications => self.inbox.scroll_notches(notches, animate),
             IslandTab::Mixer => self.mixer.scroll_notches(notches, animate),
+            IslandTab::Home if self.lyrics_card() => self.browse.scroll_notches(notches, animate),
             _ => false,
         };
         if moved {
@@ -1001,7 +1008,6 @@ impl StandaloneState {
         let surface: &GfxSurface = &surface_rc;
         self.hit_rects.clear();
         self.seek_bar_rect = None;
-        self.pages_zone = D2D_RECT_F::default();
 
         let lang = glass_win_shell::detect_os_lang(&self.config.general.language);
         let rtl = lang.is_rtl();
@@ -1388,6 +1394,9 @@ impl StandaloneState {
             ret_op,
             self.tokens.dark,
         );
+        if self.browse.is_returning() {
+            self.request_repaint();
+        }
         if let Some(ms) = self.lyric_wake.take() {
             unsafe {
                 // Without the timer the line waits for the next repaint of the island.
@@ -1579,8 +1588,8 @@ impl StandaloneIslandController {
                 surface: None,
                 config,
                 island_cfg,
-                wave_page: false,
-                pages_zone: D2D_RECT_F::default(),
+                lyrics_big: false,
+                browse: LyricsBrowse::default(),
                 tokens,
                 mon_dpi: mon.dpi,
                 eff_dpi,
@@ -1652,6 +1661,7 @@ impl StandaloneIslandController {
                 mon_rect: mon.work_rect,
                 revert_at: None,
                 notes: IslandNoteQueue::default(),
+                notice: NoticeStrip::default(),
                 inbox: Inbox::default(),
                 mixer: Mixer::default(),
                 hover_leave_at: None,

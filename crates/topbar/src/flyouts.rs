@@ -26,7 +26,7 @@ use glass_gfx::ControlLight;
 use glass_gfx::{
     brush_ink, clamp_popup_rect_in_work_area, color_with_alpha, compact_slider_value_at,
     dpi_from_wm_dpichanged, draw_beat_reactive_rim_duo_intensity, draw_compact_precision_slider,
-    draw_device_glyph, draw_frost_edge, draw_inset_row_divider, draw_lyrics, draw_specular_rim,
+    draw_device_glyph, draw_frost_edge, draw_inset_row_divider, draw_specular_rim,
     draw_synchronized_soundwave, draw_vec_balance, draw_vec_bluetooth_ex, draw_vec_bolt,
     draw_vec_check, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_chevron_vertical,
     draw_vec_close_x, draw_vec_coffee, draw_vec_display, draw_vec_ethernet, draw_vec_gear,
@@ -34,11 +34,10 @@ use glass_gfx::{
     draw_vec_media_prev, draw_vec_mic, draw_vec_moon, draw_vec_music_note, draw_vec_output_device,
     draw_vec_projection_mode, draw_vec_pulse, draw_vec_refresh, draw_vec_repeat, draw_vec_shuffle,
     draw_vec_speaker, draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme, draw_vec_wifi_strength,
-    force_foreground_window, lyric_wake_ms, monitor_from_point, os_backdrop_tier,
-    resolve_visualizer_duo_colors, show_glass_popover_themed_rtl, ActiveModalGuard, ControlAnims,
-    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, LyricsStyle,
-    OsBackdropTier, PopoverAnchor, PopoverEntry, PopupAlignX, PopupAlignY, RoundedBlurBackdrop,
-    TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
+    force_foreground_window, monitor_from_point, os_backdrop_tier, resolve_visualizer_duo_colors,
+    show_glass_popover_themed_rtl, ActiveModalGuard, ControlAnims, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry,
+    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use glass_powertools::{
     emit_bluetooth_status, emit_system_status_with_tone, get_ddc_brightness_state,
@@ -59,7 +58,7 @@ use glass_win_shell::{
     is_wifi_cache_initialized, latest_notifications_snapshot, list_app_audio_sessions,
     list_audio_input_devices, list_audio_output_devices, list_bluetooth_devices_cancelable,
     list_hidden_tray_windows, list_installed_keyboard_layouts, list_power_plans,
-    list_spatial_audio_options, localized_month_name, lyrics_for, night_light_strength_to_kelvin,
+    list_spatial_audio_options, localized_month_name, night_light_strength_to_kelvin,
     open_battery_settings, open_emoji_picker, open_focus_assist, open_hdr_settings,
     open_keyboard_settings, open_location_privacy_settings, open_night_light,
     open_notification_target, open_osk, open_windows_notification_center,
@@ -78,10 +77,10 @@ use glass_win_shell::{
     AudioOutputDevice, BatteryDetails, BtConnectionState, BtDeviceInfo, BtDeviceType,
     CapturedNotification, ComApartmentGuard, DisplayModeInfo, DisplayTopology,
     EnergySaverToggleOutcome, HapticCue, HiddenTrayApp, KeyboardLayoutEntry, LocalDateTime,
-    LyricsState, MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaTrackInfo,
-    MicrophoneUsageState, NotificationBridgeStatus, PowerMode, PowerPlanEntry, SpatialAudioOption,
-    TrayAppIcon, TrayIconKey, TrayMouseEvent, WifiConnectError, WifiNetwork, WifiScanOutcome,
-    WifiStatus, WinXAction, VIZ_CLIENT_FLYOUT,
+    MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaTrackInfo, MicrophoneUsageState,
+    NotificationBridgeStatus, PowerMode, PowerPlanEntry, SpatialAudioOption, TrayAppIcon,
+    TrayIconKey, TrayMouseEvent, WifiConnectError, WifiNetwork, WifiScanOutcome, WifiStatus,
+    WinXAction, VIZ_CLIENT_FLYOUT,
 };
 pub use layout::calendar_month_layout;
 use layout::{
@@ -185,23 +184,41 @@ pub(crate) fn emit_shell_notice_with_tone(
     );
 }
 
-/// Rows of lyrics in the opened player, and the room they need above the seek bar.
-const MEDIA_LYRICS_H: f32 = 5.0 * glass_gfx::LYRIC_ROW_H;
-const MEDIA_LYRICS_OFFSET_DIP: f32 = MEDIA_LYRICS_H + 6.0;
+/// The room the lyrics need above the seek bar of the opened player.
+const MEDIA_LYRICS_OFFSET_DIP: f32 = crate::lyrics_card::STAGE_H + 8.0;
 
-/// The page dots on the right edge, beside the titles: the player, and the lyrics. They stand
-/// at the same height on both pages, so a second click goes back.
-fn media_page_dots_rect(width: f32, art_top: f32) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: width - 16.0,
-        top: art_top + 14.0,
-        right: width - 1.0,
-        bottom: art_top + 46.0,
+/// What the lyrics of the opened player remember between two frames.
+#[derive(Default)]
+struct PlayerLyrics {
+    browse: crate::lyrics_card::LyricsBrowse,
+    /// Every line on screen a click can play from, and its second.
+    rows: Vec<(D2D_RECT_F, u32)>,
+    hovered: Option<u32>,
+}
+
+impl PlayerLyrics {
+    fn line_at(&self, x: f32, y: f32) -> Option<u32> {
+        self.rows
+            .iter()
+            .find(|(r, _)| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+            .map(|row| row.1)
     }
 }
 
-fn media_page_dots_hit(width: f32, art_top: f32, x: f32, y: f32) -> bool {
-    let r = media_page_dots_rect(width, art_top);
+/// The button at the far end of the titles that opens the lyrics, and in the same place closes them.
+fn media_lyrics_button_rect(width: f32, art_top: f32) -> D2D_RECT_F {
+    let side = crate::lyrics_card::LYRICS_BUTTON;
+    let top = art_top + (56.0 - side) * 0.5;
+    D2D_RECT_F {
+        left: width - 14.0 - side,
+        top,
+        right: width - 14.0,
+        bottom: top + side,
+    }
+}
+
+fn media_lyrics_button_hit(width: f32, art_top: f32, x: f32, y: f32) -> bool {
+    let r = media_lyrics_button_rect(width, art_top);
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
@@ -683,6 +700,7 @@ struct FlyoutState {
     outcome: FlyoutOutcome,
     /// Wall time until the lyrics on screen change.
     lyric_wake: Cell<Option<u32>>,
+    player_lyrics: RefCell<PlayerLyrics>,
     /// Theme picked inside the flyout; handed to the TopBar once the `FLYOUT` borrow ends.
     pending_theme: Option<bool>,
     /// Bluetooth device being renamed and the text typed so far.
@@ -1410,8 +1428,8 @@ impl FlyoutState {
         self.sync_window_and_backdrop(self.win_y_px, SWP_NOACTIVATE, true);
     }
 
-    /// The player and the lyrics are two pages; the choice is remembered.
-    fn turn_lyrics_page(&mut self) {
+    /// Opens or closes the lyrics in the player; the choice is remembered.
+    fn toggle_lyrics(&mut self) {
         let FlyoutKind::Media {
             ref sessions,
             viz_enabled,
@@ -1425,19 +1443,17 @@ impl FlyoutState {
         let on = *lyrics_on;
         let height = media_flyout_height_dip(sessions.len() > 1, viz_enabled, on);
         self.outcome = FlyoutOutcome::LyricsInPlayer(on);
+        self.player_lyrics.take();
         self.resize_height_dip(height);
         self.sync_media_viz_runtime();
         self.render();
     }
 
-    /// Whether a wheel notch here turns the player's page: over the titles and the words, above
-    /// the seek bar, so that the wheel over the rest keeps changing the volume.
-    fn wheel_is_over_pages(&self, lparam: LPARAM) -> bool {
+    /// The wheel over the words reads elsewhere in the song; over the rest it changes the volume.
+    fn wheel_is_over_lyrics(&self, lparam: LPARAM) -> bool {
         let FlyoutKind::Media {
             ref sessions,
-            viz_enabled,
-            lyrics_on,
-            lyrics,
+            lyrics_on: true,
             ..
         } = self.kind
         else {
@@ -1448,15 +1464,12 @@ impl FlyoutState {
             y: i32::from((lparam.0 >> 16) as u16 as i16),
         };
         // SAFETY: the flyout window belongs to this thread; `pt` is a local.
-        if !lyrics.enabled
-            || !unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt) }
-                .as_bool()
-        {
+        if !unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt) }.as_bool() {
             return false;
         }
         let y = pt.y as f32 * 96.0 / self.dpi;
-        let art_top = 16.0 + if sessions.len() > 1 { 34.0 } else { 0.0 };
-        y >= art_top && y < art_top + 60.0 + media_viz_offset(viz_enabled, lyrics_on)
+        let top = 16.0 + if sessions.len() > 1 { 34.0 } else { 0.0 } + 60.0;
+        (top..top + MEDIA_LYRICS_OFFSET_DIP).contains(&y)
     }
 
     fn resize_height_dip(&mut self, next_h_dip: f32) {
@@ -2408,8 +2421,13 @@ impl FlyoutState {
                 ref mut viz_bars,
                 ref mut viz_phase,
                 ref mut viz_pulse,
+                lyrics_on,
                 ..
             } => {
+                if *lyrics_on {
+                    let mut words = self.player_lyrics.borrow_mut();
+                    still |= words.browse.step(dt, motion.enabled);
+                }
                 let sel = (*selected).min(sessions.len().saturating_sub(1));
                 let sel_playing = sessions
                     .get(sel)
@@ -3374,10 +3392,13 @@ mod tests {
             false,
             true,
         );
-        // 1 artwork/title card + the page dots + 5 transport buttons (Shuffle, Prev, Play, Next, Repeat) + mute
+        // 1 artwork/title card + the lyrics button + 5 transport buttons (Shuffle, Prev, Play, Next, Repeat) + mute
         assert_eq!(rects.len(), 8);
-        // The page dots stand in the margin, clear of the titles.
-        assert!(rects[1].left >= 344.0 - 16.0 && rects[1].right <= 344.0);
+        // The lyrics button keeps the margin and stands in the middle of the titles.
+        assert_eq!(
+            (rects[1].right, rects[1].top + rects[1].bottom),
+            (330.0, 88.0)
+        );
         assert!((rects[0].top - 16.0).abs() < 0.01);
         let cy = 16.0 + 100.0;
         let cx = 172.0;

@@ -19,7 +19,6 @@ impl StandaloneState {
             glass_idle,
             fg_secondary,
             fg_primary,
-            ts,
             rtl,
             lang,
             surface,
@@ -35,58 +34,40 @@ impl StandaloneState {
             right: pill.right - 16.0,
             bottom: pill.bottom - 12.0,
         };
+        let (c, strip) = self.notice.split(c, self.is_bottom());
+        self.with_tab_state(|island, state, hits| {
+            island.notice.draw(paint, strip, &island.notes, state, hits)
+        });
+        if let Some(m) = media_live.as_ref().filter(|_| self.lyrics_card()) {
+            self.render_lyrics_card(paint, c, seek_track, m);
+            return;
+        }
         let mic_muted = cached_mic_muted().unwrap_or(false);
         let has_dev_dot = self.bt_devices.iter().any(|d| d.connected)
             || timer_live.is_some()
             || (self.island_cfg.show_transfers && self.transfer_snap.is_some());
-        let tab_light = [0, 1, 2].map(|i| self.hover_fade.level(NotchHitAction::SelectTab(i)));
-        let bell_light = self.light(NotchHitAction::SelectTab(IslandTab::Notifications.index()));
         let hdr_r = D2D_RECT_F {
             bottom: (c.top + 28.0).min(c.bottom),
             ..c
         };
-        let mixer_tab = NotchHitAction::SelectTab(IslandTab::Mixer.index());
-        let (tab_rects, mic_btn_r, mixer_r, focus_r, bell_r) = draw_island_compact_header(
-            surface,
-            hdr_r,
-            self.active_tab,
-            self.tab_indicator_s.value,
-            tab_light,
-            self.shelf_items.len(),
-            has_dev_dot,
+        let header = IslandHeader {
+            active_tab: self.active_tab,
+            indicator: self.tab_indicator_s.value,
+            shelf_count: self.shelf_items.len(),
+            devices_dot: has_dev_dot,
+            unread: self
+                .island_cfg
+                .show_notifications
+                .then(island_notifications::unread_count),
+            focus: self
+                .island_cfg
+                .show_timers
+                .then(glass_powertools::focus_timer_active),
             mic_muted,
-            self.light(NotchHitAction::ToggleMicMute),
-            self.light(mixer_tab),
-            self.island_cfg.show_timers.then(|| HeaderFocus {
-                active: glass_powertools::focus_timer_active(),
-                light: self.light(NotchHitAction::ToggleFocus),
-            }),
-            self.island_cfg.show_notifications.then(|| HeaderBell {
-                unread: island_notifications::unread_count(),
-                light: bell_light,
-            }),
-            lang,
-            tokens,
-            fg_primary,
-            fg_secondary,
-            rtl,
-            ts,
-        );
-        for (i, r) in tab_rects.into_iter().enumerate() {
-            let act = NotchHitAction::SelectTab(i);
-            self.light(act).draw_glint(surface, r, 11.0, tokens, 1.0);
-            self.hit_rects.push((r, act));
-        }
-        self.hit_rects
-            .push((mic_btn_r, NotchHitAction::ToggleMicMute));
-        self.hit_rects.push((mixer_r, mixer_tab));
-        if let Some(r) = focus_r {
-            self.hit_rects.push((r, NotchHitAction::ToggleFocus));
-        }
-        if let Some(r) = bell_r {
-            let bell = IslandTab::Notifications.index();
-            self.hit_rects.push((r, NotchHitAction::SelectTab(bell)));
-        }
+        };
+        self.with_tab_state(|_, state, hits| {
+            draw_island_header(paint, hdr_r, &header, state, hits)
+        });
 
         let body_top = hdr_r.bottom + 12.0;
         let body_r = D2D_RECT_F {

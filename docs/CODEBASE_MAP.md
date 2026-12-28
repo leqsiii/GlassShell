@@ -63,6 +63,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 | `glass-mouse-hook` | `WH_MOUSE_LL` outside-click hook for transient modals (`gfx/popover.rs`), while at least one modal is open |
 | `glass-menu-keys` | `WH_KEYBOARD_LL` of a menu that leaves the active app active (`gfx/popover.rs`), while it is open |
 | `glass-grab-move` | `WH_MOUSE_LL` of Alt+drag (`powertools/src/grab_move.rs`), only with the option on |
+| `glass-cursor-blur` | motion blur of the pointer (`powertools/src/cursor_blur.rs`), only with the option on; sleeps while the mouse rests, one frame per refresh while it moves; a 50 ms timer only while a program of the administrator is in front |
 | `glass-flyout-ops`, `glass-open-recent` | short flyout clicks, one after another; opening a recent file |
 
 Results return to the UI thread through `PostMessageW(WM_APP_*)`.
@@ -115,8 +116,8 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 | TopBar (+ notch blur) | `topbar/bar.rs` + `bar/{render,frame,edit_mode,menus,clicks,create,controller,window_proc}.rs` | `TopBarController`; logo menu |
 | Glass Island in TopBar | `topbar/notch_island.rs` + `notch_island/*.rs` (views, `events`, `input`, `inline`, `header`, `parts`, `palette`), `island_drop.rs` | `NotchIsland` (drawn inside the bar) |
 | Standalone Island | `topbar/standalone_island.rs` + `standalone_island/*.rs` (views, `events`, `input`, `placement`, `wndproc`) | `StandaloneIslandController`; created in `app/main.rs` |
-| Shared by both Islands: tabs (devices, shelf), player buttons, quick actions; lists (notifications, app volume) | `topbar/{island_tabs,island_common}.rs`; `topbar/{island_notifications,island_mixer}.rs` | `draw_*_tab`, `IslandPaint`; `Inbox`, `Mixer` |
-| Focus round of the Island; song lyrics of the Island, the player and the music widget | `powertools/src/focus_timer.rs`; `win_shell/src/lyrics.rs`, `core/src/lyrics.rs`, `gfx/src/lyrics_view.rs` | `toggle_focus_timer`; `lyrics_for`, `draw_lyrics` |
+| Shared by both Islands: header (pages, focus and microphone switches, tooltips), tabs (devices, shelf), seek row, player buttons, quick actions; notices inside the open Island; lists (notifications, app volume) | `topbar/{notch_island/header,island_tabs,island_common}.rs`; `topbar/island_notice.rs`; `topbar/{island_notifications,island_mixer}.rs` | `draw_island_header`, `draw_*_tab`, `IslandPaint`; `NoticeStrip`; `Inbox`, `Mixer` |
+| Focus round of the Island; song lyrics of the Island, the player and the music widget | `powertools/src/focus_timer.rs`; `win_shell/src/lyrics.rs`, `core/src/lyrics.rs`, `gfx/src/lyrics_view.rs`; lines, wheel and clicks of the Islands and the player: `topbar/src/lyrics_card.rs`; the widget: `widgets/src/media_card.rs` | `toggle_focus_timer`; `lyrics_for`, `draw_lyrics`; `draw_lyrics_stage`, `draw_lyrics_card`; `draw_lyrics_page` |
 | Charge of devices: time left, names, gamepads | `core/src/{battery_history,device_names}.rs`, `win_shell/src/{bluetooth,airpods,dongle_mouse,gamepad}.rs` | `record_battery`, `battery_time_left`, `set_device_name`, `refresh_gamepads` |
 | Control Center | `topbar/control_center.rs`, `control_center/*.rs` (one file per part; `input.rs`, `layout.rs`, `ops.rs`, `window.rs`) | `show_control_center*` |
 | Flyouts (sound, wifi, bt, mic, media, tray, layout, projection…) | `topbar/flyouts.rs` + one file per panel in `flyouts/`, `layout`, `open`, `refresh`, `window_proc` | `FlyoutKind`, `show_*_flyout` |

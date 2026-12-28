@@ -3,28 +3,6 @@
 use super::*;
 
 impl StandaloneState {
-    /// Whether a wheel notch at this client point turns the player's page.
-    pub(super) fn turns_page_at(&self, lparam: LPARAM) -> bool {
-        let zone = self.pages_zone;
-        if !matches!(self.view, IslandView::Expanded)
-            || self.active_tab != IslandTab::Home
-            || zone.right <= zone.left
-        {
-            return false;
-        }
-        let mut pt = windows::Win32::Foundation::POINT {
-            x: i32::from(lparam.0 as u16 as i16),
-            y: i32::from((lparam.0 >> 16) as u16 as i16),
-        };
-        // SAFETY: the island window belongs to this thread; `pt` is a local.
-        if !unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt) }.as_bool() {
-            return false;
-        }
-        let x = pt.x as f32 * 96.0 / self.eff_dpi;
-        let y = pt.y as f32 * 96.0 / self.eff_dpi;
-        x >= zone.left && x <= zone.right && y >= zone.top && y <= zone.bottom
-    }
-
     pub(super) fn hit_test(&self, x: f32, y: f32) -> Option<NotchHitAction> {
         if let Some((sr, dur)) = self.seek_bar_rect {
             if dur > 0 && x >= sr.left && x <= sr.right && y >= sr.top - 7.0 && y <= sr.bottom + 7.0
@@ -67,12 +45,7 @@ impl StandaloneState {
             }
             NotchHitAction::SelectTab(i) => {
                 let tab = IslandTab::from_index(i);
-                // The bell and the speaker are toggles: pressing again goes back.
-                if tab.index() >= 3 && self.active_tab == tab {
-                    self.select_tab(IslandTab::Home);
-                } else {
-                    self.select_tab(tab);
-                }
+                self.select_tab(tab);
                 IslandHitOutcome::None
             }
             NotchHitAction::ToggleMicMute => IslandHitOutcome::ToggleMicMute,
@@ -89,8 +62,8 @@ impl StandaloneState {
                 self.mixer.click(hit);
                 IslandHitOutcome::None
             }
-            NotchHitAction::TurnPage => {
-                self.turn_page();
+            NotchHitAction::LyricsMode => {
+                self.toggle_lyrics_card();
                 IslandHitOutcome::None
             }
             NotchHitAction::CycleSource => {
@@ -150,6 +123,17 @@ impl StandaloneState {
                 self.view = IslandView::Resting;
                 self.retarget();
                 IslandHitOutcome::Action(StandaloneIslandAction::OpenSettings)
+            }
+            NotchHitAction::OpenNotice => {
+                let id = self.notice.note_id();
+                self.view = IslandView::Resting;
+                self.retarget();
+                id.map_or(IslandHitOutcome::None, IslandHitOutcome::NotificationClick)
+            }
+            NotchHitAction::DismissNotice => {
+                self.notice.hide();
+                self.retarget();
+                IslandHitOutcome::None
             }
             NotchHitAction::OpenNotificationCenter => {
                 // The center lists everything that was waiting.
@@ -241,7 +225,8 @@ impl StandaloneState {
                 }
                 IslandHitOutcome::None
             }
-            NotchHitAction::SeekAt(sec) => {
+            NotchHitAction::SeekAt(sec) | NotchHitAction::PlayLineAt(sec) => {
+                self.browse.follow();
                 if let Some(m) = self
                     .media
                     .as_ref()

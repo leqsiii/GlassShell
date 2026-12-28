@@ -387,6 +387,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                         }
                         match &mut st.kind {
                             FlyoutKind::Media { hovered_btn, .. } => {
+                                st.player_lyrics.borrow_mut().hovered = None;
                                 if hovered_btn.take().is_some() {
                                     dirty = true;
                                 }
@@ -984,6 +985,10 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                         && s.info.duration_secs > 0
                                 })
                                 .unwrap_or(false);
+                            let mut words = st.player_lyrics.borrow_mut();
+                            let line = words.line_at(x, y).filter(|_| lyrics_on);
+                            let line_changed = std::mem::replace(&mut words.hovered, line) != line;
+                            drop(words);
                             let next = if sessions.len() > 1 && (8.0..=36.0).contains(&y) {
                                 let need_nav = sessions.len() > 3;
                                 let vis_count = sessions.len().min(3);
@@ -1011,9 +1016,12 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                             } else if let Some(hit_btn) = mt.hit_test(x, y, shuffle_sup, repeat_sup)
                             {
                                 Some(hit_btn as u8)
-                            } else if lyrics.enabled && media_page_dots_hit(st.width, art_top, x, y)
+                            } else if lyrics.enabled
+                                && media_lyrics_button_hit(st.width, art_top, x, y)
                             {
                                 Some(11)
+                            } else if line.is_some() {
+                                Some(12)
                             } else if y >= art_top
                                 && y <= art_top + 20.0
                                 && x >= 86.0
@@ -1037,7 +1045,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                             } else {
                                 None
                             };
-                            if next != *hovered_btn {
+                            if next != *hovered_btn || line_changed {
                                 *hovered_btn = next;
                                 st.render();
                             }
@@ -1186,9 +1194,15 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                         if items != 0 && st.bt_rename.take().is_some() {
                             st.render();
                         }
-                        if items != 0 && st.wheel_is_over_pages(lparam) {
-                            if glass_gfx::wheel_page_ready() {
-                                st.turn_lyrics_page();
+                        if st.wheel_is_over_lyrics(lparam) {
+                            let animate = st.tokens.motion.enabled;
+                            let moves = st
+                                .player_lyrics
+                                .borrow_mut()
+                                .browse
+                                .scroll_notches(items, animate);
+                            if moves {
+                                st.mark_animating();
                             }
                             return;
                         }
@@ -1535,6 +1549,10 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             st.render();
+                            // The lines move back to the music.
+                            if st.player_lyrics.borrow().browse.is_returning() {
+                                st.mark_animating();
+                            }
                         }
                     }
                 });

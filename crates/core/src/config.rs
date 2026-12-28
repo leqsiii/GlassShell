@@ -289,6 +289,20 @@ pub struct AnimationConfig {
     pub respect_os_reduced_motion: bool,
     #[serde(default = "default_anim_intensity")]
     pub intensity: f32,
+    /// Motion blur behind the mouse pointer. Off by default: it needs a thread of its own.
+    #[serde(default)]
+    pub cursor_blur: bool,
+    #[serde(default = "default_cursor_blur_length_ms")]
+    pub cursor_blur_length_ms: u32,
+    #[serde(default = "default_cursor_blur_strength_pct")]
+    pub cursor_blur_strength_pct: u32,
+    /// Slower movement stays sharp; centimeters per second.
+    #[serde(default = "default_cursor_blur_min_speed")]
+    pub cursor_blur_min_speed: u32,
+    /// Also over fullscreen programs and games. Off by default: a window above a game can cost it
+    /// frames and add delay.
+    #[serde(default)]
+    pub cursor_blur_fullscreen: bool,
 }
 
 fn clamp_finite_f32(val: f32, min: f32, max: f32, default: f32) -> f32 {
@@ -303,6 +317,18 @@ fn default_anim_intensity() -> f32 {
     1.0
 }
 
+fn default_cursor_blur_length_ms() -> u32 {
+    70
+}
+
+fn default_cursor_blur_strength_pct() -> u32 {
+    75
+}
+
+fn default_cursor_blur_min_speed() -> u32 {
+    20
+}
+
 impl Default for AnimationConfig {
     fn default() -> Self {
         Self {
@@ -310,6 +336,11 @@ impl Default for AnimationConfig {
             reduced_motion: false,
             respect_os_reduced_motion: true,
             intensity: default_anim_intensity(),
+            cursor_blur: false,
+            cursor_blur_length_ms: default_cursor_blur_length_ms(),
+            cursor_blur_strength_pct: default_cursor_blur_strength_pct(),
+            cursor_blur_min_speed: default_cursor_blur_min_speed(),
+            cursor_blur_fullscreen: false,
         }
     }
 }
@@ -1002,7 +1033,7 @@ pub struct MediaConfig {
     #[serde(default)]
     pub lyrics_in_player: bool,
     /// Synced lyrics in the Glass Island, the player and the music widget. Off by default: the
-    /// title and the artist of the song are sent to lrclib.net.
+    /// title and the artist of the song are sent to lrclib.net, and to lrcmux.dev if it has none.
     #[serde(default)]
     pub lyrics_enabled: bool,
     /// Fill the line word by word, when the song has word times.
@@ -2659,6 +2690,10 @@ impl AppConfig {
             1.5,
             default_anim_intensity(),
         );
+        let anim = &mut self.animations;
+        anim.cursor_blur_length_ms = anim.cursor_blur_length_ms.clamp(10, 100);
+        anim.cursor_blur_strength_pct = anim.cursor_blur_strength_pct.clamp(10, 90);
+        anim.cursor_blur_min_speed = anim.cursor_blur_min_speed.min(60);
         self.performance.cache_limit_mb = self.performance.cache_limit_mb.clamp(16, 256);
         self.backup.max_backups = self.backup.max_backups.clamp(1, 50);
         if self.updates.repo_owner.trim().is_empty() {

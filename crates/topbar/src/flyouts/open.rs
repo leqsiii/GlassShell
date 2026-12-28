@@ -216,6 +216,7 @@ pub(super) fn show_flyout_window_ex(
             show_back,
             outcome: FlyoutOutcome::None,
             lyric_wake: Cell::new(None),
+            player_lyrics: RefCell::default(),
             pending_theme: None,
             closed: false,
         };

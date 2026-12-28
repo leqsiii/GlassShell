@@ -1,5 +1,6 @@
 pub mod alt_tab;
 pub mod color_picker;
+mod cursor_blur;
 pub mod display_ddc;
 mod focus_timer;
 pub mod glass_island;
@@ -23,6 +24,7 @@ pub use alt_tab::{
     AltTabAction, AltTabOutcome, AltTabState, SwitcherEntry, WM_APP_ALT_TAB_OPEN,
 };
 pub use color_picker::{pick_screen_color_rgb_themed, show_color_picker, show_color_picker_themed};
+pub use cursor_blur::{stop_cursor_blur, sync_cursor_blur};
 pub use display_ddc::{
     get_ddc_brightness, get_ddc_brightness_state, invalidate_brightness_cache,
     list_display_brightness_infos, register_brightness_probe_listener, set_ddc_brightness,
@@ -604,6 +606,7 @@ impl Drop for PowerToolsManager {
         self.unregister_all();
         set_awake_enabled(false);
         set_grab_move_enabled(false);
+        stop_cursor_blur();
         set_center_window_enabled(false);
         destroy_alt_tab_switcher();
         glass_win_shell::set_clipboard_history_enabled(false);

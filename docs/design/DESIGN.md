@@ -126,7 +126,7 @@ Hairlines (`1.0 DIP` pixel-snapped): `HAIRLINE_DARK = white 7%`, `HAIRLINE_LIGHT
 **One ladder (D4): the `R_*` values below**: window `20`, popover `24`: everywhere, `RadiiTokens` included. A small capsule uses half its height, never the `999` token (Direct2D draws it as an ellipse).
 
 Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row heights `48/32`, popover widths `264/312/348`, sidebar `236`; `shadow_opacity` `.22` dark / `.12` light; `hover_alpha` `.10` / `.07`; focus ring `2.0` (`2.5` in High Contrast).
-- `R_HERO = 28 DIP` (`pad 12-14 → 14-16`): `Control Center`, `Glass Island` (all 3 tabs), `Calendar + Notifications`, `Alt+Tab Live Grid`
+- `R_HERO = 28 DIP` (`pad 12-14 → 14-16`): `Control Center`, `Glass Island` (all 5 tabs), `Calendar + Notifications`, `Alt+Tab Live Grid`
 - `R_POPOVER = 24 DIP` (`pad 12 → 12`): `Wi-Fi`/`Ethernet`, `Bluetooth`, `Battery`, `Project`, `Sound`, `Weather`, `Media Popover`, `Spotlight`, `Color Editor`, **All 10 Modal Sheets** (incl. `Power` tiles `12 DIP`)
 - `R_WIDGET = 22 DIP` (`pad 12 → 10`): All 11 `Desktop Widgets`, `Incoming Toast`
 - `R_WINDOW = 20 DIP` (`pad 10 → 10`): Traffic-light windows (`Settings`, `About This PC`, `Quick Look`, `Widget Gallery`, `Widget Inspector`), `System Menu`
@@ -137,7 +137,7 @@ Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row height
 
 ## 7. Core Shell Components & Settings Cleanup
 - **Chameleon Top Bar (`01`)**: Strictly borderless edge-to-edge; **`Top Bar Style`: `Glass | Adaptive Glass | Solid Seamless`**; `'Show Desktop' Corner Strip` (a dragged file resting on it minimizes all windows); single seamless `Media Pill`.
-- **Floating Dock (`09`, User Baseline)**: Real colorful native icons, parabolic magnification, running dots + active accent pill, Liquid Glass tooltip, cursor-tracked top prism rim.
+- **Floating Dock (`09`, User Baseline)**: Real colorful native icons, parabolic magnification, one mark under a running app (small faint dot = minimized, dot = open, accent capsule = in front; no glow, `DOCK_MARK_*`), Liquid Glass tooltip, cursor-tracked top prism rim.
 - **Traffic Lights (Windows Only)**: Resizable (`Settings`, `Quick Look`) = 3 active dots; Fixed-utility (`About This PC`, `Widget Gallery`, `Widget Inspector`) = 1 red + 2 dimmed glass dots.
 - **2 Sliders**: `Hero Spatial` (`36 DIP` flush-capsule white fill, icon left, `%` outside right) & `Compact Precision` (`6 DIP` track, `14 DIP` thumb).
 - **Control Center (`03`)**: Single-layer Win11 layout (`Now Playing` top `‹ ›` → 3×2 split/single tiles + `• ·` → symmetric `65% [🖥 >]` DDC/CI & `40% [🎚 >]` WASAPI → footer `[🔋 80%]` [hidden on Desktop PCs!] + `✎` `⏻` `⚙`).

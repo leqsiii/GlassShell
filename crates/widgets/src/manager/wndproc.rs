@@ -1083,10 +1083,9 @@ pub(super) unsafe fn widget_wnd_proc_inner(
                     if let Some(host) = g.as_mut() {
                         let wid = host.live.get(&raw).map(|lw| lw.id);
                         if let Some(wid) = wid {
-                            let lyrics = host.config.media.lyrics_enabled;
                             let mut new_kind = None;
                             if let Some(inst) = host.widget_instance_mut(wid) {
-                                if inst.turn_page(delta < 0, lyrics) {
+                                if inst.turn_page(delta < 0) {
                                     new_kind = Some(inst.active_stack_kind());
                                 }
                             }

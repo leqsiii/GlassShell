@@ -50,6 +50,8 @@ pub enum WidgetHitAction {
     /// The switch between the cover and the lyrics.
     StackPrev,
     StackNext,
+    /// Opens the lyrics in the music card, or closes them.
+    MediaLyrics,
     CalcKey(u8),
     CalcCopyResult,
     PinPickWindow,
@@ -1086,6 +1088,17 @@ pub fn widget_settings_gear_rect(inst: &WidgetInstance, w: f32) -> D2D_RECT_F {
     }
 }
 
+/// The lyrics button of the music card, beside the gear; like it, shown under the pointer.
+pub fn widget_lyrics_rect(inst: &WidgetInstance, w: f32) -> D2D_RECT_F {
+    let gear = widget_settings_gear_rect(inst, w);
+    let step = gear.right - gear.left + 4.0;
+    D2D_RECT_F {
+        left: gear.left - step,
+        right: gear.right - step,
+        ..gear
+    }
+}
+
 /// A click anywhere on the Batteries card opens the battery settings. The corners stay free for
 /// the gear and the resize handle; a drag from here still moves the widget.
 pub fn battery_settings_rect(_inst: &WidgetInstance, w: f32, h: f32) -> D2D_RECT_F {
@@ -1266,7 +1279,7 @@ pub fn media_card_layout(size: glass_core::WidgetSize, w: f32, h: f32) -> MediaC
 
 /// Computes interactive action hitboxes for a widget at `(w, h)` DIP.
 /// Shared by both the Direct2D renderer and mouse hit-testing so controls are pixel-aligned.
-/// The second page of Music: a one-row header and the words under it.
+/// The lyrics of the music card: a one-row header and the words under it.
 pub struct LyricsPage {
     pub art: D2D_RECT_F,
     pub title: D2D_RECT_F,
@@ -1287,7 +1300,7 @@ pub fn media_lyrics_page(w: f32, h: f32) -> LyricsPage {
         art: r(pad, pad, pad + art, pad + art),
         title: r(text, pad, w - pad, pad + 17.0),
         artist: r(text, pad + 17.0, w - pad, pad + art),
-        panel: r(pad, pad + art + 6.0, w - pad, h - 12.0),
+        panel: r(pad, pad + art + 12.0, w - pad, h - pad),
     }
 }
 
@@ -1846,8 +1859,8 @@ fn push_kind_actions(
         }
         WidgetKind::Media => {
             let ml = media_card_layout(inst.size, w, h);
-            // The lyrics page has only words on it.
-            if inst.media_lyrics {
+            // The lyrics have no controls of the player.
+            if inst.media_lyrics && inst.has_lyrics_view() {
                 return;
             }
             let circle = |(cx, cy): (f32, f32), rad: f32| D2D_RECT_F {
@@ -2103,8 +2116,7 @@ mod tests {
                 page.art.bottom <= page.panel.top && page.panel.bottom <= h,
                 "{size:?}"
             );
-            let rows = (page.panel.bottom - page.panel.top) / glass_gfx::LYRIC_ROW_H;
-            assert!(rows >= 3.0, "{size:?}");
+            assert!(page.panel.bottom - page.panel.top >= 66.0, "{size:?}");
             let mut inst = WidgetInstance::new(1, WidgetKind::Media, size, 0.0, 0.0);
             inst.media_lyrics = true;
             let actions = widget_action_rects_ex(&inst, w, h, true);

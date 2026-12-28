@@ -116,27 +116,6 @@ pub(super) fn source_badge_rect(
     }
 }
 
-/// The page dots at the far end of the art row: the player, and the lyrics.
-pub(crate) fn island_page_dots_rect(
-    body: D2D_RECT_F,
-    top: f32,
-    art_sz: f32,
-    rtl: bool,
-) -> D2D_RECT_F {
-    let left = if rtl {
-        body.left - 4.0
-    } else {
-        body.right - 12.0
-    };
-    let middle = top + art_sz * 0.5;
-    D2D_RECT_F {
-        left,
-        top: middle - 16.0,
-        right: left + 16.0,
-        bottom: middle + 16.0,
-    }
-}
-
 pub(crate) unsafe fn draw_shelf_file_badge(
     surface: &GfxSurface,
     rect: D2D_RECT_F,

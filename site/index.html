@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GlassShell: a free glass desktop for Windows 11 and 10</title>
+<meta name="description" content="Give Windows a glass Dock, Top Bar, widgets and search. GlassShell is free, open source and portable: one folder, no installer, no tracking.">
+<link rel="canonical" href="https://leqsiii.github.io/GlassShell/">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="GlassShell">
+<meta property="og:title" content="GlassShell: a free glass desktop for Windows">
+<meta property="og:description" content="A Dock, a Top Bar, widgets and search in one small app. Portable, open source, no tracking.">
+<meta property="og:url" content="https://leqsiii.github.io/GlassShell/">
+<meta property="og:image" content="https://leqsiii.github.io/GlassShell/media/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Windows desktop with the GlassShell Dock, Top Bar and widgets">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="media/inter-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="media/wallpaper.webp" as="image" fetchpriority="high">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="music.css">
+<!-- On a release: update softwareVersion here and the ZIP link, version and size in #download. -->
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"GlassShell",
+"description":"A glass desktop for Windows: Dock, Top Bar, Start menu, widgets and search in one portable app.",
+"applicationCategory":"DesktopEnhancementApplication","operatingSystem":"Windows 10, Windows 11","softwareVersion":"1.1.4",
+"url":"https://leqsiii.github.io/GlassShell/","image":"https://leqsiii.github.io/GlassShell/media/share.jpg",
+"downloadUrl":"https://github.com/leqsiii/GlassShell/releases/latest","installUrl":"https://apps.microsoft.com/detail/9NSWXL6BFS6J",
+"sameAs":["https://github.com/leqsiii/GlassShell","https://apps.microsoft.com/detail/9NSWXL6BFS6J"],
+"license":"https://github.com/leqsiii/GlassShell/blob/main/LICENSE","isAccessibleForFree":true,
+"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Person","name":"Oleksii","alternateName":"leqsiii","url":"https://github.com/leqsiii","sameAs":["https://github.com/leqsiii","https://www.linkedin.com/in/leqsix/"]}}
+</script>
+</head>
+<body>
+<a class="skip" href="#download">Skip to download</a>
+<header class="nav">
+  <a class="brand" href="#top"><img src="icon.svg" width="32" height="32" alt="">GlassShell</a>
+  <nav aria-label="Main">
+    <a href="https://github.com/leqsiii/GlassShell">GitHub</a>
+    <a class="btn small" href="#download">Download</a>
+  </nav>
+</header>
+
+<main id="top">
+<div class="show" id="show">
+  <div class="pin" id="pin">
+    <canvas id="beams" aria-hidden="true"></canvas>
+    <div class="cam" id="cam">
+      <div class="world" id="world"><img id="wall" src="media/wallpaper.webp" width="2560" height="1600" alt="" fetchpriority="high"></div>
+      <div class="dark" id="dark"></div>
+    </div>
+
+    <section class="hero" id="hero">
+      <h1>A glass desktop for&nbsp;Windows</h1>
+      <p>A Dock, a Top Bar, widgets and search in one small app. Free, portable, no tracking.</p>
+      <div class="cta">
+        <a class="btn" href="https://apps.microsoft.com/detail/9NSWXL6BFS6J">Get it from Microsoft Store</a>
+        <a class="btn ghost" href="#download">Portable version</a>
+        <button class="btn ghost" id="share" hidden>Send the link to my PC</button>
+      </div>
+    </section>
+
+    <section class="on-top" id="ontop">
+      <h2>It lies on top of Windows, not&nbsp;inside&nbsp;it</h2>
+    </section>
+
+    <section class="rays" id="rays" aria-label="What GlassShell does">
+      <h2>Try it right here</h2>
+      <div class="picks" id="picks">
+        <button data-show="dock" data-text="Slide along the Dock. Open any app.">Dock</button>
+        <button data-show="island" data-text="Play the song, drag it, start a timer.">Glass Island</button>
+        <button data-show="start" data-text="Pick any app. It opens.">Start menu</button>
+        <button data-show="search" data-text="Type the name of an app, or some math.">Search</button>
+        <button data-show="control" data-text="Drag the sliders. Switch Dark Mode off.">Control Center</button>
+        <button data-show="switch" data-text="Pick a window. On your PC, press Alt + Tab.">Window switcher</button>
+      </div>
+      <figure class="screen" id="screen">
+        <div class="stage" id="stage" role="group" aria-label="GlassShell, a working demo"></div>
+        <figcaption id="cap" aria-live="polite"></figcaption>
+      </figure>
+    </section>
+  </div>
+</div>
+
+<section class="music" id="music">
+  <div class="top">
+    <div>
+      <h2>It moves with your&nbsp;music</h2>
+      <p class="lead">Play a song in any app. The glass lights up on every beat.</p>
+    </div>
+    <button class="btn" id="sound">Play with sound</button>
+  </div>
+  <div class="tunebox"><div class="tune" id="tune" role="group" aria-label="Glass Island, media widget and player moving to a song"></div></div>
+  <p class="credit">Music: a part of <a href="https://www.free-stock-music.com/punch-deck-flow-state.html">Flow State by Punch Deck</a>, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</p>
+</section>
+
+<section class="more">
+  <h2>More inside</h2>
+  <div class="shots">
+    <figure><img src="media/shot-themes.webp" width="2000" height="1250" alt="The Appearance settings of GlassShell, dark on the left and light on the right" loading="lazy" decoding="async"><figcaption><b>Your look.</b> Dark or light, any accent color.</figcaption></figure>
+    <figure><img src="media/shot-widget-gallery.webp" width="1760" height="1100" alt="The widget gallery with a weather widget" loading="lazy" decoding="async"><figcaption><b>11 widgets.</b> Weather, notes, a timer and more.</figcaption></figure>
+    <figure><img src="media/shot-launchpad.webp" width="1200" height="750" alt="Launchpad with rows of apps" loading="lazy" decoding="async"><figcaption><b>Launchpad.</b> All your apps on one screen.</figcaption></figure>
+    <figure><img src="media/shot-color-picker.webp" width="1200" height="750" alt="The Color Picker zooms in on pixels" loading="lazy" decoding="async"><figcaption><b>14 small tools.</b> Color picker, screen ruler, snap zones and more.</figcaption></figure>
+  </div>
+</section>
+
+<section class="plus">
+  <h2>One folder. That is all of&nbsp;it.</h2>
+  <div class="cols">
+    <div class="folder" role="img" aria-label="The GlassShell folder: glass_shell.exe, Data and Wallpapers">
+      <div class="title">GlassShell</div>
+      <ul>
+        <li class="exe"><img src="icon.svg" width="40" height="40" alt="">glass_shell.exe<span>the whole app</span></li>
+        <li><i></i>Data<span>your settings</span></li>
+        <li><i></i>Wallpapers<span>18 pictures</span></li>
+      </ul>
+    </div>
+    <dl>
+      <div><dt>Portable</dt><dd>Unzip it anywhere and open one file. No installer.</dd></div>
+      <div><dt>Leaves Windows alone</dt><dd>Nothing is injected into it. Close GlassShell and your taskbar is back.</dd></div>
+      <div><dt>Never tracks you</dt><dd>No account, no ads, no analytics. The code is open.</dd></div>
+      <div><dt>Barely uses your PC</dt><dd>20 to 40 MB of memory and 0.02% CPU at idle.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="get" id="download">
+  <h2>Get GlassShell</h2>
+  <p class="lead">Free for Windows 11 and Windows 10 (1809 or newer), 64-bit.</p>
+  <div class="ways">
+    <div>
+      <h3>Microsoft Store</h3>
+      <p>The easy way. It installs and updates itself.</p>
+      <a class="btn" href="https://apps.microsoft.com/detail/9NSWXL6BFS6J">Get it from Microsoft Store</a>
+    </div>
+    <div>
+      <h3>Portable</h3>
+      <p>Unzip the folder and open <b>glass_shell.exe</b>. Version 1.1.4, 15&nbsp;MB.</p>
+      <a class="btn ghost" href="https://github.com/leqsiii/GlassShell/releases/download/v1.1.4/GlassShell-v1.1.4-Windows-x64-Portable.zip">Download the ZIP</a>
+    </div>
+  </div>
+  <div class="faq">
+    <details><summary>Why does Windows say “Unknown publisher”?</summary><p>The portable file has no digital signature yet, so SmartScreen may warn you on the first start. A signature costs money, and I am raising funds for it: <a href="https://send.monobank.ua/jar/3DTgzTonB5">chip in for the signature</a>, and Windows will stop warning people. The Microsoft Store version is signed by the Store. You can also read the <a href="https://github.com/leqsiii/GlassShell">source code</a> and build the app yourself.</p></details>
+    <details><summary>How do I remove it?</summary><p>Uninstall the Store version in Windows Settings. For the portable version, use the uninstall button in the GlassShell settings: it removes everything the app has saved.</p></details>
+    <details><summary>Does it get in the way of games?</summary><p>No. The Dock and the Top Bar hide while a game is in full screen.</p></details>
+  </div>
+</section>
+</main>
+
+<footer>
+  <nav aria-label="More">
+    <a href="https://github.com/leqsiii/GlassShell/blob/main/CHANGELOG.md">What’s new</a>
+    <a href="https://github.com/leqsiii/GlassShell/blob/main/PRIVACY.md">Privacy</a>
+    <a href="https://github.com/leqsiii/GlassShell/discussions">Community</a>
+    <a href="https://github.com/leqsiii/GlassShell/issues/new/choose">Report a problem</a>
+    <a href="https://send.monobank.ua/jar/3DTgzTonB5">Donate</a>
+  </nav>
+  <label class="toggle" id="blurRow" hidden><input type="checkbox" id="blurOn" checked>Pointer motion blur</label>
+  <p class="maker">Made by <b>Oleksii</b>, also known as leqsiii. Find me on <a href="https://github.com/leqsiii" rel="me">GitHub</a> and <a href="https://www.linkedin.com/in/leqsix/" rel="me">LinkedIn</a>.</p>
+  <p>MIT license. This site uses no cookies and no analytics. Windows and Microsoft Store are trademarks of Microsoft; GlassShell is not made by Microsoft.</p>
+</footer>
+<canvas id="blur" aria-hidden="true"></canvas>
+<script src="beat.js" defer></script>
+<script src="shell.js" defer></script>
+<script src="music.js" defer></script>
+<script src="light.js" defer></script>
+<script src="main.js" defer></script>
+<script src="pointer-blur.js" defer></script>
+</body>
+</html>

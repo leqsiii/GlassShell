@@ -1224,14 +1224,6 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
         return true;
     }
 
-    // A modify-only icon lacks the NIM_SETVERSION (and often NIF_MESSAGE) data that clicks need.
-    // `TaskbarCreated` to its window makes the app register it from scratch.
-    let unknown_modify = pkt.message == NIM_MODIFY.0;
-    if unknown_modify {
-        let wm_tc = shared.lock().map(|g| g.wm_taskbar_created).unwrap_or(0);
-        ask_to_register_again(HWND(pkt.hwnd as *mut _), wm_tc);
-    }
-
     // Perform process query & STA COM icon extraction strictly OUTSIDE `shared.lock()`
     // so re-entrant `WM_COPYDATA` pumped by COM on this thread can never self-deadlock.
     let exe_path = exe_path_for_pid(pid).unwrap_or_default();
@@ -1241,7 +1233,15 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
         String::new()
     };
     if is_filtered_system_tray_icon(guid_opt, &exe_path, &tooltip) {
-        return !unknown_modify;
+        // Never stored, so a failed modify would make Explorer register it again and again.
+        return true;
+    }
+    // A modify-only icon lacks the NIM_SETVERSION (and often NIF_MESSAGE) data that clicks need.
+    // `TaskbarCreated` to its window makes the app register it from scratch.
+    let unknown_modify = pkt.message == NIM_MODIFY.0;
+    if unknown_modify {
+        let wm_tc = shared.lock().map(|g| g.wm_taskbar_created).unwrap_or(0);
+        ask_to_register_again(HWND(pkt.hwnd as *mut _), wm_tc);
     }
     let stable_id = build_stable_id(guid_opt, &exe_path, pkt.uid);
     let name = pretty_app_label(&exe_path, &tooltip);
@@ -1697,6 +1697,17 @@ mod tests {
         assert!(!handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
         assert!(handle_notify_icon_packet(pkt(NIM_ADD.0)));
         assert!(handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
+        // The volume icon of Windows is not mirrored: refusing it would start an endless loop.
+        let volume = ParsedShellTrayPacket {
+            uid: 8,
+            flags: NIF_GUID.0,
+            guid: Some([
+                0x73, 0xae, 0x20, 0x78, 0xe3, 0x23, 0x29, 0x42, 0x82, 0xc1, 0xe4, 0x1c, 0xb6, 0x7d,
+                0x5b, 0x9c,
+            ]),
+            ..pkt(NIM_MODIFY.0)
+        };
+        assert!(handle_notify_icon_packet(volume));
         HOST_SHARED.with(|c| *c.borrow_mut() = None);
     }
 

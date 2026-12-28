@@ -34,6 +34,8 @@ All notable changes to GlassShell are documented in this file.
 - Internal: the largest Top Bar, Glass Island, flyout, Control Center, Dock, Start Menu, widget, banner, Settings, system call and app files are split by topic; both Islands share their device and shelf tabs; unused settings actions, config fields and 165 unused texts are gone.
 
 ### Fixed
+- **CPU at idle:** a hidden system icon of Windows could keep the tray thread busy without end, about a quarter of one CPU core. It depended on the start of the app. Now the thread sleeps.
+- **Spotlight** closes without a trace: the glass fades away together with the content. Before, an empty pane of glass stayed for a moment.
 - **Windows that refuse:** "Always on top", "Hide to tray" and "Force Quit" say so when Windows does not allow them, for example for an app that runs as administrator. Such a window is no longer listed as hidden while it is still on the screen.
 - **Spaces:** if a layout cannot be saved, the shell says so. Before, it said "saved".
 - **Recycle Bin:** the Dock asks once before emptying it, not twice.
@@ -126,6 +128,7 @@ Thanks to [@xCDZ4](https://github.com/xCDZ4) for these ([#5](https://github.com/
 - The Calendar widget turns to the new day at midnight and after a change of the clock.
 - The music that the focus timer paused starts again also after the Glass Island timer is switched off.
 - Spotlight: results that arrive late no longer change what `Enter` opens.
+- Spotlight: files that are found a moment later always appear. Before, their rows could stay unseen, with an empty strip of blurred glass under the list.
 - Selection moved with the arrows is there at once in Start and Launchpad, and so is Spotlight opened with the hotkey.
 - The Dock menu opens at once also when Windows is slow to give the recent files.
 - Lyrics: a line that repeats under several times is shown every time. With larger text the lines no longer overlap.

@@ -758,6 +758,26 @@ fn px_to_dip(px: i32, dpi: f32) -> f32 {
     px as f32 * 96.0 / dpi
 }
 
+/// Hover column for the Dock preview watchdog: the icon's horizontal span plus its top, extended
+/// down to the monitor bottom so moving the pointer below the glyph in the same column keeps the
+/// preview alive instead of bouncing hide/show.
+fn preview_icon_column_rect_px(
+    overlay_x: i32,
+    overlay_y: i32,
+    layout_cx: f32,
+    layout_bottom: f32,
+    layout_size: f32,
+    monitor_bottom: i32,
+    dpi: f32,
+) -> (i32, i32, i32, i32) {
+    (
+        overlay_x + dip_to_px(layout_cx - layout_size * 0.5, dpi),
+        overlay_y + dip_to_px(layout_bottom - layout_size, dpi),
+        overlay_x + dip_to_px(layout_cx + layout_size * 0.5, dpi),
+        monitor_bottom,
+    )
+}
+
 #[derive(Debug, Clone)]
 enum DockClickAction {
     None,
@@ -1716,13 +1736,14 @@ impl DockHostState {
                 let anchor_x_px = self.overlay_x_px + dip_to_px(item.layout_cx, self.dpi);
                 let anchor_top_px = self.overlay_y_px
                     + dip_to_px(item.layout_bottom - item.layout_size - 10.0, self.dpi);
-                let icon_rect_px = Some((
-                    self.overlay_x_px
-                        + dip_to_px(item.layout_cx - item.layout_size * 0.5, self.dpi),
-                    self.overlay_y_px + dip_to_px(item.layout_bottom - item.layout_size, self.dpi),
-                    self.overlay_x_px
-                        + dip_to_px(item.layout_cx + item.layout_size * 0.5, self.dpi),
-                    self.overlay_y_px + dip_to_px(item.layout_bottom, self.dpi),
+                let icon_rect_px = Some(preview_icon_column_rect_px(
+                    self.overlay_x_px,
+                    self.overlay_y_px,
+                    item.layout_cx,
+                    item.layout_bottom,
+                    item.layout_size,
+                    self.monitor_rect.bottom,
+                    self.dpi,
                 ));
                 Some((idx, anchor_x_px, anchor_top_px, icon_rect_px))
             });
@@ -1740,6 +1761,11 @@ impl DockHostState {
                 if cur_group.as_deref() == Some(item_id) {
                     if self.pending_preview_id.is_some() {
                         self.cancel_pending_preview();
+                    }
+                    // Keep the watchdog's icon column fresh (extended to the monitor bottom)
+                    // even when the early return skips re-showing the same preview.
+                    if let Some(ref preview) = self.preview {
+                        preview.set_hovered_icon_rect(icon_rect_px);
                     }
                     let same_anchor = self.pending_preview_icon_rect == icon_rect_px
                         && (self.pending_preview_anchor.0 - anchor_x_px).abs() <= 4
@@ -4718,6 +4744,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             host.tracking_mouse = false;
                             host.sync_watchdog_timer();
                             host.model.set_mouse_position(None);
+                            // Collapse the hit region in this same message so a fast click on the
+                            // Start Menu pager is not swallowed by the expanded overlay.
+                            host.sync_dock_hit_region(false);
                             host.cancel_pending_preview();
                             if let Some(ref p) = host.preview {
                                 p.set_hovered_icon_rect(None);
@@ -4746,6 +4775,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         host.model.pressed_index = None;
                         host.sync_watchdog_timer();
                         host.model.set_mouse_position(None);
+                        // Collapse the hit region now so a fast click on the Start Menu pager is
+                        // not swallowed by a stale expanded overlay.
+                        host.sync_dock_hit_region(false);
                         host.cancel_pending_preview();
                         if let Some(ref p) = host.preview {
                             p.set_hovered_icon_rect(None);
@@ -5811,8 +5843,10 @@ fn should_raise_dock_above_start_menu(keep_visible: bool, visible: bool, active:
     keep_visible && visible && active
 }
 
-/// While the Start Menu keeps the Dock visible, the overlay must stay clipped to the real pill so
-/// it does not swallow clicks/wheel aimed at the Start Menu footer above it.
+/// While the Start Menu keeps the Dock visible, the overlay stays clipped to the resting pill
+/// except while the cursor is inside the Dock (so magnified icons and their tooltips draw without
+/// being cut by `SetWindowRgn`). Any other time it stays clipped so it does not swallow
+/// clicks/wheel aimed at the Start Menu footer above it.
 fn dock_hit_region_may_unclip(
     keep_visible: bool,
     expanded: bool,
@@ -5821,7 +5855,10 @@ fn dock_hit_region_may_unclip(
     mouse_inside: bool,
     drop_hover: bool,
 ) -> bool {
-    !keep_visible && (expanded || any_magnified || preview_open || mouse_inside || drop_hover)
+    if keep_visible {
+        return mouse_inside;
+    }
+    expanded || any_magnified || preview_open || mouse_inside || drop_hover
 }
 
 /// Re-evaluates Dock auto-hide when the Start Menu asks to keep the Dock visible or releases it.
@@ -5901,6 +5938,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preview_icon_column_extends_to_monitor_bottom_and_keeps_bottom_edge_in_corridor() {
+        let icon_column = preview_icon_column_rect_px(0, 900, 590.0, 160.0, 60.0, 1080, 96.0);
+        assert_eq!(icon_column, (560, 1000, 620, 1080));
+        let preview = (400, 760, 800, 960);
+        assert!(crate::preview::is_cursor_inside_dock_preview_corridor(
+            (590, 1079),
+            preview,
+            Some(icon_column),
+            96.0
+        ));
+        assert!(!crate::preview::is_cursor_inside_dock_preview_corridor(
+            (590, 1079),
+            preview,
+            Some((560, 1000, 620, 1060)),
+            96.0
+        ));
+    }
+
+    #[test]
     fn dock_raises_above_start_menu_only_while_keep_visible_and_active() {
         assert!(should_raise_dock_above_start_menu(true, true, true));
         assert!(!should_raise_dock_above_start_menu(false, true, true));
@@ -5910,9 +5966,22 @@ mod tests {
 
     #[test]
     fn dock_hit_region_stays_clipped_while_start_menu_is_open() {
-        assert!(!dock_hit_region_may_unclip(
+        // Cursor inside the Dock: unclip so magnified icons and their tooltips are not cut.
+        assert!(dock_hit_region_may_unclip(
+            true, false, false, false, true, false
+        ));
+        assert!(dock_hit_region_may_unclip(
             true, true, true, true, true, true
         ));
+        // Cursor outside the Dock: always clipped to the pill even if icons/bounce/preview/drop
+        // flags are still set, so the Start Menu pager and footer stay clickable.
+        assert!(!dock_hit_region_may_unclip(
+            true, true, true, true, false, true
+        ));
+        assert!(!dock_hit_region_may_unclip(
+            true, false, false, false, false, false
+        ));
+        // Without the Start Menu open, behavior is unchanged.
         assert!(dock_hit_region_may_unclip(
             false, true, false, false, false, false
         ));

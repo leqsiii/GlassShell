@@ -8,10 +8,10 @@ use crate::overlay::{
 };
 use glass_core::logging::log_msg;
 use glass_core::{
-    LogLevel, Spring, StartMenuConfig, StartMenuGroupApp, StartMenuPrefs, SurfaceRole, ThemeConfig,
-    UiLang, MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_NAME_CHARS, MAX_START_MENU_PAGES,
-    MAX_START_MENU_PAGE_NAME_CHARS, R_POPOVER, START_MENU_MAX_HEIGHT, START_MENU_MAX_WIDTH,
-    START_MENU_MIN_HEIGHT, START_MENU_MIN_WIDTH,
+    DockMonitorMode, LogLevel, Spring, StartMenuConfig, StartMenuGroupApp, StartMenuPrefs,
+    SurfaceRole, ThemeConfig, UiLang, MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_NAME_CHARS,
+    MAX_START_MENU_PAGES, MAX_START_MENU_PAGE_NAME_CHARS, R_POPOVER, START_MENU_MAX_HEIGHT,
+    START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT, START_MENU_MIN_WIDTH,
 };
 use glass_gfx::motion::{
     bezier_enter, CARD_ENTER_SLIDE_DIP, POPOVER_ENTER_SCALE, REDUCED_MOTION_FADE_MS, STAGGER_MS,
@@ -19,12 +19,12 @@ use glass_gfx::motion::{
 use glass_gfx::{
     color_with_alpha, draw_glass_surface, draw_search_field_editing, draw_specular_rim,
     draw_tile_plate, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_power,
-    draw_vec_search, force_foreground_window, monitor_from_cursor, os_backdrop_tier,
-    search_field_text_rect, show_glass_popover_themed_rtl, show_macos_confirm_dialog,
-    ActiveModalGuard, ConfirmDialogIcon, ConfirmDialogOptions, ControlState, DesignTokens,
-    FontWeight, GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, HoverFade, IconBitmap,
-    OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK,
-    HAIRLINE_LIGHT,
+    draw_vec_search, force_foreground_window, monitor_from_cursor, monitor_from_point,
+    os_backdrop_tier, search_field_text_rect, show_glass_popover_themed_rtl,
+    show_macos_confirm_dialog, ActiveModalGuard, ConfirmDialogIcon, ConfirmDialogOptions,
+    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, GlassSurfaceLevel,
+    HoverFade, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
+    TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use glass_win_shell::file_search::{
     list_settings_tasks, open_settings_task, parent_folder, FileHit, FolderScan, SearchIndex,
@@ -32,9 +32,9 @@ use glass_win_shell::file_search::{
 };
 use glass_win_shell::user_profile::{quick_links, user_picture};
 use glass_win_shell::{
-    get_cached_installed_apps_with_rev, is_installed_apps_cache_fresh, launch_app,
-    launch_app_as_admin, list_recent_items, open_file_location, request_apps_scan_notify,
-    ComApartmentGuard, InstalledApp, RecentItem,
+    enumerate_monitors, get_cached_installed_apps_with_rev, is_installed_apps_cache_fresh,
+    launch_app, launch_app_as_admin, list_recent_items, open_file_location,
+    request_apps_scan_notify, ComApartmentGuard, InstalledApp, RecentItem,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -46,7 +46,7 @@ use std::thread;
 use std::time::Instant;
 use windows::core::{w, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
     D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_WINDING, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
@@ -2285,7 +2285,8 @@ impl StartState {
             && self.view != View::Search
             && !had_toast
             && self.drag.is_none()
-            && self.scrollbar_drag.is_none();
+            && self.scrollbar_drag.is_none()
+            && self.resize_drag.is_none();
         content |= self.glow.is_moving();
         content |= motion.step_spring(&mut self.pill_alpha, dt);
         for spring in &mut self.pill {
@@ -4557,6 +4558,7 @@ impl StartState {
         self.height = panel_h as f32 * 96.0 / drag.dpi;
         self.h_px = panel_h + slide_px;
         self.size_changed = true;
+        self.layers = None;
         self.applied_pose = None;
         if let Err(e) = self
             .surface
@@ -4877,6 +4879,35 @@ fn run_entry(entry: Entry, action: Action) {
     }
 }
 
+fn start_menu_monitor(cfg: &StartMenuConfig) -> glass_gfx::MonitorBounds {
+    match cfg.monitor_mode {
+        DockMonitorMode::Follow => monitor_from_cursor(),
+        DockMonitorMode::Primary => monitor_from_point(POINT::default()),
+        DockMonitorMode::Specific => {
+            let monitors = enumerate_monitors();
+            let idx = glass_core::resolve_dock_monitor_index(
+                cfg.monitor_mode,
+                cfg.monitor_index,
+                monitors.len(),
+            );
+            monitors
+                .get(idx)
+                .map(|m| {
+                    monitor_from_point(POINT {
+                        x: m.rect.left + (m.rect.right - m.rect.left) / 2,
+                        y: m.rect.top + (m.rect.bottom - m.rect.top) / 2,
+                    })
+                })
+                .unwrap_or_else(|| monitor_from_point(POINT::default()))
+        }
+    }
+}
+
+/// Physical monitor rect where the Start Menu opens for `cfg`.
+pub fn start_menu_monitor_rect(cfg: &StartMenuConfig) -> RECT {
+    start_menu_monitor(cfg).rect
+}
+
 fn create_state(
     theme: &ThemeConfig,
     lang: UiLang,
@@ -4885,7 +4916,7 @@ fn create_state(
     show_power: PowerMenuFn,
     dock_inset_dip: f32,
 ) -> Option<StartState> {
-    let mon = monitor_from_cursor();
+    let mon = start_menu_monitor(start_menu);
     let work = mon.work_rect;
     let inset = (dock_inset_dip * mon.dpi / 96.0).round() as i32;
     let req_w = start_menu

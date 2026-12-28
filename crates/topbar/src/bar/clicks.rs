@@ -265,10 +265,10 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                     APP_MINIMIZE => minimize_target_window(effective_fg),
                     APP_MAXIMIZE => toggle_window_maximize_state(effective_fg),
                     APP_HIDE_TRAY => {
-                        let _ = hide_window_to_tray(effective_fg);
+                        hide_to_tray_or_say(effective_fg, lang);
                     }
                     APP_EMPTY_TRASH => {
-                        let _ = empty_recycle_bin();
+                        let _ = empty_recycle_bin(false);
                     }
                     APP_CLOSE => close_window(effective_fg),
                     _ => {}
@@ -340,13 +340,6 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                     if let Some(st) = guard.as_mut() {
                         if let FlyoutOutcome::LyricsInPlayer(on) = outcome {
                             st.config.media.lyrics_in_player = on;
-                            if let Err(e) = st.config.save() {
-                                glass_core::logging::log_msg(
-                                    glass_core::LogLevel::Warn,
-                                    "topbar",
-                                    &format!("lyrics page choice was not saved: {e}"),
-                                );
-                            }
                             let config = st.config.clone();
                             (st.callback)(TopBarAction::ConfigChanged(config));
                         }
@@ -496,7 +489,6 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                             match cmd {
                                 1 => {
                                     st.config.powertools.awake = !st.config.powertools.awake;
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, false);
                                     (st.callback)(TopBarAction::ConfigChanged(cfg));
@@ -540,7 +532,6 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                         match outcome {
                             FlyoutOutcome::ToggleAwake => {
                                 st.config.powertools.awake = !st.config.powertools.awake;
-                                let _ = st.config.save();
                                 let cfg = st.config.clone();
                                 (st.callback)(TopBarAction::ConfigChanged(cfg));
                             }
@@ -612,7 +603,6 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
                                 st.config.control_center = updated_cc;
-                                let _ = st.config.save();
                                 let cfg = st.config.clone();
                                 (st.callback)(TopBarAction::ConfigChanged(cfg));
                             }
@@ -641,7 +631,6 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
                                 st.config.powertools.awake = next_awake;
-                                let _ = st.config.save();
                                 let cfg = st.config.clone();
                                 (st.callback)(TopBarAction::ConfigChanged(cfg));
                             }
@@ -672,7 +661,6 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                             if let Ok(mut guard) = c.try_borrow_mut() {
                                 if let Some(st) = guard.as_mut() {
                                     st.config.powertools.awake = next;
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     (st.callback)(TopBarAction::ConfigChanged(cfg));
                                 }
@@ -760,7 +748,6 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
                                 st.config.topbar.weather = updated_w;
-                                let _ = st.config.save();
                                 let cfg = st.config.clone();
                                 st.render();
                                 (st.callback)(TopBarAction::ConfigChanged(cfg));
@@ -897,7 +884,6 @@ pub(super) fn set_topbar_tray_pin_state(key: TrayIconKey, promoted: bool) {
                         .topbar
                         .tray_pin_overrides
                         .insert(stable_id, new_val);
-                    let _ = st.config.save();
                     let cfg = st.config.clone();
                     st.refresh_telemetry(true, false);
                     (st.callback)(TopBarAction::ConfigChanged(cfg));
@@ -923,7 +909,7 @@ pub(super) fn hit_topbar_tray_icon(x_px: i32) -> Option<(TrayIconKey, i32, UiLan
                 key,
                 dip_to_px(st.height_dip + TOPBAR_POPOVER_GAP_DIP, st.dpi),
                 st.lang,
-                st.config.theme.clone(),
+                st.effective_theme(),
             ))
         } else {
             None

@@ -369,9 +369,7 @@ impl DockHostState {
                     self.last_pill_radius_px = 0;
                     if tx.show_immediately {
                         self.dock_window_visible = true;
-                        let anim_on = self.model.config.animations.enabled
-                            && !self.model.config.animations.reduced_motion;
-                        if anim_on {
+                        if !glass_gfx::global_motion().reduced_motion {
                             let hide_dist = self.hide_slide_distance_dip();
                             self.model.visible_slide.snap(hide_dist);
                         } else {

@@ -280,6 +280,7 @@ impl DockHostState {
         }
 
         let mut insert_idx = self.model.drop_insert_pinned_index(x_dip);
+        let pinned_before = self.model.config.dock.pinned_apps.clone();
 
         let mut added_any = false;
         let mut bounce_entries = Vec::new();
@@ -333,6 +334,11 @@ impl DockHostState {
             (self.action_callback)(DockAction::ConfigChanged(cfg));
         } else {
             self.mark_animating();
+            // An app that was pinned already may have got its icon from the shortcut.
+            if self.model.config.dock.pinned_apps != pinned_before {
+                let cfg = self.model.config.clone();
+                (self.action_callback)(DockAction::ConfigChanged(cfg));
+            }
         }
 
         if self.model.config.dock.auto_hide || self.model.config.dock.auto_hide_maximized {

@@ -71,7 +71,7 @@ A new command that must work with Settings open needs a row here and a direct pa
 1. The part changes its copy and reports it.
 2. `config_changed` compares it with what that part had before (`HELD_CONFIGS`, one per `ConfigHolder`). Only the difference counts.
 3. `AppConfig::with_changes` puts the difference into the live config. A list, such as the pinned apps, counts as one value.
-4. The result is saved, and `apply_shell_config_diff` tells everybody.
+4. The result is saved, and `apply_shell_config_diff` tells everybody. No part writes the config itself. A change that still waits when the shell ends is saved on the way out (`take_waiting_config`).
 5. `sync_config_copies` gives all copies the new config.
 
 Two parts that change different settings at the same time both keep their change. If they change the same setting, the later one wins.
@@ -106,7 +106,7 @@ The bar and the standalone Island open the same panel with the same layout. An a
 | What | Shown by |
 |---|---|
 | Something the shell did (awake, power, focus) | `emit_system_status`, `emit_power_status`: the Island if it is on, else a toast |
-| An error or the result of a command | `queue_bg_toast`: also from a place that has no window |
+| An error or the result of a command | `queue_bg_toast`: also from a place that has no window. The Dock and the bar report it with `ShowError` |
 | A notification of an app | the banner stack, through the bridge; the native popup is hidden only if ours will be shown (`will_show_app_banner`) |
 
 Every failed action that the user started says so on screen. A line in the log is not enough.

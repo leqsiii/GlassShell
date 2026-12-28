@@ -1530,6 +1530,10 @@ pub fn hide_window_to_tray(hwnd_val: isize) -> Option<HiddenTrayApp> {
         };
 
         let _ = ShowWindow(hwnd, SW_HIDE);
+        // An app that runs as administrator ignores it, and must not be listed as hidden.
+        if IsWindowVisible(hwnd).as_bool() {
+            return None;
+        }
 
         let entry = HiddenTrayApp {
             hwnd: hwnd_val,

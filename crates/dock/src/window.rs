@@ -597,6 +597,8 @@ pub enum DockAction {
     ConfigChanged(AppConfig),
     TopBarRefresh,
     WindowsChanged,
+    /// What the user asked for did not work: says so on screen.
+    ShowError(String),
     Quit,
 }
 
@@ -896,7 +898,6 @@ impl DockHostState {
             let _ = ReleaseCapture();
         }
         if commit && was_moved {
-            let _ = self.model.config.save();
             let cfg = self.model.config.clone();
             (self.action_callback)(DockAction::ConfigChanged(cfg));
         }
@@ -928,16 +929,7 @@ impl DockHostState {
     }
 
     fn sync_dock_viz_lease(&self) {
-        let reduced_motion = !self.model.config.animations.enabled
-            || self.model.config.animations.reduced_motion
-            || self.battery_saver_active;
-        let active = self.model.config.dock.enabled
-            && self.model.config.dock.visualizer_beat_border
-            && self.model.media_playing
-            && !self.model.is_fullscreen_hidden
-            && !self.dock_slid_hidden
-            && !reduced_motion;
-        audio_viz_set_client(VIZ_CLIENT_DOCK, active);
+        audio_viz_set_client(VIZ_CLIENT_DOCK, self.dock_beat_active());
     }
 
     fn listens_for_beat(&self) -> bool {
@@ -945,15 +937,13 @@ impl DockHostState {
     }
 
     fn dock_beat_active(&self) -> bool {
-        let reduced_motion = !self.model.config.animations.enabled
-            || self.model.config.animations.reduced_motion
-            || self.battery_saver_active;
         self.model.config.dock.enabled
             && self.model.config.dock.visualizer_beat_border
             && self.model.media_playing
             && !self.model.is_fullscreen_hidden
             && !self.dock_slid_hidden
-            && !reduced_motion
+            && !self.battery_saver_active
+            && !glass_gfx::global_motion().reduced_motion
     }
 
     fn render_step(&mut self) {
@@ -1428,7 +1418,7 @@ fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
         host.mark_animating();
         let confirm_dest = host.model.config.general.confirm_destructive_actions;
         let lang = glass_win_shell::detect_os_lang(&host.model.config.general.language);
-        let theme_now = host.model.config.theme.clone();
+        let theme_now = host.effective_theme();
         let auto_arm = (host.model.config.dock.auto_hide
             || host.model.config.dock.auto_hide_maximized)
             .then(|| host.model.config.dock.auto_hide_delay_ms.clamp(50, 1500));
@@ -1499,7 +1489,6 @@ fn dispatch_shared_winx_command(cmd: usize) {
                 } else {
                     host.model.config.dock.show_launchpad_button = false;
                 }
-                let _ = host.model.config.save();
                 let cfg = host.model.config.clone();
                 host.refresh_windows();
                 Some(DockAction::ConfigChanged(cfg))
@@ -1539,6 +1528,11 @@ fn invoke_dock_action_unlocked(action: DockAction) {
     }
 }
 
+/// A window of an app that runs as administrator refuses the shell.
+fn say_window_refused(lang: UiLang) {
+    invoke_dock_action_unlocked(DockAction::ShowError(lang.t("dock.window_refused").into()));
+}
+
 /// Dispatches non-Win+X Dock context menu commands with ZERO `HOST` `RefCell` borrows held
 /// across external Win32 calls (`WinXAction::execute`, `empty_recycle_bin`, `launch_app`,
 /// `close_window`, `terminate_app_process`, confirm dialogs, `action_callback`).
@@ -1569,7 +1563,9 @@ fn execute_dock_menu_command_unlocked(
         CMD_TOGGLE_ALWAYS_ON_TOP => {
             if let Some(item) = hit_item {
                 if let Some(hwnd) = item.primary_hwnd() {
-                    let _ = toggle_window_topmost(hwnd);
+                    if toggle_window_topmost(hwnd).is_none() {
+                        say_window_refused(lang);
+                    }
                 }
             }
         }
@@ -1634,8 +1630,7 @@ fn execute_dock_menu_command_unlocked(
             if let Some(item) = hit_item {
                 if let Some(hwnd) = item.primary_hwnd() {
                     let proceed = if confirm_destructive {
-                        let msg =
-                            format!("{}\nUnsaved changes in this app may be lost.", item.label);
+                        let msg = format!("{}\n{}", item.label, lang.t("dock.force_quit_msg"));
                         show_macos_confirm_dialog(&ConfirmDialogOptions {
                             icon: ConfirmDialogIcon::AppQuit,
                             title: lang.t("dock.force_quit"),
@@ -1649,7 +1644,12 @@ fn execute_dock_menu_command_unlocked(
                     } else {
                         true
                     };
-                    if proceed && terminate_app_process(hwnd) {
+                    if !proceed {
+                        return;
+                    }
+                    if !terminate_app_process(hwnd) {
+                        say_window_refused(lang);
+                    } else {
                         HOST.with(|cell| {
                             if let Ok(mut guard) = cell.try_borrow_mut() {
                                 if let Some(host) = guard.as_mut() {
@@ -1680,7 +1680,7 @@ fn execute_dock_menu_command_unlocked(
                 true
             };
             if proceed {
-                let _ = glass_win_shell::empty_recycle_bin();
+                let _ = glass_win_shell::empty_recycle_bin(confirm_destructive);
             }
         }
         CMD_SHOW_DESKTOP => WinXAction::ShowDesktop.execute(),
@@ -1703,7 +1703,6 @@ fn execute_dock_menu_command_unlocked(
                         host.model.config.dock.auto_hide = true;
                     }
                 }
-                let _ = host.model.config.save();
                 let cfg = host.model.config.clone();
                 host.apply_config(cfg.clone());
                 Some(DockAction::ConfigChanged(cfg))
@@ -1719,7 +1718,6 @@ fn execute_dock_menu_command_unlocked(
                 };
                 let host = guard.as_mut()?;
                 if apply_dock_add_item_cmd(&mut host.model.config, cmd_id, None) {
-                    let _ = host.model.config.save();
                     let cfg = host.model.config.clone();
                     host.refresh_windows_inner(true);
                     Some(DockAction::ConfigChanged(cfg))

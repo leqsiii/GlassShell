@@ -10,7 +10,7 @@ pub(super) fn open_context_menu(anchor_x: i32, anchor_y: i32) {
         let g = c.try_borrow().ok()?;
         let st = g.as_ref()?;
         Some((
-            st.config.theme.clone(),
+            StandaloneState::live_theme(&st.config),
             glass_win_shell::detect_os_lang(&st.config.general.language),
             st.island_cfg.mode,
             st.config.topbar.enabled,
@@ -390,7 +390,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
                         x: px((r.left + r.right) * 0.5),
                         y: px(r.bottom + 6.0),
                     };
-                    (at, text, st.config.theme.clone())
+                    (at, text, StandaloneState::live_theme(&st.config))
                 });
                 None
             });

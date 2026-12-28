@@ -132,13 +132,7 @@ impl TopBarState {
     pub(super) fn commit_edit_modules_live(&mut self) {
         // Another screen's layout is its own: the shared settings stay as they are.
         if self.extra.is_some() {
-            if let Err(e) = self.modules_cfg.save_for_screen(self.screen_index()) {
-                glass_core::logging::log_msg(
-                    glass_core::LogLevel::Warn,
-                    "topbar",
-                    &format!("Screen layout not saved: {e}"),
-                );
-            }
+            let _ = self.modules_cfg.save_for_screen(self.screen_index());
             return;
         }
         self.config.topbar.clock_centered = self.modules_cfg.is_clock_centered();
@@ -147,7 +141,6 @@ impl TopBarState {
         self.config.media.show_in_topbar =
             self.modules_cfg.mode_of(TopBarModuleId::MediaPlayer) != ModuleVisibility::Hidden;
         let _ = self.modules_cfg.save_for_screen(self.screen_index());
-        let _ = self.config.save();
         let cfg = self.config.clone();
         (self.callback)(TopBarAction::ConfigChanged(cfg));
     }

@@ -2201,8 +2201,11 @@ pub fn enter_desktop_edit_mode(dock_top_px: Option<i32>) {
             EditToolbarAction::ClearAll => {
                 let clear_snap = WIDGETS_HOST.with(|c| {
                     c.try_borrow().ok().and_then(|g| {
-                        g.as_ref()
-                            .map(|h| (h.config.theme.clone(), h.lang, h.config.widgets.items.len()))
+                        g.as_ref().map(|h| {
+                            let mut theme = h.config.theme.clone();
+                            theme.blur_enabled = h.tokens.effects.blur_enabled;
+                            (theme, h.lang, h.config.widgets.items.len())
+                        })
                     })
                 });
                 if let Some((theme, lang, count)) = clear_snap {

@@ -68,7 +68,7 @@ impl DockHostState {
             )
         };
 
-        let theme = self.model.config.theme.clone();
+        let theme = self.effective_theme();
         let lang = glass_win_shell::detect_os_lang(&self.model.config.general.language);
 
         // Menu 1 — `Start` (`Win+X`) & Menu 2 — `Launchpad`: share the exact same Win+X entries
@@ -628,7 +628,6 @@ impl DockHostState {
                     }
                 });
                 apply_dock_add_item_cmd(&mut self.model.config, CMD_ADD_SEPARATOR, insert_after);
-                let _ = self.model.config.save();
                 let cfg = self.model.config.clone();
                 self.refresh_windows_inner(true);
                 Some(DockAction::ConfigChanged(cfg))
@@ -637,7 +636,6 @@ impl DockHostState {
                 let item = hit_item?;
                 if let DockItemKind::UserSeparator { pinned_idx } = item.kind {
                     self.model.remove_separator(pinned_idx);
-                    let _ = self.model.config.save();
                     let cfg = self.model.config.clone();
                     self.refresh_windows_inner(true);
                     return Some(DockAction::ConfigChanged(cfg));
@@ -651,12 +649,12 @@ impl DockHostState {
                     self.refresh_windows_inner(true);
                     return Some(DockAction::TopBarRefresh);
                 }
-                None
+                let lang = glass_win_shell::detect_os_lang(&self.model.config.general.language);
+                Some(DockAction::ShowError(lang.t("dock.window_refused").into()))
             }
             CMD_DISABLE_DOCK => {
                 let mut cfg = self.model.config.clone();
                 cfg.dock.enabled = !cfg.dock.enabled;
-                let _ = cfg.save();
                 Some(DockAction::ConfigChanged(cfg))
             }
             CMD_TOGGLE_MAGNIFICATION => {
@@ -669,7 +667,6 @@ impl DockHostState {
                         .round()
                         .clamp(icon_sz + 12.0, (icon_sz + 12.0).max(128.0))
                 };
-                let _ = self.model.config.save();
                 let cfg = self.model.config.clone();
                 self.sync_overlay_bounds(false);
                 self.render_step();
@@ -679,13 +676,11 @@ impl DockHostState {
                 let next = !self.taskbar_guard.is_hidden();
                 self.taskbar_guard.set_hidden(next);
                 self.model.config.dock.hide_windows_taskbar = next;
-                let _ = self.model.config.save();
                 let cfg = self.model.config.clone();
                 Some(DockAction::ConfigChanged(cfg))
             }
             CMD_TOGGLE_AUTOHIDE => {
                 self.model.config.dock.auto_hide = !self.model.config.dock.auto_hide;
-                let _ = self.model.config.save();
                 let cfg = self.model.config.clone();
                 self.sync_bottom_appbar();
                 self.evaluate_auto_hide();
@@ -693,7 +688,6 @@ impl DockHostState {
             }
             CMD_REMOVE_SEARCH => {
                 self.model.config.dock.show_search_button = false;
-                let _ = self.model.config.save();
                 let cfg = self.model.config.clone();
                 self.refresh_windows();
                 Some(DockAction::ConfigChanged(cfg))

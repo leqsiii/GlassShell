@@ -766,6 +766,23 @@ fn queue_config_change(mut base: Rc<AppConfig>, mut changed: Rc<AppConfig>) {
     });
 }
 
+/// The live config with the change that still waits in the queue, for the way out: the main loop
+/// ends without running the queue when Windows shuts down.
+fn take_waiting_config(live: &AppConfig) -> Option<AppConfig> {
+    CMD_QUEUE.with(|q| {
+        let mut guard = q.try_borrow_mut().ok()?;
+        let at = guard
+            .iter()
+            .position(|queued| matches!(queued, ShellCommand::ApplyConfig { .. }))?;
+        match guard.remove(at) {
+            Some(ShellCommand::ApplyConfig { base, changed }) => {
+                Some(live.with_changes(&base, &changed))
+            }
+            _ => None,
+        }
+    })
+}
+
 /// The user chose to stay in Settings: what was to open after it must not come up later.
 fn forget_waiting_windows() {
     CMD_QUEUE.with(|q| {
@@ -1474,6 +1491,7 @@ fn main() {
             DockAction::ConfigChanged(cfg) => config_changed(ConfigHolder::Dock, cfg),
             DockAction::TopBarRefresh => push_cmd(ShellCommand::RefreshTopBar),
             DockAction::WindowsChanged => push_cmd(ShellCommand::RefreshWindows),
+            DockAction::ShowError(text) => queue_bg_toast(text),
             DockAction::Quit => push_cmd(ShellCommand::Quit),
         }),
     ) {
@@ -1542,6 +1560,7 @@ fn main() {
                 config_changed(ConfigHolder::TopBar, cfg);
             }
             TopBarAction::WindowsChanged => push_cmd(ShellCommand::RefreshWindows),
+            TopBarAction::ShowError(text) => queue_bg_toast(text),
             TopBarAction::MediaChanged(track) => push_cmd(ShellCommand::MediaChanged(track)),
             TopBarAction::Quit => push_cmd(ShellCommand::Quit),
         }),
@@ -3024,10 +3043,14 @@ fn main() {
                                     SpacesEditorOutcome::ReplaceTemplate { id, name, zones } => {
                                         if store.replace_template(id, name, zones) {
                                             let _ = store.set_active_snap_template(id);
-                                            let _ = store.save_atomic();
+                                            let saved = store.save_atomic().is_ok();
                                             let _ = emit_system_status(StatusNoticePayload {
                                                 kind: StatusEventKind::WindowAction,
-                                                title: lang.t("spaces.template_saved"),
+                                                title: lang.t(if saved {
+                                                    "spaces.template_saved"
+                                                } else {
+                                                    "set.save_failed"
+                                                }),
                                                 subtitle: "",
                                                 dwell_ms: 2_000,
                                                 theme: &eff_theme,
@@ -3038,10 +3061,14 @@ fn main() {
                                     }
                                     SpacesEditorOutcome::SaveAsNew { name, zones } => {
                                         if store.try_add_template(name, zones).is_some() {
-                                            let _ = store.save_atomic();
+                                            let saved = store.save_atomic().is_ok();
                                             let _ = emit_system_status(StatusNoticePayload {
                                                 kind: StatusEventKind::WindowAction,
-                                                title: lang.t("spaces.template_saved"),
+                                                title: lang.t(if saved {
+                                                    "spaces.template_saved"
+                                                } else {
+                                                    "set.save_failed"
+                                                }),
                                                 subtitle: "",
                                                 dwell_ms: 2_000,
                                                 theme: &eff_theme,
@@ -3323,7 +3350,7 @@ fn main() {
                     }
                     ShellCommand::ApplyConfig { base, changed } => {
                         let updated = config.with_changes(&base, &changed);
-                        // The sender may have saved its own copy, without what others changed.
+                        // The only place that writes a change of the Dock, the bar, the Island or a widget.
                         let _ = updated.save();
                         let diff = config.diff(&updated);
                         apply_shell_config_diff(
@@ -4225,7 +4252,10 @@ fn main() {
     }
 
     // The last chance for changes that could not be written; `save` logs a failure.
-    let _ = AppConfig::retry_unsaved();
+    let _ = match take_waiting_config(&config) {
+        Some(cfg) => cfg.save(),
+        None => AppConfig::retry_unsaved(),
+    };
     glass_gfx::perf_trace_flush_now();
     glass_gfx::clear_bg_shell_tick();
 
@@ -4459,6 +4489,22 @@ mod tests {
             matches!(&queued[..], [ShellCommand::ApplyConfig { changed, .. }]
             if changed.dock == from_dock.dock && changed.powertools == from_bar.powertools)
         );
+    }
+
+    #[test]
+    fn a_change_that_waits_at_the_end_is_still_saved() {
+        CMD_QUEUE.with(|q| q.borrow_mut().clear());
+        let base = Rc::new(AppConfig::default());
+        let mut changed = (*base).clone();
+        changed.powertools.awake = !base.powertools.awake;
+        let mut live = (*base).clone();
+        live.dock.show_search_button = !base.dock.show_search_button;
+        assert!(take_waiting_config(&live).is_none());
+        queue_config_change(base.clone(), Rc::new(changed.clone()));
+        let saved = take_waiting_config(&live).expect("a change waits");
+        assert_eq!(saved.powertools, changed.powertools);
+        assert_eq!(saved.dock, live.dock);
+        assert!(take_waiting_config(&live).is_none());
     }
 
     #[test]

@@ -3,6 +3,17 @@
 use super::*;
 
 impl SettingsState {
+    /// Saves the Spaces file and says how it went. `done` is the text of a success, if it needs one.
+    pub(super) fn save_spaces(&mut self, done: Option<&'static str>) {
+        let text = match self.spaces_store.save_atomic() {
+            Ok(()) => done,
+            Err(_) => Some("set.save_failed"),
+        };
+        if let Some(key) = text {
+            self.status_msg = detect_os_lang(&self.config.general.language).t(key).into();
+        }
+    }
+
     pub(super) fn handle_click(&mut self, x: f32, y: f32) -> Option<DeferredAction> {
         let Some(act) = self
             .controls
@@ -1072,8 +1083,7 @@ impl SettingsState {
                     .try_add_space(profile.name, profile.slots)
                     .is_some()
                 {
-                    let _ = self.spaces_store.save_atomic();
-                    self.status_msg = lang.t("spaces.saved_ok").into();
+                    self.save_spaces(Some("spaces.saved_ok"));
                 } else {
                     self.status_msg = lang.t("spaces.limit_reached").into();
                 }
@@ -1083,13 +1093,11 @@ impl SettingsState {
             }
             ControlAction::ToggleSpacesDragSnap => {
                 self.spaces_store.drag_snap_enabled = !self.spaces_store.drag_snap_enabled;
-                let _ = self.spaces_store.save_atomic();
-                self.status_msg = lang.t("spaces.saved_ok").into();
+                self.save_spaces(Some("spaces.saved_ok"));
             }
             ControlAction::SelectActiveSnapTemplate(id) => {
                 if self.spaces_store.set_active_snap_template(id) {
-                    let _ = self.spaces_store.save_atomic();
-                    self.status_msg = lang.t("spaces.template_saved").into();
+                    self.save_spaces(Some("spaces.template_saved"));
                 }
             }
             ControlAction::CreateSpaceFromTemplate(tpl_id) => {
@@ -1114,8 +1122,7 @@ impl SettingsState {
                             .try_add_space(profile.name, profile.slots)
                             .is_some()
                         {
-                            let _ = self.spaces_store.save_atomic();
-                            self.status_msg = lang.t("spaces.saved_ok").into();
+                            self.save_spaces(Some("spaces.saved_ok"));
                         } else {
                             self.status_msg = lang.t("spaces.limit_reached").into();
                         }
@@ -1137,21 +1144,18 @@ impl SettingsState {
                         .find(|s| s.id == space_id)
                     {
                         space.apply_template(&tpl);
-                        let _ = self.spaces_store.save_atomic();
-                        self.status_msg = lang.t("spaces.saved_ok").into();
+                        self.save_spaces(Some("spaces.saved_ok"));
                     }
                 }
             }
             ControlAction::DeleteSpaceTemplate(id) => {
                 if self.spaces_store.remove_template(id) {
-                    let _ = self.spaces_store.save_atomic();
-                    self.status_msg = lang.t("spaces.template_saved").into();
+                    self.save_spaces(Some("spaces.template_saved"));
                 }
             }
             ControlAction::ResetSpaceTemplates => {
                 self.spaces_store.reset_default_templates();
-                let _ = self.spaces_store.save_atomic();
-                self.status_msg = lang.t("spaces.templates_reset").into();
+                self.save_spaces(Some("spaces.templates_reset"));
             }
             ControlAction::RestoreSpace(id) => {
                 if let Some(space) = self
@@ -1170,7 +1174,7 @@ impl SettingsState {
                     return Some(DeferredAction::DeleteSpaceConfirmed(id));
                 }
                 if self.spaces_store.remove_space(id) {
-                    let _ = self.spaces_store.save_atomic();
+                    self.save_spaces(None);
                 }
             }
             ControlAction::OpenWinNotifSettings => {

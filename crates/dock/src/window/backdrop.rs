@@ -48,6 +48,14 @@ impl DockHostState {
         self.model.config.effective_blur(self.battery_saver_active)
     }
 
+    /// The saved theme with the blur as it should be right now, for menus and dialogs.
+    pub(super) fn effective_theme(&self) -> ThemeConfig {
+        ThemeConfig {
+            blur_enabled: self.effective_blur_enabled(),
+            ..self.model.config.theme.clone()
+        }
+    }
+
     pub(super) fn is_backdrop_active(&self) -> bool {
         self.model.config.dock.enabled
             && self.dock_window_visible

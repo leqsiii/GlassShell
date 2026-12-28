@@ -217,10 +217,11 @@ impl TopBarController {
             let mut modules_cfg = TopBarModulesConfig::load_or_create();
             let mut config = config;
             let mut modules_changed = false;
+            let mut config_fixed = false;
             if config.topbar.clock_centered != modules_cfg.is_clock_centered() {
                 if modules_cfg.is_clock_centered() {
                     config.topbar.clock_centered = true;
-                    let _ = config.save();
+                    config_fixed = true;
                 } else {
                     modules_cfg.sync_clock_centered(true);
                     modules_changed = true;
@@ -232,7 +233,7 @@ impl TopBarController {
                     modules_changed = true;
                 } else {
                     config.topbar.weather.enabled = true;
-                    let _ = config.save();
+                    config_fixed = true;
                 }
             }
             if modules_changed {
@@ -313,11 +314,15 @@ impl TopBarController {
             state.sync_telemetry_timer();
             glass_powertools::register_glass_island_topbar_hwnd(bar_hwnd.0 as isize);
             register_notch_drop(bar_hwnd);
+            let fixed = config_fixed.then(|| state.config.clone());
             TOPBAR.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     *g = Some(state);
                 }
             });
+            if let Some(cfg) = fixed {
+                invoke_topbar_callback_unlocked(TopBarAction::ConfigChanged(cfg));
+            }
 
             Ok(Self {
                 hwnd: bar_hwnd,

@@ -29,13 +29,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos,
-    ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
-    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, LoadCursorW, LoadIconW,
+    RegisterClassExW, SendMessageW, SetWindowPos, ShowWindow, HMENU, HTCAPTION, HWND_TOPMOST,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_ACTIVATE, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 static ABOUT_OPEN: AtomicBool = AtomicBool::new(false);
@@ -1399,28 +1398,19 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         force_foreground_window(hwnd);
         fade(hwnd, true);
 
-        let mut msg = MSG::default();
-        loop {
-            let closed = ABOUT_ST.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.closed))
-                    .unwrap_or(true)
-            });
-            if closed {
-                break;
-            }
-            let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 == 0 {
-                PostQuitMessage(msg.wParam.0 as i32);
-                break;
-            }
-            if ret.0 < 0 {
-                break;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        // The Dock and the bar go on moving behind this window.
+        glass_gfx::run_modal_frame_loop(
+            || {
+                let closed = ABOUT_ST.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| s.closed))
+                        .unwrap_or(true)
+                });
+                (closed, false)
+            },
+            || false,
+        );
 
         fade(hwnd, false);
         ABOUT_ST.with(|c| {

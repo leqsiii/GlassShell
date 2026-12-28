@@ -407,7 +407,7 @@ pub(super) fn execute_preset_menu(
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'N' as u16),
                     3 => WinXAction::PowerShell.execute(),
                     4 => {
-                        let _ = empty_recycle_bin();
+                        let _ = empty_recycle_bin(false);
                         return true;
                     }
                     _ => {}
@@ -565,7 +565,7 @@ pub(super) fn execute_preset_menu(
                         return true;
                     }
                     7 => {
-                        if hide_window_to_tray(fg_hwnd).is_some() {
+                        if hide_to_tray_or_say(fg_hwnd, lang) {
                             return true;
                         }
                     }
@@ -604,7 +604,7 @@ pub(super) fn execute_preset_menu(
                         return true;
                     }
                     3 => {
-                        if hide_window_to_tray(fg_hwnd).is_some() {
+                        if hide_to_tray_or_say(fg_hwnd, lang) {
                             return true;
                         }
                     }
@@ -779,7 +779,7 @@ pub(super) fn execute_preset_menu(
                     4 => open_user_folder("Documents"),
                     5 => open_user_folder("Pictures"),
                     6 => {
-                        let _ = empty_recycle_bin();
+                        let _ = empty_recycle_bin(false);
                         return true;
                     }
                     _ => {}
@@ -850,7 +850,7 @@ pub(super) fn execute_preset_menu(
                         return true;
                     }
                     5 => {
-                        if hide_window_to_tray(fg_hwnd).is_some() {
+                        if hide_to_tray_or_say(fg_hwnd, lang) {
                             return true;
                         }
                     }
@@ -1002,7 +1002,10 @@ pub(super) fn open_system_logo_menu_at(anchor_x_px: i32, anchor_y_px: i32, from_
             let cfg = AppConfig::load_or_create();
             (
                 detect_os_lang(&cfg.general.language),
-                cfg.theme.clone(),
+                ThemeConfig {
+                    blur_enabled: cfg.effective_blur(is_energy_saver_effective()),
+                    ..cfg.theme.clone()
+                },
                 cfg.topbar.enabled,
             )
         }
@@ -1200,7 +1203,6 @@ pub(super) fn open_system_logo_menu_at(anchor_x_px: i32, anchor_y_px: i32, from_
                             SYS_SETTINGS => (st.callback)(TopBarAction::OpenSettings),
                             SYS_DISABLE_TOPBAR => {
                                 st.config.topbar.enabled = !st.config.topbar.enabled;
-                                let _ = st.config.save();
                                 let cfg = st.config.clone();
                                 st.apply_config(cfg.clone());
                                 (st.callback)(TopBarAction::ConfigChanged(cfg));
@@ -1375,7 +1377,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
             hit_kind,
             st.monitor_rect.left + x_px,
             st.monitor_rect.top + dip_to_px(st.height_dip + TOPBAR_POPOVER_GAP_DIP, st.dpi),
-            st.config.theme.clone(),
+            st.effective_theme(),
             st.lang,
             st.telemetry.wifi_on,
             st.telemetry.bt_on,
@@ -1668,7 +1670,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                         if let Ok(mut g) = c.try_borrow_mut() {
                             if let Some(s) = g.as_mut() {
                                 s.config.powertools.awake = !s.config.powertools.awake;
-                                let _ = s.config.save();
                                 let cfg = s.config.clone();
                                 s.refresh_telemetry(true, false);
                                 (s.callback)(TopBarAction::ConfigChanged(cfg));
@@ -1720,7 +1721,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                             match cmd {
                                 1 => {
                                     s.config.powertools.awake = !s.config.powertools.awake;
-                                    let _ = s.config.save();
                                     let cfg = s.config.clone();
                                     s.refresh_telemetry(true, false);
                                     (s.callback)(TopBarAction::ConfigChanged(cfg));
@@ -2120,7 +2120,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                 }
                                 SYS_DISABLE_TOPBAR => {
                                     st.config.topbar.enabled = !st.config.topbar.enabled;
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.apply_config(cfg.clone());
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));
@@ -2150,7 +2149,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                     st.modules_cfg
                                         .sync_clock_centered(st.config.topbar.clock_centered);
                                     let _ = st.modules_cfg.save_for_screen(st.screen_index());
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, false);
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));
@@ -2158,7 +2156,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                 TOP_TOGGLE_DESKTOP_STRIP => {
                                     st.config.topbar.show_desktop_strip =
                                         !st.config.topbar.show_desktop_strip;
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, false);
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));
@@ -2166,7 +2163,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                 TOP_TOGGLE_ADAPTIVE => {
                                     st.config.topbar.adaptive_color =
                                         !st.config.topbar.adaptive_color;
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, false);
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));
@@ -2174,7 +2170,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                 TOP_TOGGLE_ADAPTIVE_SOLID => {
                                     st.config.topbar.adaptive_disable_glass =
                                         !st.config.topbar.adaptive_disable_glass;
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, false);
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));
@@ -2190,7 +2185,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                     st.modules_cfg
                                         .set_mode(TopBarModuleId::MediaPlayer.as_str(), next_mode);
                                     let _ = st.modules_cfg.save_for_screen(st.screen_index());
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, false);
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));
@@ -2198,7 +2192,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                 TOP_TOGGLE_GLOBAL_MENU => {
                                     st.config.topbar.show_global_menu =
                                         !st.config.topbar.show_global_menu;
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, true);
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));
@@ -2214,7 +2207,6 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                     st.modules_cfg
                                         .set_mode(TopBarModuleId::SystemTray.as_str(), next_mode);
                                     let _ = st.modules_cfg.save_for_screen(st.screen_index());
-                                    let _ = st.config.save();
                                     let cfg = st.config.clone();
                                     st.refresh_telemetry(true, false);
                                     pending_action = Some(TopBarAction::ConfigChanged(cfg));

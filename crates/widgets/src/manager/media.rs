@@ -14,8 +14,6 @@ impl WidgetsHost {
         self.config.widgets.enabled
             && (self.config.media.visualizer_in_widget || self.config.media.beat_border_in_widget)
             && !self.power_paused
-            && self.config.animations.enabled
-            && !self.tokens.motion.reduced_motion
             && !glass_gfx::global_motion().reduced_motion
             && self
                 .cached_media

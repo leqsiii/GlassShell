@@ -532,7 +532,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                         .with(|c| {
                             c.try_borrow()
                                 .ok()
-                                .and_then(|g| g.as_ref().map(|s| s.config.theme.clone()))
+                                .and_then(|g| g.as_ref().map(|s| s.effective_theme()))
                         })
                         .unwrap_or_default();
                     show_tray_tooltip_themed(cx, ty, &txt, &theme);
@@ -1034,7 +1034,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                         .as_ref()
                         .map(|m| m.source_app.clone())
                         .unwrap_or_default();
-                    Some((kind, st.lang, st.config.theme.clone(), src))
+                    Some((kind, st.lang, st.effective_theme(), src))
                 });
                 if let Some((kind, lang, theme, src)) = pending {
                     match kind {
@@ -1121,7 +1121,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 } else {
                     None
                 };
-                Some((hovered_kind, st.lang, st.config.theme.clone()))
+                Some((hovered_kind, st.lang, st.effective_theme()))
             });
             if let Some((hovered_kind, lang, theme)) = pending {
                 match hovered_kind {
@@ -1271,7 +1271,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                 st.dpi,
                                 st.lang.is_rtl(),
                                 st.lang,
-                                st.config.theme.clone(),
+                                st.effective_theme(),
                             ));
                         }
                         // A release under the bar is no click on a module.

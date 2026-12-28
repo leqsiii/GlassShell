@@ -33,6 +33,12 @@ All notable changes to GlassShell are documented in this file.
 - Internal: the largest Top Bar, Glass Island, flyout, Control Center, Dock, Start Menu, widget, banner, Settings, system call and app files are split by topic; both Islands share their device and shelf tabs; unused settings actions, config fields and 165 unused texts are gone.
 
 ### Fixed
+- **Windows that refuse:** "Always on top", "Hide to tray" and "Force Quit" say so when Windows does not allow them, for example for an app that runs as administrator. Such a window is no longer listed as hidden while it is still on the screen.
+- **Spaces:** if a layout cannot be saved, the shell says so. Before, it said "saved".
+- **Recycle Bin:** the Dock asks once before emptying it, not twice.
+- **About and What's New:** the Dock and the Top Bar go on moving behind them.
+- **Energy saver:** menus and dialogs of the Dock, the Top Bar, the Glass Island and the widgets follow it, like the surfaces they open from.
+- **Reduced Motion of Windows** also stops the music border of the Dock. The warning before "Force Quit" is translated.
 - **Settings no longer come back:** a change in the Dock, the Top Bar or a widget made while Settings or a popup is open is merged with the others. Before, the whole old settings could replace what you had just applied.
 - **Control Center from the standalone Glass Island** opens the details of Wi-Fi, Bluetooth, sound, battery, display and projection, uses your own tiles, and changes the theme at once.
 - **"Stay" in the question about unsaved changes** also cancels the window that was about to open. It no longer appears later, when Settings closes.

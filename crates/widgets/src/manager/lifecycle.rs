@@ -462,10 +462,8 @@ impl WidgetsHost {
         }
 
         let reuses_layers = viz_frame && self.wants_media_viz();
-        let media_viz_enabled = self.config.media.visualizer_in_widget
-            && self.config.animations.enabled
-            && !self.tokens.motion.reduced_motion
-            && !glass_gfx::global_motion().reduced_motion;
+        let media_viz_enabled =
+            self.config.media.visualizer_in_widget && !glass_gfx::global_motion().reduced_motion;
         let media_beat_border = self.config.media.beat_border_in_widget;
         let media_beat_intensity = self.config.media.beat_rim_intensity.multiplier();
         let media_viz_palette = self.config.media.visualizer_palette;

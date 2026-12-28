@@ -400,6 +400,8 @@ pub enum TopBarAction {
     ConfigChanged(AppConfig),
     MediaChanged(Option<MediaTrackInfo>),
     WindowsChanged,
+    /// What the user asked for did not work: says so on screen.
+    ShowError(String),
     Quit,
 }
 
@@ -2846,7 +2848,6 @@ pub fn apply_dark_mode_live(next_dark: bool) {
             return true;
         };
         st.config.apply_explicit_dark_mode(next_dark);
-        let _ = st.config.save();
         let next_cfg = st.config.clone();
         st.apply_config(next_cfg.clone());
         (st.callback)(TopBarAction::ConfigChanged(next_cfg));
@@ -2956,6 +2957,17 @@ impl Drop for LogoMenuOpenGuard {
 }
 
 /// Safely invokes `TopBarState::callback` with NO active `TOPBAR` `RefCell` borrow held.
+/// Call it without holding the `TOPBAR` borrow.
+fn hide_to_tray_or_say(hwnd: isize, lang: UiLang) -> bool {
+    let hidden = hide_window_to_tray(hwnd).is_some();
+    if !hidden {
+        invoke_topbar_callback_unlocked(TopBarAction::ShowError(
+            lang.t("dock.window_refused").into(),
+        ));
+    }
+    hidden
+}
+
 fn invoke_topbar_callback_unlocked(action: TopBarAction) {
     let mut cb_opt = TOPBAR.with(|c| {
         let mut guard = c.try_borrow_mut().ok()?;

@@ -931,6 +931,18 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         ],
     ),
     (
+        "dock.force_quit_msg",
+        [
+            "Unsaved changes in this app will be lost.", "Незбережені зміни в цій програмі буде втрачено.", "Несохранённые изменения в этом приложении будут потеряны.", "ستفقد التغييرات غير المحفوظة في هذا التطبيق.", "Незапазените промени в това приложение ще бъдат загубени.", "此应用中未保存的更改将会丢失。", "此應用程式中未儲存的變更將會遺失。", "Neuložené změny v této aplikaci budou ztraceny.", "Niet-opgeslagen wijzigingen in deze app gaan verloren.", "Les modifications non enregistrées de cette application seront perdues.", "Nicht gespeicherte Änderungen in dieser App gehen verloren.", "Οι μη αποθηκευμένες αλλαγές σε αυτή την εφαρμογή θα χαθούν.", "Az alkalmazás nem mentett módosításai elvesznek.", "Le modifiche non salvate in questa app andranno perse.", "このアプリの保存されていない変更は失われます。", "이 앱의 저장되지 않은 변경 사항이 손실됩니다.", "Niezapisane zmiany w tej aplikacji zostaną utracone.", "As alterações não salvas neste app serão perdidas.", "As alterações não guardadas nesta aplicação serão perdidas.", "Neuložené zmeny v tejto aplikácii sa stratia.", "Se perderán los cambios sin guardar de esta aplicación.", "Osparade ändringar i den här appen går förlorade.", "การเปลี่ยนแปลงที่ยังไม่ได้บันทึกในแอปนี้จะหายไป", "Bu uygulamadaki kaydedilmemiş değişiklikler kaybolacak.", "Các thay đổi chưa lưu trong ứng dụng này sẽ bị mất.",
+        ],
+    ),
+    (
+        "dock.window_refused",
+        [
+            "Windows did not allow this. The app may be running as administrator.", "Windows цього не дозволила. Можливо, програму запущено від імені адміністратора.", "Windows этого не разрешила. Возможно, приложение запущено от имени администратора.", "لم يسمح Windows بذلك. قد يكون التطبيق قيد التشغيل كمسؤول.", "Windows не разреши това. Приложението може да работи като администратор.", "Windows 不允许此操作。该应用可能正以管理员身份运行。", "Windows 不允許此操作。該應用程式可能正以系統管理員身分執行。", "Systém Windows to nepovolil. Aplikace možná běží jako správce.", "Windows stond dit niet toe. De app wordt mogelijk als administrator uitgevoerd.", "Windows ne l'a pas autorisé. L'application s'exécute peut-être en tant qu'administrateur.", "Windows hat dies nicht zugelassen. Die App läuft möglicherweise als Administrator.", "Τα Windows δεν το επέτρεψαν. Η εφαρμογή ίσως εκτελείται ως διαχειριστής.", "A Windows ezt nem engedélyezte. Az alkalmazás talán rendszergazdaként fut.", "Windows non lo ha consentito. L'app potrebbe essere in esecuzione come amministratore.", "Windows で許可されませんでした。アプリが管理者として実行されている可能性があります。", "Windows에서 허용하지 않았습니다. 앱이 관리자 권한으로 실행 중일 수 있습니다.", "System Windows na to nie pozwolił. Aplikacja może działać jako administrator.", "O Windows não permitiu isso. O app pode estar em execução como administrador.", "O Windows não o permitiu. A aplicação pode estar a ser executada como administrador.", "Systém Windows to nepovolil. Aplikácia je možno spustená ako správca.", "Windows no lo ha permitido. Es posible que la aplicación se ejecute como administrador.", "Windows tillät inte detta. Appen kanske körs som administratör.", "Windows ไม่อนุญาตให้ทำสิ่งนี้ แอปอาจกำลังทำงานในฐานะผู้ดูแลระบบ", "Windows buna izin vermedi. Uygulama yönetici olarak çalışıyor olabilir.", "Windows không cho phép việc này. Ứng dụng có thể đang chạy với quyền quản trị viên.",
+        ],
+    ),
+    (
         "dock.unpin",
         [
             "Unpin from Dock", "Відкріпити від Dock", "Открепить от Dock", "إلغاء التثبيت من Dock",

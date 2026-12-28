@@ -575,7 +575,7 @@ pub(super) fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
                                 if st.spaces_store.remove_space(id) {
-                                    let _ = st.spaces_store.save_atomic();
+                                    st.save_spaces(None);
                                     st.render();
                                 }
                             }

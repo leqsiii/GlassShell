@@ -453,7 +453,15 @@ impl SpacesStore {
     }
 
     pub fn save_atomic(&self) -> Result<(), String> {
-        self.save_to_path(&Self::file_path())
+        let result = self.save_to_path(&Self::file_path());
+        if let Err(e) = &result {
+            crate::logging::log_msg(
+                crate::LogLevel::Error,
+                "spaces",
+                &format!("Spaces not saved: {e}"),
+            );
+        }
+        result
     }
 
     pub(crate) fn save_to_path(&self, path: &Path) -> Result<(), String> {

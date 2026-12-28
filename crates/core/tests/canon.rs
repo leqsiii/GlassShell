@@ -429,6 +429,24 @@ fn a_settings_change_alone_does_not_reserve_the_space_again() {
     assert!(dock[arm..].contains("if host.recompute_display_metrics(false) {"));
 }
 
+/// The Dock, the bar and the widgets hold copies that can be old. They report a change, `app` merges
+/// it into the live config and writes it (`docs/INTERFACE_LOGIC.md`, section 4).
+#[test]
+fn only_the_owner_of_the_config_writes_it() {
+    for crate_name in ["dock", "topbar", "widgets", "spotlight", "launchpad"] {
+        for file in rust_files(&repo().join("crates").join(crate_name).join("src")) {
+            let src = read(&file);
+            for call in ["config.save()", "cfg.save()"] {
+                assert!(
+                    !without_tests(&src).contains(call),
+                    "{} writes its own copy of the config: report ConfigChanged",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
 /// `taskkill` closes the visible windows. The shell quits then, it does not go on without a bar.
 #[test]
 fn closing_a_visible_shell_window_quits_the_shell() {

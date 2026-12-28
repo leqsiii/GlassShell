@@ -476,10 +476,18 @@ impl TopBarModulesConfig {
     }
 
     pub fn save_for_screen(&self, screen: Option<usize>) -> Result<(), String> {
-        match screen {
+        let result = match screen {
             Some(index) => self.save_to_path_atomic(&Self::screen_path(index), None),
             None => self.save_atomic(),
+        };
+        if let Err(e) = &result {
+            crate::logging::log_msg(
+                crate::LogLevel::Warn,
+                "topbar",
+                &format!("Module layout not saved: {e}"),
+            );
         }
+        result
     }
 
     pub fn load_or_create() -> Self {

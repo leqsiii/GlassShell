@@ -1334,15 +1334,12 @@ impl DockModel {
             .position(|p| pinned_entries_match(p, &entry))
         {
             // Enrich legacy bare `.exe` pins in place when a shortcut supplies AUMID / custom icon.
-            let mut upgraded = false;
             if let Some(existing) = self.config.dock.pinned_apps.get_mut(existing_idx) {
                 if existing.aumid.is_none() && entry.aumid.is_some() {
                     existing.aumid = entry.aumid.clone();
-                    upgraded = true;
                 }
                 if existing.icon_path.is_none() && entry.icon_path.is_some() {
                     existing.icon_path = entry.icon_path.clone();
-                    upgraded = true;
                 }
             }
             if let Some(target_idx) = insert_at {
@@ -1350,14 +1347,8 @@ impl DockModel {
                 if clamped != existing_idx {
                     let moved = self.config.dock.pinned_apps.remove(existing_idx);
                     self.config.dock.pinned_apps.insert(clamped, moved);
-                    #[cfg(not(test))]
-                    let _ = self.config.save();
                     return Some(clamped);
                 }
-            }
-            if upgraded {
-                #[cfg(not(test))]
-                let _ = self.config.save();
             }
             return None;
         }
@@ -1365,8 +1356,6 @@ impl DockModel {
             .map(|i| i.min(self.config.dock.pinned_apps.len()))
             .unwrap_or(self.config.dock.pinned_apps.len());
         self.config.dock.pinned_apps.insert(idx, entry);
-        #[cfg(not(test))]
-        let _ = self.config.save();
         Some(idx)
     }
 
@@ -1395,16 +1384,12 @@ impl DockModel {
             .dock
             .pinned_apps
             .insert(idx, PinnedApp::separator());
-        #[cfg(not(test))]
-        let _ = self.config.save();
     }
 
     pub fn remove_separator(&mut self, pinned_idx: usize) {
         if let Some(p) = self.config.dock.pinned_apps.get(pinned_idx) {
             if p.is_separator() {
                 self.config.dock.pinned_apps.remove(pinned_idx);
-                #[cfg(not(test))]
-                let _ = self.config.save();
             }
         }
     }
@@ -1482,8 +1467,6 @@ impl DockModel {
             .dock
             .pinned_apps
             .retain(|p| p.is_separator() || !pinned_entries_match(p, &probe));
-        #[cfg(not(test))]
-        let _ = self.config.save();
     }
 
     pub fn pinned_index_for_item(&self, item_idx: usize) -> Option<usize> {
@@ -1604,10 +1587,9 @@ impl DockModel {
         let fit = self.fit();
         let base_size = fit.icon_size;
         let max_size = fit.max_icon_size;
-        let anim_cfg = &self.config.animations;
         let motion = glass_gfx::global_motion();
-        let anim_off = !anim_cfg.enabled || !motion.enabled;
-        let reduced = anim_cfg.reduced_motion || motion.reduced_motion;
+        let anim_off = !motion.enabled;
+        let reduced = motion.reduced_motion;
         let eff_max = if reduced {
             base_size + (max_size - base_size) * 0.28
         } else {

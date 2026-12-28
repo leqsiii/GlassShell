@@ -197,6 +197,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Recent, SHEmptyRecycleBinW, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DEFAULT,
+    SHERB_NOCONFIRMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, FindWindowW, GetAncestor, GetForegroundWindow, GetTopWindow, GetWindow,
@@ -292,14 +293,15 @@ pub(crate) fn shell_exec(verb: &str, file: &str, params: &str) {
     }
 }
 
-/// Starts emptying the Recycle Bin (standard Windows confirmation/progress UI) on its own STA
-/// thread, so the shell keeps running. Returns `false` if one is already open or the thread failed.
-pub fn empty_recycle_bin() -> bool {
+/// Starts emptying the Recycle Bin on its own STA thread, so the shell keeps running. Windows asks
+/// first, unless the user has `confirmed` it in a dialog of the shell. Returns `false` if one is already open or the thread failed.
+pub fn empty_recycle_bin(confirmed: bool) -> bool {
+    let flags = if confirmed { SHERB_NOCONFIRMATION } else { 0 };
     static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-    spawn_single_flight(&IN_FLIGHT, "glass-recycle-bin", || {
+    spawn_single_flight(&IN_FLIGHT, "glass-recycle-bin", move || {
         let _com = ComApartmentGuard::ensure_sta();
         // SAFETY: no owner window, null root path means all drives.
-        let result = unsafe { SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), 0) };
+        let result = unsafe { SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), flags) };
         if let Err(e) = result {
             // Also returned for "already empty" and for a cancelled dialog.
             glass_core::logging::log_msg(

@@ -5,10 +5,9 @@ use glass_core::{
 };
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
-    draw_liquid_glass_card, draw_traffic_lights, draw_vec_search, force_foreground_window,
-    has_native_blur, monitor_from_cursor, monitor_from_point, ActiveModalGuard, DesignTokens,
-    FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, RoundedBlurBackdrop,
-    TextAlign, TrafficLightKind,
+    draw_dialog_frame, draw_traffic_lights, draw_vec_search, force_foreground_window,
+    monitor_from_cursor, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
+    GfxSurface, PopupAlignX, PopupAlignY, TextAlign, TrafficLightKind,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,16 +56,9 @@ enum GalHit {
     AddBtn,
 }
 
-enum GalBackdrop {
-    Win11(RoundedBlurBackdrop),
-    Win10(GlassBackdropWindow),
-    None,
-}
-
 struct GalleryState {
     hwnd: HWND,
     surface: GfxSurface,
-    backdrop: GalBackdrop,
     tokens: DesignTokens,
     lang: UiLang,
     dpi: f32,
@@ -312,38 +304,6 @@ impl GalleryState {
         self.kick_anim();
     }
 
-    fn sync_backdrop(&mut self, show: bool) {
-        let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round();
-        match &mut self.backdrop {
-            GalBackdrop::Win11(bd) => {
-                if show && self.tokens.effects.blur_enabled {
-                    bd.set_dark(self.tokens.dark);
-                    bd.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
-                } else {
-                    bd.set_visible(false);
-                }
-            }
-            GalBackdrop::Win10(bd) => {
-                if show && self.tokens.effects.blur_enabled {
-                    bd.sync_pair_rounded(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        self.x_px,
-                        self.y_px,
-                        self.w_px,
-                        self.h_px,
-                        rad_px as i32,
-                        SWP_NOACTIVATE,
-                        true,
-                    );
-                } else {
-                    bd.hide();
-                }
-            }
-            GalBackdrop::None => {}
-        }
-    }
-
     fn step_frame(&mut self) {
         let now = Instant::now();
         let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
@@ -354,7 +314,6 @@ impl GalleryState {
         if self.closing && self.open_spring.value <= 0.04 {
             self.closed = true;
             self.animating = false;
-            self.sync_backdrop(false);
             return;
         }
         self.animating = a1 || a2 || self.closing;
@@ -388,53 +347,7 @@ impl GalleryState {
                 };
                 ctx.SetTransform(&root_mat);
 
-                let full = D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: GAL_W - 0.5,
-                    bottom: GAL_H - 0.5,
-                };
-                draw_liquid_glass_card(
-                    &self.surface,
-                    full,
-                    t.radius_window,
-                    t,
-                    self.dragging,
-                    false,
-                    open_t,
-                );
-
-                // Adaptive frost scrim inset 1 DIP so single-pass specular rim stays razor-sharp (zero double-draw!)
-                let scrim_col = if t.dark {
-                    D2D1_COLOR_F {
-                        r: 0.07,
-                        g: 0.08,
-                        b: 0.12,
-                        a: 0.46 * open_t,
-                    }
-                } else {
-                    D2D1_COLOR_F {
-                        r: 0.97,
-                        g: 0.98,
-                        b: 1.0,
-                        a: 0.52 * open_t,
-                    }
-                };
-                if let Ok(scrim_b) = self.surface.get_or_create_brush(scrim_col) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: full.left + 1.0,
-                                top: full.top + 1.0,
-                                right: full.right - 1.0,
-                                bottom: full.bottom - 1.0,
-                            },
-                            radiusX: (t.radius_window - 1.0).max(4.0),
-                            radiusY: (t.radius_window - 1.0).max(4.0),
-                        },
-                        &scrim_b,
-                    );
-                }
+                draw_dialog_frame(&self.surface, GAL_W, GAL_H, t, open_t);
 
                 // Top-center macOS drag grabber pill
                 let pill_r = D2D_RECT_F {
@@ -1109,7 +1022,6 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                                 SWP_NOZORDER | SWP_NOACTIVATE,
                             );
                             let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
-                            st.sync_backdrop(true);
                             st.render();
                         }
                     }
@@ -1125,17 +1037,6 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                         if GetWindowRect(hwnd, &mut rc).is_ok() {
                             st.x_px = rc.left;
                             st.y_px = rc.top;
-                            if let GalBackdrop::Win10(ref bd) = st.backdrop {
-                                if st.tokens.effects.blur_enabled && !st.closing {
-                                    bd.move_behind(
-                                        hwnd,
-                                        rc.left,
-                                        rc.top,
-                                        rc.right - rc.left,
-                                        rc.bottom - rc.top,
-                                    );
-                                }
-                            }
                         }
                     }
                 }
@@ -1550,25 +1451,8 @@ pub fn show_widget_gallery_ex(
             return WidgetGalleryOutcome::default();
         };
 
-        let tokens = DesignTokens::from_theme(theme);
-        let backdrop = if tokens.effects.blur_enabled {
-            if has_native_blur() {
-                match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
-                    Ok(bd) => GalBackdrop::Win11(bd),
-                    Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)
-                        .map(GalBackdrop::Win10)
-                        .unwrap_or(GalBackdrop::None),
-                }
-            } else {
-                GlassBackdropWindow::new_with_blur(tokens.dark, true)
-                    .map(GalBackdrop::Win10)
-                    .unwrap_or(GalBackdrop::None)
-            }
-        } else {
-            GalBackdrop::None
-        };
+        let tokens = DesignTokens::solid_window(theme);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
-            drop(backdrop);
             let _ = DestroyWindow(hwnd);
             return WidgetGalleryOutcome::default();
         };
@@ -1584,7 +1468,6 @@ pub fn show_widget_gallery_ex(
         let mut st = GalleryState {
             hwnd,
             surface,
-            backdrop,
             tokens,
             lang,
             dpi,
@@ -1619,7 +1502,6 @@ pub fn show_widget_gallery_ex(
             closed: false,
             destroyed: false,
         };
-        st.sync_backdrop(true);
         st.render();
         GAL_STATE.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {

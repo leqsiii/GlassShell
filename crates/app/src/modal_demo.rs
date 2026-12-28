@@ -33,6 +33,7 @@ const NAMES: &[&str] = &[
     "timer",
     "note-editor",
     "update-offer",
+    "widget-gallery",
 ];
 const COLUMNS: usize = 5;
 
@@ -280,6 +281,9 @@ fn show(name: &str) {
         }
         "timer" => {
             let _ = glass_widgets::timer_input::show_custom_timer_dialog(300, lang, theme);
+        }
+        "widget-gallery" => {
+            let _ = glass_widgets::show_widget_gallery(&config.widgets, lang, theme);
         }
         "note-editor" => {
             let _ = glass_widgets::note_editor::show_note_editor(

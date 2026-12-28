@@ -4,13 +4,12 @@
 //! and pre-configured module toggles (e.g. Battery, Wi-Fi, Bluetooth, Keyboard Layout hidden
 //! automatically when absent on a desktop PC). Releases `GfxSurface` & trims GPU memory on exit.
 
-use glass_core::{DevicePresetInput, FirstRunPresetSelection, SurfaceRole, ThemeConfig, UiLang};
+use glass_core::{DevicePresetInput, FirstRunPresetSelection, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
     draw_focus_ring, draw_inset_row_divider, draw_toggle, is_device_loss_hr, monitor_from_cursor,
-    os_backdrop_tier, ActiveModalGuard, ButtonVariant, ControlAnims, ControlState, DesignTokens,
-    FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier, PopupAlignX, PopupAlignY,
-    RoundedBlurBackdrop, TextAlign,
+    ActiveModalGuard, ButtonVariant, ControlAnims, ControlState, DesignTokens, FontWeight,
+    GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -76,9 +75,6 @@ enum Outcome {
 struct FirstRunState {
     hwnd: HWND,
     surface: Option<GfxSurface>,
-    win11_blur: Option<RoundedBlurBackdrop>,
-    win10_backdrop: Option<GlassBackdropWindow>,
-    blur_enabled: bool,
     dpi: f32,
     width_dip: f32,
     height_dip: f32,
@@ -479,7 +475,7 @@ fn move_focus(st: &mut FirstRunState, delta: isize) {
     st.focused = Some(visible[next_idx]);
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         FR_STATE.with(|c| {
@@ -487,8 +483,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(glass_gfx::DialogLayers {
                     surface: s.surface.as_mut(),
-                    blur: s.win11_blur.as_mut(),
-                    win10: s.win10_backdrop.as_ref(),
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -549,36 +543,19 @@ unsafe extern "system" fn fr_wnd_proc(
                                 let h_px = (r.bottom - r.top).max(1);
                                 st.width_dip = (w_px as f32 / scale).max(320.0);
                                 st.height_dip = (h_px as f32 / scale).max(320.0);
-                                let rad_px = glass_gfx::dialog_radius(&st.tokens) * scale;
-                                if let Some(ref bd) = st.win10_backdrop {
-                                    bd.sync_pair_rounded(
-                                        hwnd,
-                                        HWND_TOPMOST,
-                                        x,
-                                        y,
-                                        w_px,
-                                        h_px,
-                                        rad_px.round() as i32,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                        st.blur_enabled,
-                                    );
-                                } else {
-                                    let _ = SetWindowPos(
-                                        hwnd,
-                                        None,
-                                        x,
-                                        y,
-                                        w_px,
-                                        h_px,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                    );
-                                }
+
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    None,
+                                    x,
+                                    y,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOACTIVATE | SWP_NOZORDER,
+                                );
+
                                 if let Some(ref mut surf) = st.surface {
                                     let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
-                                }
-                                if let Some(ref mut blur) = st.win11_blur {
-                                    blur.set_window_dark(st.tokens.dark);
-                                    blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
                                 }
                                 render_first_run(st);
                             }
@@ -854,36 +831,11 @@ pub fn show_first_run_setup(
             return None;
         };
 
-        let tokens = DesignTokens::from_theme(theme);
-        let blur_on = tokens.effects.blur_enabled;
-        let pop_r = glass_gfx::dialog_radius(&tokens);
-        let rad_px = pop_r * scale;
-        let mut win11_blur = None;
-        let mut win10_backdrop = None;
-        if blur_on {
-            match os_backdrop_tier() {
-                OsBackdropTier::Win11RoundedBlur => {
-                    if let Ok(mut b) =
-                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::ModalSheet.blur_dip())
-                    {
-                        b.set_window_dark(tokens.dark);
-                        b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
-                        win11_blur = Some(b);
-                    }
-                }
-                OsBackdropTier::Win10ClippedGlass => {
-                    win10_backdrop = GlassBackdropWindow::new_with_blur(theme.dark_mode, true);
-                }
-                OsBackdropTier::BasicFallback => {}
-            }
-        }
+        let tokens = DesignTokens::solid_window(theme);
 
         let mut st = FirstRunState {
             hwnd,
             surface: Some(surface),
-            win11_blur,
-            win10_backdrop,
-            blur_enabled: blur_on,
             dpi,
             width_dip,
             height_dip,
@@ -903,21 +855,6 @@ pub fn show_first_run_setup(
         };
         render_first_run(&mut st);
 
-        let has_win10_bd = st.win10_backdrop.is_some();
-        if let Some(ref bd) = st.win10_backdrop {
-            bd.sync_pair_rounded(
-                hwnd,
-                HWND_TOPMOST,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
-                rad_px.round() as i32,
-                SWP_SHOWWINDOW,
-                blur_on,
-            );
-        }
-
         let stored = FR_STATE.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = Some(st);
@@ -932,9 +869,7 @@ pub fn show_first_run_setup(
         }
 
         let _modal = ActiveModalGuard::register(hwnd);
-        if !has_win10_bd {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
-        }
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
         fade(hwnd, true);
         let _ = SetForegroundWindow(hwnd);
@@ -969,8 +904,6 @@ pub fn show_first_run_setup(
                 .and_then(|mut g| g.take())
                 .and_then(|mut s| {
                     let _ = s.hwnd;
-                    s.win11_blur = None;
-                    s.win10_backdrop = None;
                     s.surface = None;
                     match s.outcome {
                         Outcome::ApplyCustom => Some(s.sel),
@@ -1010,13 +943,10 @@ mod tests {
         let mut st = FirstRunState {
             hwnd: HWND::default(),
             surface: None,
-            win11_blur: None,
-            win10_backdrop: None,
-            blur_enabled: true,
             dpi: 96.0,
             width_dip: MODAL_W_DIP,
             height_dip: MODAL_H_DIP,
-            tokens: DesignTokens::from_theme(&ThemeConfig::default()),
+            tokens: DesignTokens::solid_window(&ThemeConfig::default()),
             lang: UiLang::En,
             input: input.clone(),
             sel: FirstRunPresetSelection::from_device(&input),

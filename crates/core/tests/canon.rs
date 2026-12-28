@@ -447,6 +447,37 @@ fn only_the_owner_of_the_config_writes_it() {
     }
 }
 
+/// Every dialog is the same opaque sheet (`docs/design/DESIGN.md`, section 2).
+#[test]
+fn no_dialog_is_glass() {
+    let mut dialogs = 0;
+    for file in rust_files(&repo().join("crates")) {
+        let src = read(&file);
+        let src = without_tests(&src);
+        if !is_shipped(&file)
+            || !src.contains("draw_dialog_frame(")
+            || file.ends_with("gfx/src/components.rs")
+        {
+            continue;
+        }
+        dialogs += 1;
+        assert!(
+            src.contains("DesignTokens::solid_window("),
+            "{} draws a dialog without the opaque tokens",
+            file.display()
+        );
+        for glass in [
+            "DesignTokens::from_theme(",
+            "DesignTokens::sampled(",
+            "RoundedBlurBackdrop",
+            "GlassBackdropWindow",
+        ] {
+            assert!(!src.contains(glass), "{} uses {glass}", file.display());
+        }
+    }
+    assert!(dialogs >= 10, "only {dialogs} dialogs found");
+}
+
 /// `taskkill` closes the visible windows. The shell quits then, it does not go on without a bar.
 #[test]
 fn closing_a_visible_shell_window_quits_the_shell() {

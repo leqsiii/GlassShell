@@ -2,9 +2,9 @@ use crate::state::{format_timer_hms, parse_timer_duration_secs};
 use glass_core::{Spring, SpringConfig, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
-    force_foreground_window, has_native_blur, monitor_from_cursor, monitor_from_point,
-    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX,
-    PopupAlignY, RoundedBlurBackdrop, SwipeVelocityTracker, TextAlign,
+    draw_dialog_frame, force_foreground_window, monitor_from_cursor, monitor_from_point,
+    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, PopupAlignX, PopupAlignY,
+    SwipeVelocityTracker, TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,10 +27,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, IsWindow,
     LoadCursorW, RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, HMENU,
     HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_NOZORDER, SW_SHOW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_SETCURSOR, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const DIALOG_W: f32 = 320.0;
@@ -61,12 +61,6 @@ enum TiHit {
     StartBtn,
 }
 
-enum TiBackdrop {
-    Win11(RoundedBlurBackdrop),
-    Win10(GlassBackdropWindow),
-    None,
-}
-
 struct TimerInputFonts {
     gfx_gen: u64,
     rtl: bool,
@@ -90,7 +84,6 @@ struct TimerInputState {
     wheel_drag: Option<WheelDrag>,
     hwnd: HWND,
     surface: GfxSurface,
-    backdrop: TiBackdrop,
     fonts: Option<TimerInputFonts>,
     tokens: DesignTokens,
     lang: UiLang,
@@ -296,38 +289,6 @@ impl TimerInputState {
         self.commit_wheel();
     }
 
-    fn sync_backdrop(&mut self, visible: bool) {
-        let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round();
-        match &mut self.backdrop {
-            TiBackdrop::Win11(rb) => {
-                if visible {
-                    rb.set_dark(self.tokens.dark);
-                    rb.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
-                } else {
-                    rb.set_visible(false);
-                }
-            }
-            TiBackdrop::Win10(bd) => {
-                if visible {
-                    bd.sync_pair_rounded(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        self.x_px,
-                        self.y_px,
-                        self.w_px,
-                        self.h_px,
-                        rad_px as i32,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        self.tokens.effects.blur_enabled,
-                    );
-                } else {
-                    bd.hide();
-                }
-            }
-            TiBackdrop::None => {}
-        }
-    }
-
     fn hit_rects(&self) -> Vec<(TiHit, D2D_RECT_F)> {
         let mut out = Vec::with_capacity(14);
         let pad = glass_gfx::DIALOG_PAD;
@@ -407,7 +368,6 @@ impl TimerInputState {
         if self.closing && t <= 0.05 {
             self.closed = true;
             self.animating = false;
-            self.sync_backdrop(false);
             return;
         }
         let mut wheel_still = false;
@@ -447,7 +407,7 @@ impl TimerInputState {
             };
             ctx.SetTransform(&mat);
 
-            glass_gfx::draw_dialog_frame(&self.surface, DIALOG_W, DIALOG_H, &t, open_t);
+            draw_dialog_frame(&self.surface, DIALOG_W, DIALOG_H, &t, open_t);
 
             let draw_txt = |s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, col: D2D1_COLOR_F| {
                 if let Ok(b) = self.surface.get_or_create_brush(col) {
@@ -650,21 +610,14 @@ impl TimerInputState {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         TI_STATE.with(|c| {
             // Let go before the next message is pumped.
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
-                let (blur, win10) = match &mut s.backdrop {
-                    TiBackdrop::Win11(b) => (Some(b), None),
-                    TiBackdrop::Win10(b) => (None, Some(&*b)),
-                    TiBackdrop::None => (None, None),
-                };
                 frame(glass_gfx::DialogLayers {
                     surface: Some(&mut s.surface),
-                    blur,
-                    win10,
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -758,7 +711,6 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 SWP_NOZORDER | SWP_NOACTIVATE,
                             );
                             let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
-                            st.sync_backdrop(true);
                             st.render();
                         }
                     }
@@ -774,17 +726,6 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         if GetWindowRect(hwnd, &mut rc).is_ok() {
                             st.x_px = rc.left;
                             st.y_px = rc.top;
-                            if let TiBackdrop::Win10(ref bd) = st.backdrop {
-                                if st.tokens.effects.blur_enabled && !st.closing {
-                                    bd.move_behind(
-                                        hwnd,
-                                        rc.left,
-                                        rc.top,
-                                        rc.right - rc.left,
-                                        rc.bottom - rc.top,
-                                    );
-                                }
-                            }
                         }
                     }
                 }
@@ -1215,27 +1156,10 @@ pub fn show_custom_timer_dialog(
             return None;
         };
 
-        let tokens = DesignTokens::from_theme(theme);
-        let backdrop = if tokens.effects.blur_enabled {
-            if has_native_blur() {
-                match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
-                    Ok(rb) => TiBackdrop::Win11(rb),
-                    Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)
-                        .map(TiBackdrop::Win10)
-                        .unwrap_or(TiBackdrop::None),
-                }
-            } else {
-                GlassBackdropWindow::new_with_blur(tokens.dark, true)
-                    .map(TiBackdrop::Win10)
-                    .unwrap_or(TiBackdrop::None)
-            }
-        } else {
-            TiBackdrop::None
-        };
+        let tokens = DesignTokens::solid_window(theme);
 
         glass_gfx::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
-            drop(backdrop);
             let _ = DestroyWindow(hwnd);
             return None;
         };
@@ -1247,7 +1171,6 @@ pub fn show_custom_timer_dialog(
         let mut st = TimerInputState {
             hwnd,
             surface,
-            backdrop,
             fonts: None,
             tokens,
             lang,
@@ -1284,7 +1207,6 @@ pub fn show_custom_timer_dialog(
             closed: false,
             destroyed: false,
         };
-        st.sync_backdrop(true);
         st.render();
         TI_STATE.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {

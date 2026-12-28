@@ -1,4 +1,4 @@
-//! Unified GlassShell Modal Sheet family (`R_POPOVER = 24 DIP`, `SurfaceRole::ModalSheet 84%`
+//! Unified GlassShell Modal Sheet family (`dialog_radius`, the opaque `DesignTokens::solid_window`
 //! + parent-scrimmed presentation, single Primary CTA, `Esc` dismissal, zero raw `MessageBoxW`).
 
 use glass_core::backup::BackupCategory;
@@ -419,7 +419,7 @@ impl SheetState {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         SHEET_ST.with(|c| {
@@ -427,8 +427,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(glass_gfx::DialogLayers {
                     surface: s.surface.as_mut(),
-                    blur: None,
-                    win10: None,
                     animate: s.tokens.motion.enabled,
                 });
             }

@@ -316,15 +316,12 @@ pub fn ignore_input_while_closing(msg: u32) -> LRESULT {
 /// What a fade moves, lent by the dialog for one frame at a time.
 pub struct DialogLayers<'a> {
     pub surface: Option<&'a mut GfxSurface>,
-    pub blur: Option<&'a mut RoundedBlurBackdrop>,
-    /// The Windows 10 blur window.
-    pub win10: Option<&'a GlassBackdropWindow>,
     /// False with Reduced Motion: a short fade without the zoom.
     pub animate: bool,
 }
 
-/// The one way a dialog appears and leaves: its content and its blur fade and scale together,
-/// so neither is ever on screen without the other. A closed dialog ends up hidden.
+/// The one way a dialog appears and leaves: it fades and scales as one
+/// opaque sheet. A closed dialog ends up hidden.
 ///
 /// `lend` hands the dialog's layers to the given function and lets go of them again: messages
 /// are pumped between frames, because the compositor only commits then.
@@ -333,18 +330,7 @@ where
     F: FnMut(&mut dyn FnMut(DialogLayers<'_>)),
 {
     let mut animate = false;
-    // A blur the theme keeps off stays off.
-    let mut blur_shown = false;
-    lend(&mut |layers| {
-        animate = layers.animate;
-        blur_shown = layers.blur.as_ref().is_some_and(|b| b.is_visible());
-        // The Windows 10 blur is a window of its own and cannot fade: it leaves first.
-        if !opening {
-            if let Some(win10) = layers.win10 {
-                win10.hide();
-            }
-        }
-    });
+    lend(&mut |layers| animate = layers.animate);
     let (ms, from) = if opening {
         (DIALOG_IN_MS, DIALOG_IN_SCALE)
     } else {
@@ -370,9 +356,6 @@ where
                         &format!("fade failed: {e}"),
                     );
                 }
-            }
-            if let Some(blur) = layers.blur.filter(|_| blur_shown) {
-                blur.set_presence(scale, presence);
             }
         });
     };

@@ -57,8 +57,8 @@ pub use components::{
 pub use components::{draw_hover_glint, draw_hover_glint_at, ControlLight};
 pub use composition_blur::{shutdown_composition_blur, CompositionCardLayer, RoundedBlurBackdrop};
 pub use confirm_dialog::{
-    compute_confirm_dialog_height, confirm_dialog_radius_dip, show_macos_confirm_dialog,
-    ConfirmDialogIcon, ConfirmDialogOptions,
+    compute_confirm_dialog_height, show_macos_confirm_dialog, ConfirmDialogIcon,
+    ConfirmDialogOptions,
 };
 pub use control_anim::{ControlAnims, HoverFade};
 pub use device_loss::WM_APP_GFX_DEVICE_LOST;

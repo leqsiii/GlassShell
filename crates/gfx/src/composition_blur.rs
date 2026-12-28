@@ -1389,33 +1389,6 @@ impl RoundedBlurBackdrop {
         );
     }
 
-    /// Scales the blur around its centre and fades it, in step with a dialog's content.
-    pub fn set_presence(&mut self, scale: f32, opacity: f32) {
-        let (_, _, w, h, _) = self.last_rect;
-        note(
-            "set_presence: visual.SetCenterPoint",
-            self.visual.SetCenterPoint(Vector3 {
-                X: w * 0.5,
-                Y: h * 0.5,
-                Z: 0.0,
-            }),
-        );
-        note(
-            "set_presence: visual.SetScale",
-            self.visual.SetScale(Vector3 {
-                X: scale,
-                Y: scale,
-                Z: 1.0,
-            }),
-        );
-        self.set_visible(true);
-        self.set_opacity(opacity);
-    }
-
-    pub fn is_visible(&self) -> bool {
-        self.visible
-    }
-
     pub fn set_visible(&mut self, visible: bool) {
         if !visible {
             self.desired_opacity = 0.0;

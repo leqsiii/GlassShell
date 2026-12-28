@@ -44,8 +44,7 @@ Never write a number for color, alpha, blur, radius, font size, spring or durati
 |---|---|---|---|
 | The desktop or an app, small window | `DesignTokens::sampled` | `popover_glass` | flyouts, menus, HUD |
 | The desktop or an app, large panel | `DesignTokens::sampled` | `panel_glass` | Control Center, Start |
-| Nothing, the window is opaque | `DesignTokens::solid_window` | tokens of the window | Settings, its sheets, widget settings |
-| Its own dialog glass | `DesignTokens::from_theme` | `draw_dialog_frame` | questions and editors |
+| Nothing, the window is opaque | `DesignTokens::solid_window` | `draw_dialog_frame` for a dialog, tokens of the window for Settings | Settings and every dialog: questions, sheets, editors, About, the widget gallery |
 
 - The amount of alpha and blur comes from the `SurfaceRole`: `DesktopChrome` (bars), `DesktopWidget`, `FloatingPopover`, `WindowSidebar`, `ReadingPane`, `ModalSheet`. The more there is to read, the more solid the role.
 - One layer of glass. Never put a glass card on glass: use a tint, a divider or space.
@@ -223,7 +222,7 @@ First ask if it is needed: an action that is easy to reverse does not ask. A dia
 **An editor or its own window**
 1. A guard against opening it twice, then `monitor_from_cursor`, `fit_dpi`, and the center of the work area.
 2. `cloak_dialog` until the first frame is ready, `ActiveModalGuard::register`, `fade_dialog` in and out, `run_modal_frame_loop`.
-3. `draw_dialog_frame` for the body, `dialog_radius` for its corners, `DIALOG_PAD` for the margins.
+3. `DesignTokens::solid_window` for the colours (no blur behind a dialog), `draw_dialog_frame` for the body, `dialog_radius` for its corners, `DIALOG_PAD` for the margins.
 4. `draw_dialog_nav` on top: Cancel, the title, Done. No second row of buttons at the bottom. Done is off until something is changed and valid.
 5. Esc cancels. Enter confirms, except in a text field with several lines. Focus starts in the first field.
 6. Add it to `NAMES` in `crates/app/src/modal_demo.rs`, so it can be seen with `--modal-demo` in a debug build.

@@ -13,6 +13,7 @@ All notable changes to GlassShell are documented in this file.
 - **Motion blur of pages:** pages of Launchpad and pages and subpages of the Control Center blur slightly along their way while they move fast, and are sharp when they arrive. Off with Reduced Motion.
 
 ### Changed
+- **Dialogs look the same everywhere:** the first run, What's New, About, questions, the color editor, the timer, the notes and the widget gallery are now opaque, in the greys of Settings with one thin edge. Before, some were glass and some were not, and the wallpaper showed through the text.
 - **One motion for the whole shell:** toggles, tabs, the Settings pages and sidebar, dialogs and the layout indicator use the same five springs as the popups. The Top Bar hides and returns in step with the Dock. The animation speed setting now also covers Launchpad pages, Dock magnification, the Top Bar highlight and tray, and the pulse of the Glass Island.
 - **Glass Island menu:** all five pages (Home, Shelf, Devices, Notifications, Sound) are in one strip of icons, and the open page shows its name. Focus and the microphone stand apart as switches and take a colour while they are on. Pressing the open page again leaves it open. Icons have tooltips, times stand next to the seek bar, the quick actions lost their cards. The open page and the quick actions are as wide as their names, so no language is cut.
 - **Status messages in the Glass Island** (copied text, window actions and the like) show the icon of their kind, and the second line under the title instead of one cut line.

@@ -1820,7 +1820,7 @@ impl SettingsModalState {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         WS_STATE.with(|c| {
@@ -1828,8 +1828,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(glass_gfx::DialogLayers {
                     surface: Some(&mut s.surface),
-                    blur: None,
-                    win10: None,
                     animate: s.tokens.motion.enabled,
                 });
             }

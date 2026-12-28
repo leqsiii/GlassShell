@@ -1,15 +1,13 @@
 //! Reusable native Liquid Glass **RGB / HSL / HEX Color Editor** popover (`R_POPOVER = 24 DIP`).
 //!
 //! Designed directly from `docs/design/ColorEditor_Prototype.html` and `DESIGN.md` §4:
-//! - Single-layer `SurfaceRole::FloatingPopover` neutral glass backed by `os_backdrop_tier()`.
+//! - The opaque dialog surface (`DesignTokens::solid_window`, `draw_dialog_frame`).
 //! - Cached `128×80` premultiplied BGRA 2D Saturation/Value bitmap (`40,960 B < 64 KB`), rebuilt
 //!   only when hue shifts by more than `0.2°`.
 //! - Live `RGB | HSL | HEX` precision channels, optional PowerTool Eyedropper hook, live WCAG 2.1
 //!   contrast pill (`AccentPalette::from_seed`), and up to 5 MRU `Recent` custom swatches.
 
-use crate::backdrop::{os_backdrop_tier, GlassBackdropWindow, OsBackdropTier};
 use crate::components::{draw_focus_ring, draw_segmented_control_animated};
-use crate::composition_blur::RoundedBlurBackdrop;
 use crate::monitor::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, monitor_from_cursor, PopupAlignX,
     PopupAlignY,
@@ -19,7 +17,7 @@ use crate::surface::{is_device_loss_hr, FontWeight, GfxSurface, IconBitmap, Text
 use crate::theme::{
     color_from_rgba, color_with_alpha, DesignTokens, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
-use glass_core::{wcag_contrast_ratio, AccentPalette, Spring, SurfaceRole, ThemeConfig, UiLang};
+use glass_core::{wcag_contrast_ratio, AccentPalette, Spring, ThemeConfig, UiLang};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -450,8 +448,6 @@ enum HitId {
 struct ColorEditorState {
     hwnd: HWND,
     surface: Option<GfxSurface>,
-    win11_blur: Option<RoundedBlurBackdrop>,
-    win10_backdrop: Option<GlassBackdropWindow>,
     sv_bitmap: Option<IconBitmap>,
     sv_bitmap_hue: f32,
     dpi: f32,
@@ -1810,7 +1806,7 @@ impl ColorEditorState {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     crate::popover::fade_dialog(hwnd, opening, |frame| {
         CE_STATE.with(|c| {
@@ -1818,8 +1814,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(crate::popover::DialogLayers {
                     surface: s.surface.as_mut(),
-                    blur: s.win11_blur.as_mut(),
-                    win10: s.win10_backdrop.as_ref(),
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -1874,36 +1868,19 @@ unsafe extern "system" fn ce_wnd_proc(
                                 st.dpi = new_dpi;
                                 let w_px = (r.right - r.left).max(1);
                                 let h_px = (r.bottom - r.top).max(1);
-                                let rad_px = crate::dialog_radius(&st.tokens) * new_dpi / 96.0;
-                                if let Some(ref bd) = st.win10_backdrop {
-                                    bd.sync_pair_rounded(
-                                        hwnd,
-                                        HWND_TOPMOST,
-                                        r.left,
-                                        r.top,
-                                        w_px,
-                                        h_px,
-                                        rad_px.round() as i32,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                        st.tokens.effects.blur_enabled,
-                                    );
-                                } else {
-                                    let _ = SetWindowPos(
-                                        hwnd,
-                                        None,
-                                        r.left,
-                                        r.top,
-                                        w_px,
-                                        h_px,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                    );
-                                }
+
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    None,
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOACTIVATE | SWP_NOZORDER,
+                                );
+
                                 if let Some(ref mut surf) = st.surface {
                                     let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
-                                }
-                                if let Some(ref mut blur) = st.win11_blur {
-                                    blur.set_dark(st.tokens.dark);
-                                    blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
                                 }
                                 st.render();
                             }
@@ -2240,7 +2217,7 @@ unsafe extern "system" fn ce_wnd_proc(
 }
 
 /// Shows the reusable **RGB / HSL / HEX Color Editor** popover (`R_POPOVER = 24 DIP`,
-/// `SurfaceRole::FloatingPopover`, `os_backdrop_tier()`, `SPRING_POPOVER`).
+/// the opaque dialog surface, `SPRING_POPOVER`).
 /// Returns `Some(ColorEditorResult)` when the user clicks `Apply Accent`.
 pub fn show_color_editor_popover(opts: ColorEditorOptions<'_>) -> Option<ColorEditorResult> {
     if COLOR_EDITOR_OPEN.swap(true, Ordering::SeqCst) {
@@ -2276,7 +2253,7 @@ pub fn show_color_editor_popover(opts: ColorEditorOptions<'_>) -> Option<ColorEd
             }
         });
 
-        let tokens = DesignTokens::from_theme(opts.theme);
+        let tokens = DesignTokens::solid_window(opts.theme);
         let mon = monitor_from_cursor();
         let dpi = crate::fit_dpi(mon.dpi.max(96.0), EDITOR_W_DIP, EDITOR_H_DIP, mon.work_rect);
         let scale = dpi / 96.0;
@@ -2332,27 +2309,6 @@ pub fn show_color_editor_popover(opts: ColorEditorOptions<'_>) -> Option<ColorEd
             return None;
         };
 
-        let rad_px = crate::dialog_radius(&tokens) * scale;
-        let mut win11_blur = None;
-        let mut win10_backdrop = None;
-        if tokens.effects.blur_enabled {
-            match os_backdrop_tier() {
-                OsBackdropTier::Win11RoundedBlur => {
-                    if let Ok(mut b) =
-                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::FloatingPopover.blur_dip())
-                    {
-                        b.set_dark(tokens.dark);
-                        b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
-                        win11_blur = Some(b);
-                    }
-                }
-                OsBackdropTier::Win10ClippedGlass => {
-                    win10_backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, true);
-                }
-                OsBackdropTier::BasicFallback => {}
-            }
-        }
-
         let (h, s, v) = rgb_to_hsv(
             opts.initial_rgb[0],
             opts.initial_rgb[1],
@@ -2368,16 +2324,9 @@ pub fn show_color_editor_popover(opts: ColorEditorOptions<'_>) -> Option<ColorEd
             .collect();
         recent.dedup();
 
-        // Read once, while the window is still hidden.
-        let tokens = DesignTokens::sampled(opts.theme, x_px, y_px, w_px, h_px);
-        if let Some(ref bd) = win10_backdrop {
-            bd.set_dark_mode(tokens.dark);
-        }
         let mut st = ColorEditorState {
             hwnd,
             surface: Some(surface),
-            win11_blur,
-            win10_backdrop,
             sv_bitmap: None,
             sv_bitmap_hue: -1.0,
             dpi,
@@ -2418,21 +2367,9 @@ pub fn show_color_editor_popover(opts: ColorEditorOptions<'_>) -> Option<ColorEd
             pending_eyedropper: false,
         };
         st.render();
-        if let Some(ref bd) = st.win10_backdrop {
-            bd.sync_pair_rounded(
-                hwnd,
-                HWND_TOPMOST,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
-                rad_px.round() as i32,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                st.tokens.effects.blur_enabled,
-            );
-        } else {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
-        }
+
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+
         CE_STATE.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = Some(st);

@@ -2483,16 +2483,14 @@ pub const DIALOG_HEADER_H: f32 = 48.0;
 /// Side and bottom padding shared by every dialog.
 pub const DIALOG_PAD: f32 = 20.0;
 
-/// Corner radius of a dialog window; its blur backdrop must use the same one.
+/// Corner radius of a dialog window.
 pub fn dialog_radius(tokens: &DesignTokens) -> f32 {
     tokens.radii.window.clamp(6.0, glass_core::R_WINDOW + 8.0)
 }
 
-/// The surface every dialog sits on (the one of the About window): one quiet pane and its rim.
+/// The surface every dialog sits on: the opaque pane of Settings and its hairline.
+/// Pass [`DesignTokens::solid_window`] tokens: a dialog has no blur behind it.
 pub fn draw_dialog_frame(surface: &GfxSurface, w: f32, h: f32, tokens: &DesignTokens, alpha: f32) {
-    let density = ((tokens.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
-    let rgba =
-        glass_core::SurfaceRole::ReadingPane.base_rgba(tokens.dark, tokens.glass_preset, density);
     let a = alpha.clamp(0.0, 1.0);
     let rect = D2D_RECT_F {
         left: 0.5,
@@ -2501,12 +2499,7 @@ pub fn draw_dialog_frame(surface: &GfxSurface, w: f32, h: f32, tokens: &DesignTo
         bottom: h - 0.5,
     };
     let radius = dialog_radius(tokens);
-    // Opaque tokens (no blur behind the window) and High Contrast take the plain window colour.
-    let mut fill = if tokens.solid || tokens.effects.high_contrast {
-        tokens.bg
-    } else {
-        crate::color_from_rgba(rgba, Some(rgba[3]))
-    };
+    let mut fill = tokens.bg;
     fill.a *= a;
     let rounded = D2D1_ROUNDED_RECT {
         rect,

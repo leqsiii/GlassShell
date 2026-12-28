@@ -1187,7 +1187,7 @@ impl NotchIsland {
         lang: UiLang,
         clock_24h: bool,
         weather_summary: Option<&str>,
-        battery_pct: Option<u8>,
+        battery: Option<(u8, bool)>,
     ) {
         self.hover_fade.follow(self.hover_action, &tokens.motion);
         self.pages_zone = D2D_RECT_F::default();
@@ -1539,7 +1539,7 @@ impl NotchIsland {
                         tokens,
                         clock_24h,
                         weather_summary,
-                        battery_pct,
+                        battery,
                     );
                 }
             }

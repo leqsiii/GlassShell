@@ -5,6 +5,8 @@ All notable changes to GlassShell are documented in this file.
 ## [Unreleased]
 
 ### Changed
+- **Dock:** a first start pins only a few Windows programs: File Explorer, Microsoft Edge, Notepad, Calculator and Settings. A saved Dock stays as it is.
+- **Start Menu:** pinned apps that do not fit move to the next page, and a new page is added when needed. Recent files and folders can be pinned with a right click. An app pinned on another page shows "Unpin".
 - Translated texts are found through a hash index instead of a scan of the whole catalog on every lookup.
 - With the Top Bar turned off, the tray reader no longer wakes up on a timer.
 - Internal: the largest Top Bar, Glass Island, flyout, Control Center, Dock, Start Menu, widget, banner, Settings, system call and app files are split by topic; both Islands share their device and shelf tabs; unused settings actions, config fields and 165 unused texts are gone.
@@ -18,6 +20,16 @@ All notable changes to GlassShell are documented in this file.
 - **Updates:** the program file is checked against the signed manifest after unpacking, right before the start and right before it replaces the old one. If the settings backup before an update fails, the update stops. Leftovers of an earlier update cannot get into a new one.
 - **After a crash,** the taskbar is restored from the newest usable copy of its state. If that state cannot be saved at all, the taskbar is not hidden. If Explorer does not answer, the saved state is kept for the next start.
 - **Settings of a newer GlassShell** are not opened and saved by an older one, which dropped what it did not know.
+- **Removing GlassShell** shows what could not be deleted and returns an error code. It also deletes the Start Menu settings from a folder chosen with `--data-dir`.
+- **Update history** has the right old version, and says "Installed" only after the new version has started.
+- **Settings** fit a small screen at 150% and 200%, and open without reading every backup.
+- **Glass Island** opens while Settings is open, and its Devices tab says "Charging" on mains power.
+- **Full screen**: the Top Bar on every screen hides and returns at once while Settings is open.
+- **Dock previews** show a pause button while music plays.
+- **Several screens:** after a display change the Windows taskbar no longer stays visible on the second screen, and the Top Bar keeps its space there.
+- **Start Menu** no longer opens with the apps of the Dock already pinned.
+- **Start Menu** shows the real names of pinned apps ("Microsoft Edge", not "msedge").
+- **Saving** one file no longer waits for another that a different program holds.
 - **Two backups in one second** no longer replace each other.
 - `--diagnostics` and `--check-portable` return an error code when they fail.
 - **Releases** are built from the exact commit of the tag, with locked dependencies and pinned actions. The signing key is never printed.

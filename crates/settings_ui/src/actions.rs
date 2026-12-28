@@ -22,6 +22,16 @@ impl SettingsState {
         self.dispatch_action(act)
     }
 
+    fn clean_up(&mut self, options: &CleanupOptions, done: &str) {
+        let rep = perform_safe_cleanup(options, None);
+        self.refresh_footprint();
+        let freed = rep.bytes_freed as f64 / 1024.0;
+        self.status_msg = match rep.failures.first() {
+            Some(failure) => format!("{done}: {freed:.1} KB. {failure}"),
+            None => format!("{done}: {freed:.1} KB"),
+        };
+    }
+
     pub(super) fn dispatch_action(&mut self, act: ControlAction) -> Option<DeferredAction> {
         let lang = detect_os_lang(&self.config.general.language);
         self.status_msg.clear();
@@ -123,8 +133,8 @@ impl SettingsState {
                                 SWP_NOZORDER,
                             );
                         }
-                        self.w = (w_px as f32 * 96.0 / self.dpi).max(640.0);
-                        self.h = (h_px as f32 * 96.0 / self.dpi).max(480.0);
+                        self.w = w_px as f32 * 96.0 / self.dpi;
+                        self.h = h_px as f32 * 96.0 / self.dpi;
                         let _ =
                             self.surface
                                 .resize(w_px.max(1) as u32, h_px.max(1) as u32, self.dpi);
@@ -138,13 +148,13 @@ impl SettingsState {
                     }
                     let wx = mon.work_rect.left;
                     let wy = mon.work_rect.top;
-                    let ww = (mon.work_rect.right - mon.work_rect.left).max(800);
-                    let wh = (mon.work_rect.bottom - mon.work_rect.top).max(600);
+                    let ww = mon.work_rect.right - mon.work_rect.left;
+                    let wh = mon.work_rect.bottom - mon.work_rect.top;
                     unsafe {
                         let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, wx, wy, ww, wh, SWP_NOZORDER);
                     }
-                    self.w = (ww as f32 * 96.0 / self.dpi).max(640.0);
-                    self.h = (wh as f32 * 96.0 / self.dpi).max(480.0);
+                    self.w = ww as f32 * 96.0 / self.dpi;
+                    self.h = wh as f32 * 96.0 / self.dpi;
                     let _ = self
                         .surface
                         .resize(ww.max(1) as u32, wh.max(1) as u32, self.dpi);
@@ -1220,24 +1230,24 @@ impl SettingsState {
                 return Some(DeferredAction::ExportManifest(self.manifest.clone()));
             }
             ControlAction::RemoveAutostartIntegration => {
-                remove_all_registry_entries();
-                self.autostart_enabled = false;
-                self.config.general.autostart = false;
+                let failures = remove_all_registry_entries();
+                let left = !failures.is_empty() && is_autostart_enabled();
+                self.autostart_enabled = left;
+                self.config.general.autostart = left;
                 // Only this: the other edits stay a draft.
                 let committed = &mut self.draft_mgr.committed;
                 let before = committed.config.clone();
-                committed.config.general.autostart = false;
-                committed.system.autostart_enabled = false;
+                committed.config.general.autostart = left;
+                committed.system.autostart_enabled = left;
                 let saved = committed.config.save();
                 let next = committed.config.clone();
                 self.refresh_footprint();
                 self.on_draft_mutated();
-                self.status_msg = lang
-                    .t(match saved {
-                        Ok(()) => "set.registry_removed",
-                        Err(_) => "set.save_failed",
-                    })
-                    .into();
+                self.status_msg = match (failures.into_iter().next(), saved) {
+                    (Some(failure), _) => failure,
+                    (None, Ok(())) => lang.t("set.registry_removed").into(),
+                    (None, Err(_)) => lang.t("set.save_failed").into(),
+                };
                 live_notify = Some((next.clone(), before.diff(&next)));
             }
             ControlAction::MigrateLegacyAppData => {
@@ -1275,49 +1285,25 @@ impl SettingsState {
                 }
             }
             ControlAction::ClearCache => {
-                let rep = perform_safe_cleanup(
-                    &CleanupOptions {
-                        clear_cache: true,
-                        ..Default::default()
-                    },
-                    None,
-                );
-                self.refresh_footprint();
-                self.status_msg = format!(
-                    "{}: {:.1} KB",
-                    lang.t("fp.clear_cache"),
-                    rep.bytes_freed as f64 / 1024.0
-                );
+                let options = CleanupOptions {
+                    clear_cache: true,
+                    ..Default::default()
+                };
+                self.clean_up(&options, lang.t("fp.clear_cache"));
             }
             ControlAction::ClearLogs => {
-                let rep = perform_safe_cleanup(
-                    &CleanupOptions {
-                        clear_logs: true,
-                        ..Default::default()
-                    },
-                    None,
-                );
-                self.refresh_footprint();
-                self.status_msg = format!(
-                    "{}: {:.1} KB",
-                    lang.t("fp.clear_logs"),
-                    rep.bytes_freed as f64 / 1024.0
-                );
+                let options = CleanupOptions {
+                    clear_logs: true,
+                    ..Default::default()
+                };
+                self.clean_up(&options, lang.t("fp.clear_logs"));
             }
             ControlAction::ClearUpdates => {
-                let rep = perform_safe_cleanup(
-                    &CleanupOptions {
-                        clear_updates: true,
-                        ..Default::default()
-                    },
-                    None,
-                );
-                self.refresh_footprint();
-                self.status_msg = format!(
-                    "{}: {:.1} KB",
-                    lang.t("fp.clear_updates"),
-                    rep.bytes_freed as f64 / 1024.0
-                );
+                let options = CleanupOptions {
+                    clear_updates: true,
+                    ..Default::default()
+                };
+                self.clean_up(&options, lang.t("fp.clear_updates"));
             }
             ControlAction::CleanUninstall => {
                 return Some(DeferredAction::CleanUninstall);

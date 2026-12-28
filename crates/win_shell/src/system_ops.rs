@@ -102,7 +102,7 @@ pub use registration::{
     is_desktop_context_menu_enabled, is_desktop_context_menu_ours, is_owned_autostart_value,
     is_startup_approved_enabled, parse_autostart_exe_path, paths_match_exe,
     remove_all_registry_entries, repair_dead_startup_entries, set_autostart,
-    set_desktop_context_menu_enabled, AutostartStatus, UninstallReport,
+    set_desktop_context_menu_enabled, AutostartStatus,
 };
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -162,9 +162,9 @@ use windows::Win32::System::Power::{
     ES_SYSTEM_REQUIRED, HPOWERNOTIFY, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegFlushKey, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WRITE, REG_BINARY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegDeleteValueW, RegFlushKey,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
@@ -791,6 +791,8 @@ pub fn open_windows_notification_center() {
 pub struct RecentItem {
     pub name: String,
     pub path: String,
+    /// The file or folder behind the link, empty when unknown. Windows deletes old links.
+    pub target: String,
 }
 
 /// Lists recent Windows items from `FOLDERID_Recent`, sorted newest-first, skipping invalid entries.
@@ -845,10 +847,10 @@ pub fn list_recent_items(limit: usize) -> Vec<RecentItem> {
         }
         let path = path.to_string_lossy().to_string();
         // Windows also puts links to app addresses here ("ms-screenclip:"). They are not files.
-        let is_file_link = crate::shortcut::resolve_lnk_shortcut_full(&path)
-            .is_none_or(|link| !link.target.is_empty());
-        if is_file_link {
-            items.push(RecentItem { name, path });
+        let target = crate::shortcut::resolve_lnk_shortcut_full(&path).map(|link| link.target);
+        if target.as_deref() != Some("") {
+            let target = target.unwrap_or_default();
+            items.push(RecentItem { name, path, target });
         }
     }
     items
@@ -1431,8 +1433,12 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         let locked_log = p.logs_dir().join("glass_shell.log");
         fs::write(&locked_log, b"locked log").unwrap();
 
+        for name in ["startmenu.json", "startmenu.json.123.tmp"] {
+            fs::write(p.config_dir().join(name), b"{}").unwrap();
+        }
+
         // Hold an exclusive Windows file handle (share_mode = 0) so remove_file fails gracefully
-        let _lock = fs::OpenOptions::new()
+        let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
             .share_mode(0)
@@ -1475,7 +1481,23 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
             "Registry backup must survive outside deleted external Data dir"
         );
 
-        drop(_lock);
+        // The same removal again, once the file is free.
+        drop(lock);
+        let again = CleanupOptions {
+            remove_config_and_data: true,
+            ..Default::default()
+        };
+        let rep = perform_safe_cleanup_internal(&again, None, &p, false, None);
+        assert!(rep.failures.is_empty(), "{:?}", rep.failures);
+        assert!(!ext_data.exists(), "every file of GlassShell is known");
+
+        let mut rep = CleanupReport::default();
+        rep.note_registry("done", ERROR_SUCCESS);
+        rep.note_registry("absent", windows::Win32::Foundation::ERROR_FILE_NOT_FOUND);
+        rep.note_registry("denied", windows::Win32::Foundation::ERROR_ACCESS_DENIED);
+        assert_eq!(rep.registry_removed, ["done"]);
+        assert!(rep.failures.len() == 1 && rep.failures[0].starts_with("denied: "));
+
         let _ = fs::remove_dir_all(&exe_dir);
         let _ = fs::remove_dir_all(&ext_data);
         let _ = fs::remove_file(&export_zip);

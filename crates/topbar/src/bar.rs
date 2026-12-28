@@ -617,7 +617,7 @@ fn adaptive_rgb_for_sample(
 
 /// A flyout or menu of ours is up (the settings window does not count).
 fn own_popup_open() -> bool {
-    glass_gfx::active_modal_hwnd() != 0 && !glass_gfx::persistent_modal_open()
+    glass_gfx::active_modal_hwnd() != 0 && !glass_gfx::top_modal_stays_open()
 }
 
 impl TelemetrySnapshot {
@@ -2479,6 +2479,14 @@ impl TopBarState {
         self.render();
     }
 
+    fn sync_fullscreen(&mut self) {
+        let fullscreen =
+            self.config.general.auto_hide_fullscreen && is_monitor_fullscreen(self.monitor_rect);
+        if fullscreen != self.is_fullscreen_hidden {
+            self.refresh_telemetry(false, false);
+        }
+    }
+
     fn refresh_telemetry(&mut self, force: bool, query_global_menu: bool) {
         let ext_fg = get_external_foreground_hwnd();
         let fg_changed = ext_fg != 0 && ext_fg != self.last_fg_hwnd;
@@ -2981,35 +2989,30 @@ pub fn refresh_topbar_wallpaper_global(settled: bool) {
     });
 }
 
+/// Hides or returns the bars at once when a fullscreen window comes or goes.
+pub fn sync_topbar_fullscreen_global() {
+    for_each_bar(TopBarState::sync_fullscreen);
+}
+
 pub fn is_topbar_animating_global() -> bool {
-    TOPBAR.with(|c| {
-        c.try_borrow()
-            .ok()
-            .and_then(|g| {
-                g.as_ref().map(|st| {
-                    st.animating
-                        || (st.last_audio_viz_on
-                            && !st.edit_mode
-                            && !st.is_fullscreen_hidden
-                            && !st.bar_window_hidden
-                            && !st.suspended)
-                })
-            })
-            .unwrap_or(false)
+    any_bar(|st| {
+        st.animating
+            || (st.last_audio_viz_on
+                && !st.eq_parked()
+                && !st.edit_mode
+                && !st.is_fullscreen_hidden
+                && !st.bar_window_hidden
+                && !st.suspended)
     })
 }
 
 pub fn step_topbar_frame_global() -> bool {
-    TOPBAR.with(|c| {
-        c.try_borrow_mut()
-            .ok()
-            .and_then(|mut g| {
-                let st = g.as_mut()?;
-                st.step_animation_frame();
-                Some(st.animating)
-            })
-            .unwrap_or(false)
-    })
+    for_each_bar(|st| {
+        if st.extra.is_none() || st.animating {
+            st.step_animation_frame();
+        }
+    });
+    any_bar(|st| st.animating)
 }
 
 /// Wheel over the expanded notch while it lists notifications. `true` when the event is taken.

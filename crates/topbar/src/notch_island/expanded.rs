@@ -17,7 +17,7 @@ impl NotchIsland {
         tokens: &DesignTokens,
         clock_24h: bool,
         weather_summary: Option<&str>,
-        battery_pct: Option<u8>,
+        battery: Option<(u8, bool)>,
     ) {
         let IslandPaint {
             glass_idle,
@@ -173,7 +173,7 @@ impl NotchIsland {
                     }
                 }
                 IslandTab::Devices => {
-                    self.render_devices_tab(paint, body_r, active_timer, battery_pct, mic_muted);
+                    self.render_devices_tab(paint, body_r, active_timer, battery, mic_muted);
                 }
             }
         }

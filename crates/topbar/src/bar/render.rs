@@ -3145,7 +3145,9 @@ impl TopBarState {
                 self.lang,
                 self.config.topbar.clock_24h,
                 weather_summary.as_deref(),
-                self.telemetry.battery.map(|(p, _, _)| p),
+                self.telemetry
+                    .battery
+                    .map(|(pct, plugged_in, _)| (pct, plugged_in)),
             );
             if let Some(ms) = self.notch.lyric_wake.take() {
                 unsafe {

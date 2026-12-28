@@ -690,15 +690,7 @@ pub(super) fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                     SET_ST.with(|c| {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
-                                let prev = st.tab;
-                                st.tab = tab;
-                                st.snap_scroll(0.0);
-                                st.search_query.clear();
-                                st.search_focused = false;
-                                st.highlighted_setting = None;
-                                st.focus_idx = None;
-                                st.reset_tab_control_springs();
-                                st.start_tab_transition(prev, tab);
+                                st.dispatch_action(ControlAction::SelectTab(tab));
                                 st.render();
                             }
                         }
@@ -1961,6 +1953,12 @@ pub(super) unsafe fn settings_wnd_proc_inner(
         }
         WM_DPICHANGED => {
             if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                let work = glass_gfx::monitor_from_point(POINT {
+                    x: (r.left + r.right) / 2,
+                    y: (r.top + r.bottom) / 2,
+                })
+                .work_rect;
+                let r = fit_rect(r, work);
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {

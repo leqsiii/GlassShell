@@ -469,7 +469,7 @@ impl StandaloneState {
         }
         let held = self.tokens.backdrop;
         self.tokens = DesignTokens::over_backdrop(&self.config.theme, held);
-        self.battery_pct = get_battery_info().map(|(pct, _)| pct);
+        self.battery = get_battery_info();
         // Position off-screen/hidden first so Frame 0 D2D Present completes before SWP_SHOWWINDOW.
         self.update_window_geometry();
         self.visible = true;

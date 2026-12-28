@@ -13,7 +13,7 @@ use glass_core::updater::{
     parse_github_releases_json, parse_release_manifest, parse_sha256sums, record_update_history,
     record_update_history_at, release_from_manifest, releases_api_url, select_best_release,
     validate_asset_filename, verify_manifest_for_asset, ReleaseAsset, ReleaseInfo, ReleaseManifest,
-    UpdateCheckResult,
+    UpdateCheckResult, UPDATE_FAILED, UPDATE_PENDING,
 };
 use glass_core::zip_store::{read_zip_archive, validate_zip_archive_for_extraction};
 use glass_core::{AppConfig, LogLevel, UpdateChannel, UpdateConfig};
@@ -1071,6 +1071,8 @@ fn apply_with_recovery(
 
 /// Tells the helper what the executable must be. Versions before 1.1.5 do not pass it.
 pub const UPDATE_HASH_ARG: &str = "--exe-sha256";
+/// The version that is replaced: the helper itself is already the new one.
+pub const UPDATE_FROM_ARG: &str = "--from-version";
 
 pub fn launch_staged_updater(staged: &StagedUpdate) -> Result<(), String> {
     let current = paths::current_paths();
@@ -1089,6 +1091,8 @@ pub fn launch_staged_updater(staged: &StagedUpdate) -> Result<(), String> {
                 &staged.version,
                 UPDATE_HASH_ARG,
                 &staged.exe_sha256,
+                UPDATE_FROM_ARG,
+                APP_VERSION,
             ])
             .args(current.storage_args())
             .creation_flags(CREATE_NO_WINDOW.0)
@@ -1121,7 +1125,7 @@ fn record_target_update_history(
     }
 }
 
-/// Executed inside the staged new binary (`--apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <new_ver> [--exe-sha256 <hash>] [storage flags]`).
+/// Executed inside the staged new binary (`--apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <new_ver> [--exe-sha256 <hash>] [--from-version <ver>] [storage flags]`).
 /// Preserves `Data/` and `portable.mode`, keeps a rollback copy, verifies SHA-256, and leaves the
 /// current executable in place on failure.
 #[allow(clippy::too_many_arguments)]
@@ -1130,6 +1134,7 @@ pub fn apply_staged_update_cli_with_options(
     target_dir: &Path,
     staged_dir: &Path,
     rollback_dir: &Path,
+    from_version: Option<&str>,
     new_version: &str,
     expected_hash: Option<&str>,
     relaunch: bool,
@@ -1142,6 +1147,7 @@ pub fn apply_staged_update_cli_with_options(
                 target_dir,
                 staged_dir,
                 rollback_dir,
+                from_version,
                 new_version,
                 expected_hash,
             )?;
@@ -1233,9 +1239,28 @@ fn apply_staged_update_core(
     target_dir: &Path,
     staged_dir: &Path,
     rollback_dir: &Path,
+    from_version: Option<&str>,
     new_version: &str,
-    expected_hash_override: Option<&str>,
+    expected_hash: Option<&str>,
 ) -> Result<(), String> {
+    let result = replace_app_files(target_dir, staged_dir, rollback_dir, expected_hash);
+    let (status, notes) = match &result {
+        Ok(notes) => (UPDATE_PENDING, notes),
+        Err(e) => (UPDATE_FAILED, e),
+    };
+    // Versions before 1.1.5 do not tell their number.
+    let from = from_version.unwrap_or("?");
+    record_target_update_history(target_dir, from, new_version, status, notes);
+    result.map(drop)
+}
+
+/// Returns a note for the update history. After an error the old executable is still in place.
+fn replace_app_files(
+    target_dir: &Path,
+    staged_dir: &Path,
+    rollback_dir: &Path,
+    expected_hash_override: Option<&str>,
+) -> Result<String, String> {
     let current_exe = target_dir.join(APP_EXE_NAME);
     let new_exe = staged_dir.join(APP_EXE_NAME);
     if !new_exe.exists() {
@@ -1254,13 +1279,10 @@ fn apply_staged_update_core(
             .map_err(|e| format!("Failed to create rollback backup: {e}"))?;
     }
 
-    if let Err(err) = swap_executable(&new_exe, &current_exe, &expected_hash) {
-        record_target_update_history(target_dir, APP_VERSION, new_version, "RolledBack", &err);
-        return Err(err);
-    }
+    swap_executable(&new_exe, &current_exe, &expected_hash)?;
 
     let failures = copy_companion_files(staged_dir, target_dir);
-    let notes = if failures.is_empty() {
+    Ok(if failures.is_empty() {
         "Portable self-update applied and verified".to_string()
     } else {
         let list = failures.join("; ");
@@ -1273,9 +1295,7 @@ fn apply_staged_update_core(
             "Update applied; {} additional file(s) were not copied",
             failures.len()
         )
-    };
-    record_target_update_history(target_dir, APP_VERSION, new_version, "Installed", &notes);
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -1492,7 +1512,8 @@ mod tests {
         // Even if staged has default Data/ or portable.mode, target's must NOT be overwritten
         fs::write(staged.join("portable.mode"), b"OVERWRITE_ATTEMPT").unwrap();
 
-        apply_staged_update_core(&target, &staged, &rollback, "1.0.1", None).unwrap();
+        apply_staged_update_core(&target, &staged, &rollback, Some("1.0.0"), "1.0.1", None)
+            .unwrap();
 
         assert_eq!(
             fs::read(target.join("glass_shell.exe")).unwrap(),
@@ -1530,8 +1551,9 @@ mod tests {
                 .join("update_history.toml"),
         )
         .unwrap();
-        assert!(hist.contains("Installed"));
-        assert!(hist.contains("1.0.1"));
+        assert!(hist.contains("status = \"Pending\""), "{hist}");
+        assert!(hist.contains("from_version = \"1.0.0\""), "{hist}");
+        assert!(hist.contains("to_version = \"1.0.1\""), "{hist}");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1571,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_staged_update_rolls_back_on_swap_failure() {
+    fn a_failed_swap_leaves_the_old_version_and_says_so() {
         let root = std::env::temp_dir().join(format!("glass_upd_rb_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let target = root.join("app");
@@ -1592,13 +1614,14 @@ mod tests {
             &target,
             &staged,
             &rollback,
+            None,
             "1.0.1",
             Some("0000000000000000000000000000000000000000000000000000000000000000"),
         )
         .unwrap_err();
         assert!(err.contains("hash verification failed"));
 
-        // Verify original binary restored byte-for-byte & user data intact & RolledBack recorded
+        // The original binary and the user data were not touched, and the history says so.
         assert_eq!(
             fs::read(target.join("glass_shell.exe")).unwrap(),
             b"ORIGINAL_V100_GOOD"
@@ -1614,7 +1637,7 @@ mod tests {
                 .join("update_history.toml"),
         )
         .unwrap();
-        assert!(hist.contains("RolledBack"));
+        assert!(hist.contains("status = \"Failed\""), "{hist}");
 
         let _ = fs::remove_dir_all(&root);
     }

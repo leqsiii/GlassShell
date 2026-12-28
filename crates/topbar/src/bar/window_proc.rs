@@ -229,7 +229,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
 
                         let modal_active = st.popover_mgr.is_open()
                             || st.active_zone_rect.is_some()
-                            || active_modal_hwnd() != 0;
+                            || own_popup_open();
                         if modal_active {
                             // The frame loop is paused behind a popover: never freeze mid-glow.
                             st.cursor_light.snap(0.0);

@@ -1,3 +1,4 @@
+use crate::atomic_file::read_settings_text;
 use crate::meta::{DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER};
 use crate::paths::{self, expand_portable_path, normalize_portable_path};
 use crate::widgets::WidgetsConfig;
@@ -2108,44 +2109,55 @@ fn default_text_scale() -> f32 {
     1.0
 }
 
+/// The Dock of a first start: a few programs that come with Windows, never what the user installed.
 fn default_pinned_apps() -> Vec<PinnedApp> {
     let win_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
     let pf86 = std::env::var("ProgramFiles(x86)")
         .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
 
-    let candidates = [
-        ("File Explorer", format!(r"{win_root}\explorer.exe"), ""),
-        (
-            "Microsoft Edge",
-            format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
-            "",
-        ),
-        (
-            "Chrome",
-            format!(r"{pf}\Google\Chrome\Application\chrome.exe"),
-            "",
-        ),
-        ("Steam", format!(r"{pf86}\Steam\steam.exe"), ""),
-        ("Notepad", format!(r"{win_root}\System32\notepad.exe"), ""),
-        (
-            "PowerShell",
-            format!(r"{win_root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
-            "",
-        ),
-    ];
-
-    candidates
-        .into_iter()
-        .filter(|(_, p, _)| Path::new(p).exists())
-        .map(|(name, path, args)| PinnedApp {
+    let program = |name: &str, path: String| {
+        Path::new(&path).exists().then(|| PinnedApp {
             name: name.to_string(),
             path,
-            args: args.to_string(),
+            args: String::new(),
             icon_path: None,
             aumid: None,
         })
-        .collect()
+    };
+    // A store app the user removed has no data folder.
+    let packaged = |name: &str, family: &str, app: &str| {
+        let data = Path::new(&local).join("Packages").join(family);
+        data.is_dir().then(|| PinnedApp {
+            name: name.to_string(),
+            path: format!(r"shell:AppsFolder\{family}!{app}"),
+            args: String::new(),
+            icon_path: None,
+            aumid: Some(format!("{family}!{app}")),
+        })
+    };
+
+    [
+        program("File Explorer", format!(r"{win_root}\explorer.exe")),
+        program(
+            "Microsoft Edge",
+            format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
+        ),
+        program("Notepad", format!(r"{win_root}\System32\notepad.exe")),
+        packaged(
+            "Calculator",
+            "Microsoft.WindowsCalculator_8wekyb3d8bbwe",
+            "App",
+        ),
+        packaged(
+            "Settings",
+            "windows.immersivecontrolpanel_cw5n1h2txyewy",
+            "microsoft.windows.immersivecontrolpanel",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl Default for GeneralConfig {
@@ -2429,6 +2441,25 @@ impl AppConfig {
             ThemeMode::Light
         });
         self.powertools.light_switch = false;
+    }
+
+    /// Start menu pins of version 1.1 that the user chose. Its first change of a pin also saved a copy
+    /// of every Dock and Launchpad app, and those are left out.
+    pub fn own_start_pins(&self) -> Vec<String> {
+        let copied = |path: &String| {
+            self.dock
+                .pinned_apps
+                .iter()
+                .map(|p| &p.path)
+                .chain(&self.general.launchpad_pinned_apps)
+                .any(|p| p.eq_ignore_ascii_case(path))
+        };
+        self.general
+            .start_pinned_apps
+            .iter()
+            .filter(|p| !copied(p))
+            .cloned()
+            .collect()
     }
 
     /// Returns whether glass blur should be active right now, combining the user's
@@ -2786,7 +2817,7 @@ impl AppConfig {
     /// A missing file may be replaced by the backup or defaults. A file that exists but
     /// cannot be read or parsed is never overwritten here: it may be the user's only copy.
     fn load_or_create_at(path: &Path, bak: &Path) -> (Self, bool) {
-        let (missing, error) = match fs::read_to_string(path) {
+        let (missing, error) = match read_settings_text(path) {
             Ok(text) => match Self::parse_and_migrate(&text, Some(path)) {
                 Ok((cfg, migration)) => {
                     if migration.is_some() {
@@ -2845,7 +2876,7 @@ impl AppConfig {
     pub fn load_and_migrate_from_path(
         path: &Path,
     ) -> Result<(Self, Option<MigrationReport>), String> {
-        let contents = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let contents = read_settings_text(path).map_err(|e| e.to_string())?;
         Self::parse_and_migrate(&contents, Some(path))
     }
 
@@ -3045,7 +3076,7 @@ impl AppConfig {
         }
         // Only a file that still parses may replace the rolling backup.
         let main_is_valid =
-            fs::read_to_string(path).is_ok_and(|text| Self::parse_and_migrate(&text, None).is_ok());
+            read_settings_text(path).is_ok_and(|text| Self::parse_and_migrate(&text, None).is_ok());
         if main_is_valid {
             // The settings themselves can still be saved.
             if let Err(e) = fs::copy(path, bak) {
@@ -3083,7 +3114,7 @@ fn schema_version_of(raw: &toml::Value) -> i64 {
 
 /// A newer version wrote this file: saving it here would drop the settings unknown to this one.
 fn is_newer_config(path: &Path) -> bool {
-    fs::read_to_string(path)
+    read_settings_text(path)
         .ok()
         .and_then(|text| toml::from_str(&text).ok())
         .is_some_and(|raw| schema_version_of(&raw) > i64::from(CONFIG_SCHEMA_VERSION))
@@ -3113,6 +3144,36 @@ fn preserve_copy(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_dock_has_only_a_few_windows_programs() {
+        let apps = default_pinned_apps();
+        assert_eq!(apps[0].name, "File Explorer");
+        for app in &apps {
+            let known = [
+                "File Explorer",
+                "Microsoft Edge",
+                "Notepad",
+                "Calculator",
+                "Settings",
+            ];
+            assert!(known.contains(&app.name.as_str()), "{}", app.name);
+            let packaged = app.path.strip_prefix(r"shell:AppsFolder\");
+            assert_eq!(packaged, app.aumid.as_deref());
+        }
+    }
+
+    #[test]
+    fn start_menu_pins_copied_from_the_dock_are_left_out() {
+        let mut config = AppConfig::default();
+        assert!(config.own_start_pins().is_empty());
+        let dock = config.dock.pinned_apps.first().expect("a default Dock app");
+        let copied = dock.path.to_uppercase();
+        config.general.launchpad_pinned_apps = vec!["C:\\pad.exe".into()];
+        config.general.start_pinned_apps =
+            vec![copied, "C:\\pad.exe".into(), "C:\\mine.exe".into()];
+        assert_eq!(config.own_start_pins(), ["C:\\mine.exe"]);
+    }
 
     #[test]
     fn low_battery_warning_follows_the_user_level() {

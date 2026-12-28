@@ -41,7 +41,7 @@ pub(crate) unsafe fn draw_devices_tab(
     body_r: D2D_RECT_F,
     state: &TabState,
     timer: Option<&IslandTimerSnapshot>,
-    battery_pct: Option<u8>,
+    battery: Option<(u8, bool)>,
     mic_muted: bool,
     hits: &mut Vec<(D2D_RECT_F, NotchHitAction)>,
 ) {
@@ -333,7 +333,7 @@ pub(crate) unsafe fn draw_devices_tab(
             hits.push((br, act));
         }
     } else {
-        let pct = battery_pct.unwrap_or(100);
+        let (pct, plugged_in) = battery.unwrap_or((100, true));
         let col = if pct <= 20 {
             tokens.danger
         } else {
@@ -343,7 +343,11 @@ pub(crate) unsafe fn draw_devices_tab(
         let _ = draw_vec_battery_glyph(surface, ix, cy2, 12.5, col);
         draw_text_solid(
             surface,
-            lang.t("island.on_battery"),
+            lang.t(if plugged_in {
+                "island.charging"
+            } else {
+                "island.on_battery"
+            }),
             (glass_core::T_SECONDARY * ts).min(13.5),
             FontWeight::Medium,
             TextAlign::Leading,

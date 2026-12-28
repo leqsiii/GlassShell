@@ -8,6 +8,7 @@
 //! - Bounds every clipboard read by `GlobalSize`, checks image pixel/byte math against hard
 //!   limits (`<= 8 MP`, `<= 30` images, `<= 200,000` chars), and holds `0` threads/hooks when OFF.
 
+use glass_core::atomic_file::read_limited;
 use glass_core::json::{parse_json, to_json_string_pretty, JsonValue};
 use glass_core::logging::log_msg;
 use glass_core::{paths, LogLevel};
@@ -49,6 +50,9 @@ pub const MAX_CLIP_TEXT_CHARS: usize = 200_000;
 pub const MAX_CLIP_TEXT_BYTES: usize = 512 * 1024;
 pub const MAX_CLIP_UNPINNED_ENTRIES: usize = 120;
 pub const MAX_CLIP_PINNED_ENTRIES: usize = 20;
+/// Every entry at its largest, with room for the escapes of JSON.
+const MAX_HISTORY_FILE_BYTES: u64 =
+    ((MAX_CLIP_UNPINNED_ENTRIES + MAX_CLIP_PINNED_ENTRIES) * MAX_CLIP_TEXT_BYTES * 2) as u64;
 pub const MAX_CLIP_PINNED_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_CLIP_IMAGES: usize = 30;
 pub const MAX_CLIP_IMAGE_PIXELS: u64 = 8_000_000;
@@ -815,7 +819,7 @@ impl ClipboardHistoryStore {
 
     /// `Ok(false)`: there is no history file yet.
     fn try_load_from_disk(&mut self) -> Result<bool, String> {
-        let enc = match fs::read(&self.data_file) {
+        let enc = match read_limited(&self.data_file, MAX_HISTORY_FILE_BYTES) {
             Ok(enc) => enc,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.to_string()),

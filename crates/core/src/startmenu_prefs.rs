@@ -806,24 +806,23 @@ impl StartMenuPrefs {
         true
     }
 
-    /// Toggles pinning an app on the active page. Returns `Ok(true)` when pinned, `Ok(false)`
-    /// when unpinned, `Err` at the pin limit or for invalid apps.
+    /// Pins an app on the active page, or unpins it from the page it is on. Returns `Ok(true)` when
+    /// pinned, `Ok(false)` when unpinned, `Err` at the pin limit or for invalid apps.
     pub fn toggle_pin(&mut self, app: &StartMenuGroupApp) -> Result<bool, String> {
         let name = sanitize_start_menu_name(&app.name, MAX_START_MENU_APP_NAME_CHARS);
         let launch_path = sanitize_start_menu_launch_path(&app.launch_path);
         if name.is_empty() || launch_path.is_empty() {
             return Err("invalid app".to_string());
         }
-        let page = self.active_page_mut();
-        if let Some(pos) = page
-            .pinned
-            .iter()
-            .position(|p| p.launch_path.eq_ignore_ascii_case(&launch_path))
-        {
-            page.pinned.remove(pos);
+        if let Some(index) = self.pinned_page_index(&launch_path) {
+            self.pages[index]
+                .pinned
+                .retain(|p| !p.launch_path.eq_ignore_ascii_case(&launch_path));
             self.validate_and_clamp();
-            Ok(false)
-        } else if page.pinned.len() >= MAX_START_MENU_PINNED {
+            return Ok(false);
+        }
+        let page = self.active_page_mut();
+        if page.pinned.len() >= MAX_START_MENU_PINNED {
             Err("pin limit reached".to_string())
         } else {
             page.pinned.push(StartMenuGroupApp { name, launch_path });
@@ -833,13 +832,44 @@ impl StartMenuPrefs {
     }
 
     pub fn is_pinned(&self, launch_path: &str) -> bool {
+        self.pinned_page_index(launch_path).is_some()
+    }
+
+    /// The page an app is pinned on, the active one first.
+    pub fn pinned_page_index(&self, launch_path: &str) -> Option<usize> {
         let clean = sanitize_start_menu_launch_path(launch_path);
-        !clean.is_empty()
-            && self
-                .active_page()
+        let has = |i: &usize| {
+            self.pages[*i]
                 .pinned
                 .iter()
                 .any(|p| p.launch_path.eq_ignore_ascii_case(&clean))
+        };
+        std::iter::once(self.active_page_index())
+            .chain(0..self.pages.len())
+            .find(has)
+    }
+
+    /// Moves the pinned apps that do not fit on the active page to the next pages with room, and
+    /// adds a page when there is none. At the page limit the rest stays where it is.
+    pub fn spill_pinned(&mut self, fits: impl Fn(&StartMenuPage) -> usize) {
+        let from = self.active_page_index();
+        let keep = fits(&self.pages[from]).max(1);
+        while self.pages[from].pinned.len() > keep {
+            let room = (from + 1..self.pages.len())
+                .find(|&i| self.pages[i].pinned.len() < fits(&self.pages[i]).max(1));
+            let to = match room {
+                Some(i) => i,
+                None if self.pages.len() < MAX_START_MENU_PAGES => {
+                    let id = self.fresh_page_id();
+                    self.pages.push(StartMenuPage::empty(id));
+                    self.pages.len() - 1
+                }
+                None => return,
+            };
+            let app = self.pages[from].pinned.remove(keep);
+            self.pages[to].pinned.push(app);
+        }
+        self.validate_and_clamp();
     }
 
     /// Seeds the base page's pinned apps from legacy `general.start_pinned_apps` paths.
@@ -1602,22 +1632,47 @@ mod tests {
     }
 
     #[test]
-    fn toggle_pin_is_scoped_to_active_page() {
+    fn an_app_pinned_on_another_page_is_unpinned_there() {
         let mut prefs = StartMenuPrefs::default();
         assert_eq!(prefs.toggle_pin(&app("Note", "C:\\n.exe")), Ok(true));
-        assert!(prefs.is_pinned("C:\\n.exe"));
         prefs.add_page().unwrap();
-        assert!(!prefs.is_pinned("C:\\n.exe"));
-        assert_eq!(prefs.toggle_pin(&app("Note", "C:\\n.exe")), Ok(true));
-        prefs.set_active_page("page-1");
+        assert!(prefs.is_pinned("C:\\n.exe"));
         assert_eq!(prefs.toggle_pin(&app("Note", "C:\\n.exe")), Ok(false));
         assert!(!prefs.is_pinned("C:\\n.exe"));
-        assert_eq!(prefs.pages[0].pinned.len(), 0);
-        assert_eq!(prefs.pages[1].pinned.len(), 1);
+        assert!(prefs.pages.iter().all(|p| p.pinned.is_empty()));
         assert_eq!(
             prefs.toggle_pin(&app("", "C:\\n.exe")),
             Err("invalid app".to_string())
         );
+    }
+
+    #[test]
+    fn pins_that_do_not_fit_go_to_the_next_pages() {
+        let mut prefs = StartMenuPrefs::default();
+        for i in 0..5 {
+            let path = format!("C:\\{i}.exe");
+            assert_eq!(prefs.toggle_pin(&app(&i.to_string(), &path)), Ok(true));
+        }
+        prefs.spill_pinned(|_| 2);
+        let names = |p: &StartMenuPrefs| -> Vec<String> {
+            p.pages
+                .iter()
+                .map(|p| p.pinned.iter().map(|a| a.name.as_str()).collect())
+                .collect()
+        };
+        assert_eq!(names(&prefs), ["01", "23", "4"]);
+        assert_eq!(prefs.active_page, "page-1");
+        assert_eq!(prefs.pinned_page_index("C:\\4.exe"), Some(2));
+
+        // Full pages are passed over; at the page limit nothing is lost.
+        prefs.toggle_pin(&app("5", "C:\\5.exe")).unwrap();
+        prefs.spill_pinned(|_| 2);
+        assert_eq!(names(&prefs), ["01", "23", "45"]);
+        while prefs.add_page().is_some() {}
+        prefs.set_active_page("page-1");
+        prefs.spill_pinned(|_| 0);
+        let left: usize = prefs.pages.iter().map(|p| p.pinned.len()).sum();
+        assert_eq!(left, 6);
     }
 
     #[test]

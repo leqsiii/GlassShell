@@ -93,7 +93,9 @@ impl StartState {
         let mut out = vec![(Action::Open, lang.t("common.open_verb"))];
         match entry {
             Entry::App(a) => {
-                out.push((Action::Admin, lang.t("lp.run_admin")));
+                if self.is_program(&a.launch_path) {
+                    out.push((Action::Admin, lang.t("lp.run_admin")));
+                }
                 out.push((Action::Location, lang.t("lp.open_location")));
                 out.push((
                     Action::Pin,
@@ -105,9 +107,30 @@ impl StartState {
                 ));
             }
             Entry::File(_) => out.push((Action::Location, lang.t("lp.open_location"))),
+            Entry::Recent(r) if !r.target.is_empty() => out.push((
+                Action::Pin,
+                lang.t(if self.is_pinned(&r.target) {
+                    "start.unpin"
+                } else {
+                    "start.pin"
+                }),
+            )),
             Entry::Recent(_) | Entry::Task(_) | Entry::Calc(_) | Entry::Web(_) => {}
         }
         out
+    }
+
+    /// False for a pinned document or folder.
+    fn is_program(&self, path: &str) -> bool {
+        let ext = std::path::Path::new(path).extension();
+        ext.is_some_and(|e| {
+            ["exe", "lnk", "bat", "cmd", "msc"]
+                .iter()
+                .any(|p| e.eq_ignore_ascii_case(p))
+        }) || self
+            .apps
+            .iter()
+            .any(|a| a.launch_path.eq_ignore_ascii_case(path))
     }
 
     pub(super) fn activate(&mut self, index: usize, action: Action) {
@@ -115,14 +138,17 @@ impl StartState {
             return;
         };
         if action == Action::Pin {
-            if let Entry::App(a) = entry {
-                let app = StartMenuGroupApp {
-                    name: a.name.clone(),
-                    launch_path: a.launch_path.clone(),
-                };
+            let app = match entry {
+                Entry::App(a) => Some((a.name, a.launch_path)),
+                Entry::Recent(r) => Some((r.name, r.target)),
+                _ => None,
+            };
+            if let Some((name, launch_path)) = app {
+                let app = StartMenuGroupApp { name, launch_path };
                 match self.prefs.toggle_pin(&app) {
                     Ok(true) => {
                         self.prefs_changed = true;
+                        self.settle_pins(&app.launch_path);
                         self.show_toast(self.lang.t("sm.pinned_toast"));
                     }
                     Ok(false) => {

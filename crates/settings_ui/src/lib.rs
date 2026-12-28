@@ -786,6 +786,28 @@ pub fn show_settings_window_tab(initial: AppConfig, initial_tab: SettingsTab) ->
     show_settings_window_with_apply(initial, initial_tab, |_, _| {})
 }
 
+/// Width or height of the window: `full`, or less to leave a margin, but `min` before the margin.
+/// Never more than the work area, where the title or the buttons would be off the screen.
+fn window_len_px(full: f32, min: f32, work_px: i32, dpi: f32) -> i32 {
+    let work = work_px as f32 * 96.0 / dpi;
+    let len = full.min((work - 48.0).max(min));
+    ((len * dpi / 96.0).round() as i32).min(work_px).max(1)
+}
+
+/// Moves and shrinks `r` as little as it takes to be inside `work`.
+fn fit_rect(r: RECT, work: RECT) -> RECT {
+    let w = (r.right - r.left).min(work.right - work.left);
+    let h = (r.bottom - r.top).min(work.bottom - work.top);
+    let left = r.left.min(work.right - w).max(work.left);
+    let top = r.top.min(work.bottom - h).max(work.top);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
 pub fn show_settings_window_with_apply<F>(
     initial: AppConfig,
     initial_tab: SettingsTab,
@@ -873,16 +895,14 @@ where
         let dpi = mon.dpi;
         let wa_x = mon.work_rect.left;
         let wa_y = mon.work_rect.top;
-        let wa_w_px = (mon.work_rect.right - mon.work_rect.left).max(800);
-        let wa_h_px = (mon.work_rect.bottom - mon.work_rect.top).max(600);
-        let work_w_dip = wa_w_px as f32 * 96.0 / dpi;
-        let work_h_dip = wa_h_px as f32 * 96.0 / dpi;
+        let wa_w_px = mon.work_rect.right - mon.work_rect.left;
+        let wa_h_px = mon.work_rect.bottom - mon.work_rect.top;
         // The wider sidebar of larger text does not take room from the pages.
         let w_full = 680.0 + side_w(initial.theme.text_scale);
-        let w_dip = w_full.min((work_w_dip - 48.0).max(740.0));
-        let h_dip = 700.0_f32.min((work_h_dip - 48.0).max(520.0));
-        let w_px = (w_dip * dpi / 96.0).round() as i32;
-        let h_px = (h_dip * dpi / 96.0).round() as i32;
+        let w_px = window_len_px(w_full, 740.0, wa_w_px, dpi);
+        let h_px = window_len_px(700.0, 520.0, wa_h_px, dpi);
+        let w_dip = w_px as f32 * 96.0 / dpi;
+        let h_dip = h_px as f32 * 96.0 / dpi;
         let x_px = wa_x + (wa_w_px - w_px) / 2;
         let y_px = wa_y + (wa_h_px - h_px) / 2;
 
@@ -909,7 +929,12 @@ where
             is_desktop_context_menu_enabled(),
             None,
         );
-        let local_backups = list_local_backups(&initial);
+        // Every archive is opened for this list, so other tabs do not wait for it.
+        let local_backups = if initial_tab == SettingsTab::BackupRestore {
+            list_local_backups(&initial)
+        } else {
+            Vec::new()
+        };
         let update_history = load_update_history();
         let battery = get_battery_details();
         let mut initial = initial;
@@ -1327,6 +1352,36 @@ mod tests {
     }
 
     #[test]
+    fn the_window_is_never_larger_than_the_work_area() {
+        for (work, dpi, height) in [
+            (1040, 96.0, 700),
+            (720, 96.0, 672),
+            (720, 144.0, 720),
+            (720, 192.0, 720),
+            (2112, 192.0, 1400),
+        ] {
+            assert_eq!(window_len_px(700.0, 520.0, work, dpi), height);
+        }
+    }
+
+    #[test]
+    fn a_window_moved_to_a_smaller_monitor_fits_it() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let work = rect(1920, 0, 3286, 720);
+        assert_eq!(
+            fit_rect(rect(3000, -40, 4300, 1010), work),
+            rect(1986, 0, 3286, 720)
+        );
+        let inside = rect(2000, 10, 2900, 600);
+        assert_eq!(fit_rect(inside, work), inside);
+    }
+
+    #[test]
     fn settings_ui_renders_every_tab_and_search_across_themes_and_rtl() {
         let _lock = TEST_SET_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let hwnd = unsafe {
@@ -1539,6 +1594,24 @@ mod tests {
                 );
                 assert!(!st.controls.is_empty());
             }
+
+            // The smallest screen: 1024 × 768 at 150% with the taskbar shown.
+            let full = (st.w, st.h);
+            (st.w, st.h) = (682.0, 480.0);
+            for &tab in SettingsTab::ALL {
+                st.tab = tab;
+                st.render();
+                let out = st
+                    .controls
+                    .iter()
+                    .find(|c| c.rect.left < 0.0 || c.rect.right > st.w || c.rect.bottom > st.h);
+                assert!(
+                    out.is_none(),
+                    "outside a small window on {tab:?}: {:?}",
+                    out.map(|c| &c.action)
+                );
+            }
+            (st.w, st.h) = full;
 
             // A search result must have a row to jump to on its page.
             // The Store package hides some rows, and search must still lead somewhere.

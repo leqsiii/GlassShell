@@ -163,7 +163,7 @@ impl StandaloneState {
                         paint,
                         body_r,
                         timer_live.as_ref(),
-                        self.battery_pct,
+                        self.battery,
                         mic_muted,
                     );
                 }

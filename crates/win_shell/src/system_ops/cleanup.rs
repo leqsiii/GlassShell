@@ -44,6 +44,22 @@ pub struct CleanupReport {
     pub exe_deletion_scheduled: bool,
 }
 
+impl CleanupReport {
+    /// An entry that was not there needs no words, one that could not be deleted does.
+    pub(super) fn note_registry(
+        &mut self,
+        entry: &str,
+        status: windows::Win32::Foundation::WIN32_ERROR,
+    ) {
+        if status == ERROR_SUCCESS {
+            self.registry_removed.push(entry.into());
+        } else if status != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+            let why = std::io::Error::from_raw_os_error(status.0 as i32);
+            self.failures.push(format!("{entry}: {why}"));
+        }
+    }
+}
+
 pub(super) fn choose_surviving_registry_backup_dir(
     opts: &CleanupOptions,
     paths: &glass_core::paths::ResolvedPaths,
@@ -258,18 +274,24 @@ pub(super) const OWNED_DATA_SUBDIRS: &[&str] = &[
 /// Whether `name` in the data subfolder `dir` ("" is the root) is something GlassShell writes.
 pub(super) fn is_owned_data_entry(dir: &str, name: &str, is_dir: bool) -> bool {
     let n = name.to_ascii_lowercase();
+    // A save that was cut off leaves `<name>.<pid>.tmp`, see `glass_core::atomic_file`.
+    let n = n
+        .strip_suffix(".tmp")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .filter(|(_, pid)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(n.as_str(), |(base, _)| base);
     if is_dir {
         return match dir {
-            "Cache" => matches!(n.as_str(), "wallpaper_fx" | "wallpaper_thumbs"),
+            "Cache" => matches!(n, "wallpaper_fx" | "wallpaper_thumbs"),
             "Backups" => n.starts_with("legacy-appdata"),
-            "Updates" => matches!(n.as_str(), "staging" | "rollback"),
+            "Updates" => matches!(n, "staging" | "rollback"),
             _ => false,
         };
     }
     match dir {
         "" => {
             matches!(
-                n.as_str(),
+                n,
                 "clipboard.dat"
                     | "clipboard.dat.tmp"
                     | "spaces.toml"
@@ -282,8 +304,9 @@ pub(super) fn is_owned_data_entry(dir: &str, name: &str, is_dir: bool) -> bool {
         "Config" => {
             n.starts_with("config.") && (n.ends_with(".toml") || n.ends_with(".toml.tmp"))
                 || n.starts_with("topbar_modules.")
+                || n.starts_with("startmenu.")
                 || matches!(
-                    n.as_str(),
+                    n,
                     "update_history.toml"
                         | "spaces.toml"
                         | "manifest.toml"
@@ -298,7 +321,7 @@ pub(super) fn is_owned_data_entry(dir: &str, name: &str, is_dir: bool) -> bool {
                 )
         }
         "Backups" => {
-            glass_core::backup::parse_glass_backup_ts(name).is_some()
+            glass_core::backup::parse_glass_backup_ts(&name[..n.len()]).is_some()
                 || n == "glassshell-registry-backup.reg"
         }
         "Logs" => n.starts_with("glass_shell.log"),
@@ -441,26 +464,16 @@ pub(super) fn perform_safe_cleanup_internal(
                         rep.registry_backup_path = Some(rb);
                     }
                 }
-                if apply_live_os_ops {
-                    unsafe {
-                        let mut hkey = HKEY::default();
-                        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_WRITE, &mut hkey)
-                            .is_ok()
-                        {
-                            if RegDeleteValueW(hkey, RUN_VALUE_NAME).is_ok() {
-                                rep.registry_removed.push(
-                                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GlassShell"
-                                        .into(),
-                                );
-                            }
-                            let _ = RegCloseKey(hkey);
-                        }
-                    }
+                let status = if apply_live_os_ops {
+                    // SAFETY: Deletes one HKCU value; both names are static strings.
+                    unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_SUBKEY, RUN_VALUE_NAME) }
                 } else {
-                    rep.registry_removed.push(
-                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GlassShell".into(),
-                    );
-                }
+                    ERROR_SUCCESS
+                };
+                rep.note_registry(
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GlassShell",
+                    status,
+                );
             } else {
                 rep.preserved_items.push(
                     "Preserved Run\\GlassShell registry value (did not match glass_shell.exe)"
@@ -470,52 +483,24 @@ pub(super) fn perform_safe_cleanup_internal(
         }
 
         if apply_live_os_ops {
+            // SAFETY: Deletes only GlassShell's own HKCU keys and value; all names are static strings.
             unsafe {
-                let mut hkey = HKEY::default();
-                if RegOpenKeyExW(HKEY_CURRENT_USER, APP_REG_SUBKEY, 0, KEY_READ, &mut hkey).is_ok()
-                {
-                    let _ = RegCloseKey(hkey);
-                    if RegDeleteTreeW(HKEY_CURRENT_USER, APP_REG_SUBKEY).is_ok() {
-                        rep.registry_removed
-                            .push(r"HKCU\Software\GlassShell".into());
-                    }
-                }
-                let mut h_sa = HKEY::default();
-                if RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    STARTUP_APPROVED_RUN_SUBKEY,
-                    0,
-                    KEY_WRITE,
-                    &mut h_sa,
-                )
-                .is_ok()
-                {
-                    if RegDeleteValueW(h_sa, RUN_VALUE_NAME).is_ok() {
-                        rep.registry_removed.push(
-                            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\GlassShell"
-                                .into(),
-                        );
-                    }
-                    let _ = RegCloseKey(h_sa);
-                }
-                let mut h_ctx = HKEY::default();
-                if RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    DESKTOP_CTX_SUBKEY,
-                    0,
-                    KEY_READ,
-                    &mut h_ctx,
-                )
-                .is_ok()
-                {
-                    let _ = RegCloseKey(h_ctx);
-                    if RegDeleteTreeW(HKEY_CURRENT_USER, DESKTOP_CTX_SUBKEY).is_ok() {
-                        rep.registry_removed.push(
-                            r"HKCU\Software\Classes\DesktopBackground\Shell\GlassShellSettings"
-                                .into(),
-                        );
-                    }
-                }
+                rep.note_registry(
+                    r"HKCU\Software\GlassShell",
+                    RegDeleteTreeW(HKEY_CURRENT_USER, APP_REG_SUBKEY),
+                );
+                rep.note_registry(
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\GlassShell",
+                    RegDeleteKeyValueW(
+                        HKEY_CURRENT_USER,
+                        STARTUP_APPROVED_RUN_SUBKEY,
+                        RUN_VALUE_NAME,
+                    ),
+                );
+                rep.note_registry(
+                    r"HKCU\Software\Classes\DesktopBackground\Shell\GlassShellSettings",
+                    RegDeleteTreeW(HKEY_CURRENT_USER, DESKTOP_CTX_SUBKEY),
+                );
             }
         }
     }
@@ -603,19 +588,23 @@ pub(super) fn perform_safe_cleanup_internal(
         let marker = paths.marker_file_path();
         if marker.exists() {
             let sz = fs::symlink_metadata(&marker).map(|m| m.len()).unwrap_or(0);
-            if fs::remove_file(&marker).is_ok() {
-                rep.bytes_freed = rep.bytes_freed.saturating_add(sz);
-                rep.removed_items
-                    .push(format!("Portable marker: {}", marker.display()));
+            match fs::remove_file(&marker) {
+                Ok(()) => {
+                    rep.bytes_freed = rep.bytes_freed.saturating_add(sz);
+                    rep.removed_items
+                        .push(format!("Portable marker: {}", marker.display()));
+                }
+                Err(e) => rep.failures.push(format!("{}: {e}", marker.display())),
             }
         }
     }
 
     if opts.delete_exe && apply_live_os_ops && !crate::package::is_packaged() {
         if let Ok(exe) = std::env::current_exe() {
-            rep.exe_deletion_scheduled = build_self_delete_command(&exe, std::process::id())
-                .spawn()
-                .is_ok();
+            match build_self_delete_command(&exe, std::process::id()).spawn() {
+                Ok(_) => rep.exe_deletion_scheduled = true,
+                Err(e) => rep.failures.push(format!("{}: {e}", exe.display())),
+            }
         }
     }
 

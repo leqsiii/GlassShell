@@ -18,7 +18,10 @@ use appearance::{
     repaint_theme_behind_popup, show_next_wallpaper, show_theme_behind_popup,
     theme_flips_on_screen, toggled_wallpaper_blur, OWN_PICTURE_CHANGE_MS,
 };
-use cli::{export_diagnostics_interactive, handle_cli_args, init_portable_paths_from_args};
+use cli::{
+    export_diagnostics_interactive, handle_cli_args, init_portable_paths_from_args,
+    uninstall_leftovers,
+};
 #[cfg(test)]
 use cli::{path_options_from_args, paths_storage_args};
 use config_apply::{apply_shell_config_diff, sync_config_copies};
@@ -87,8 +90,8 @@ use glass_topbar::{
     is_standalone_island_animating_global, is_topbar_animating_global,
     is_topbar_overlays_animating_global, open_system_logo_menu, refresh_topbar_wallpaper_global,
     step_standalone_island_frame_global, step_topbar_frame_global,
-    step_topbar_overlays_frame_global, StandaloneIslandAction, StandaloneIslandController,
-    TopBarAction, TopBarController,
+    step_topbar_overlays_frame_global, sync_topbar_fullscreen_global, StandaloneIslandAction,
+    StandaloneIslandController, TopBarAction, TopBarController,
 };
 use glass_widgets::{
     apply_widgets_config_global, is_widgets_animating_global, refresh_widgets_wallpaper_global,
@@ -120,11 +123,12 @@ use glass_win_shell::{
     spawn_watchdog_for_current_process, stop_ear_pause, stop_pods_watch,
     sync_managed_monitor_work_areas, take_latest_hardware_volume, wait_for_explorer_shell_ready,
     watch_pods, without_listed, AutostartStatus, BtConnectionState, BtDeviceInfo, BtDeviceType,
-    DisplayPowerState, DongleMouse, FileTransferMonitor, Gamepad, HardwareAudioMonitor,
-    NativeTransferInfo, NativeTransferKind, NetworkStatusNotifyGuard, NotificationBridgeService,
-    NotificationCategory, OcclusionMode, PerMonitorOcclusionEngine, PowerSettingNotifyGuard,
-    PowerSourceState, SessionLockEvent, SessionNotifyGuard, SystemToggleWatcher, ToggleChange,
-    VolumeKey, WindowsOcclusionProbe, MIN_SUPPORTED_WINDOWS_BUILD, UPDATE_HASH_ARG,
+    CleanupReport, DisplayPowerState, DongleMouse, FileTransferMonitor, Gamepad,
+    HardwareAudioMonitor, NativeTransferInfo, NativeTransferKind, NetworkStatusNotifyGuard,
+    NotificationBridgeService, NotificationCategory, OcclusionMode, PerMonitorOcclusionEngine,
+    PowerSettingNotifyGuard, PowerSourceState, SessionLockEvent, SessionNotifyGuard,
+    SystemToggleWatcher, ToggleChange, VolumeKey, WindowsOcclusionProbe,
+    MIN_SUPPORTED_WINDOWS_BUILD, UPDATE_FROM_ARG, UPDATE_HASH_ARG,
 };
 use island::{
     glass_island_effective_active, log_create_error, sync_notification_bridge,
@@ -1585,6 +1589,8 @@ fn main() {
                 open_windows_notification_center();
             }
         })));
+        // The shell is up, so an update that waited for its first start has worked.
+        glass_core::updater::confirm_installed_update();
         if let Some(ver) = post_update_ver {
             if config.notifications.enabled {
                 let _ = emit_system_status(StatusNoticePayload {
@@ -1699,7 +1705,8 @@ fn main() {
             Some(win_event_callback),
             0,
             0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            // With our own windows: see the callback.
+            WINEVENT_OUTOFCONTEXT,
         );
         let hook_min = SetWinEventHook(
             EVENT_SYSTEM_MINIMIZESTART,
@@ -2504,13 +2511,6 @@ fn main() {
                             }
                             let lang = detect_os_lang(&config.general.language);
                             let eff_theme = effective_theme_for(&config);
-                            let fallback_pins = config
-                                .general
-                                .launchpad_pinned_apps
-                                .iter()
-                                .cloned()
-                                .chain(config.dock.pinned_apps.iter().map(|p| p.path.clone()))
-                                .collect();
                             let keep_dock = config.start_menu.always_show_dock;
                             if keep_dock {
                                 glass_gfx::set_start_menu_keep_dock_visible(true);
@@ -2519,8 +2519,7 @@ fn main() {
                             let res = show_start(
                                 &eff_theme,
                                 lang,
-                                &config.general.start_pinned_apps,
-                                fallback_pins,
+                                &config.own_start_pins(),
                                 &config.start_menu,
                                 glass_topbar::show_power_menu,
                                 // Only the screen with the Dock has to leave room for it.
@@ -3184,7 +3183,16 @@ fn main() {
                             ) == IDYES;
                             restore_all_hidden_tray_windows();
                             glass_win_shell::restore_all_display_gamma_ramps();
-                            let _ = clean_uninstall(del_exe);
+                            let report = clean_uninstall(del_exe);
+                            if let Some(left) = uninstall_leftovers(&report, lang) {
+                                let left_w: Vec<u16> = left.encode_utf16().chain(Some(0)).collect();
+                                MessageBoxW(
+                                    dock.hwnd,
+                                    PCWSTR(left_w.as_ptr()),
+                                    PCWSTR(title_w.as_ptr()),
+                                    MB_OK | MB_ICONWARNING,
+                                );
+                            }
                             quit_requested = true;
                             PostQuitMessage(0);
                         }

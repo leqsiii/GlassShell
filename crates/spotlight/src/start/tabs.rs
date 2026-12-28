@@ -668,6 +668,7 @@ impl StartState {
                     };
                     if changed {
                         self.prefs_changed = true;
+                        self.settle_pins(&d.launch_path);
                         self.rebuild();
                     }
                     return;
@@ -697,6 +698,7 @@ impl StartState {
                     };
                     if changed {
                         self.prefs_changed = true;
+                        self.settle_pins(&d.launch_path);
                         self.rebuild();
                     }
                     return;

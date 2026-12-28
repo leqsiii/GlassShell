@@ -344,6 +344,7 @@ struct PreviewStripState {
     backdrop_luma: Option<glass_core::BackdropLuma>,
     effective_blur: bool,
     media_controls_enabled: bool,
+    media_playing: bool,
     card_size_cfg: f32,
     compact_mode: bool,
     max_visible_cfg: usize,
@@ -1346,7 +1347,11 @@ impl PreviewStripState {
                     let mcx = (play_r.left + play_r.right) * 0.5;
                     let ncx = (next_r.left + next_r.right) * 0.5;
                     let _ = glass_gfx::draw_vec_media_prev(surface, pcx, cy, 12.0, glyph_col);
-                    let _ = glass_gfx::draw_vec_media_play(surface, mcx, cy, 13.0, glyph_col);
+                    let _ = if self.media_playing {
+                        glass_gfx::draw_vec_media_pause(surface, mcx, cy, 13.0, glyph_col)
+                    } else {
+                        glass_gfx::draw_vec_media_play(surface, mcx, cy, 13.0, glyph_col)
+                    };
                     let _ = glass_gfx::draw_vec_media_next(surface, ncx, cy, 12.0, glyph_col);
                 }
             }
@@ -2303,6 +2308,7 @@ impl DwmPreviewPopup {
                         lang: glass_core::UiLang::En,
                         effective_blur: theme.blur_enabled,
                         media_controls_enabled: cfg.preview_media_controls,
+                        media_playing: false,
                         card_size_cfg: cfg.preview_card_size,
                         compact_mode: cfg.preview_compact_mode,
                         max_visible_cfg: cfg.preview_max_visible,
@@ -2391,6 +2397,20 @@ impl DwmPreviewPopup {
                     }
                     if st.visible {
                         st.rebuild_geometry_and_thumbs();
+                    }
+                }
+            }
+        });
+    }
+
+    /// The middle media button shows what a click does: pause or play.
+    pub fn set_media_playing(&self, playing: bool) {
+        STRIP.with(|c| {
+            if let Ok(mut guard) = c.try_borrow_mut() {
+                if let Some(st) = guard.as_mut() {
+                    if st.media_playing != playing {
+                        st.media_playing = playing;
+                        st.render_overlay();
                     }
                 }
             }

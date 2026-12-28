@@ -577,11 +577,13 @@ pub fn enforce_taskbar_hidden_for_hwnd(hwnd: HWND) {
     if !exposed {
         return;
     }
-    let allowed = enforce_throttle_store()
+    let wait_ms = enforce_throttle_store()
         .lock()
-        .map(|mut g| g.allow(now_millis()))
-        .unwrap_or(true);
-    if !allowed {
+        .ok()
+        .and_then(|mut g| (!g.allow(now_millis())).then_some(g.cooldown_ms));
+    if let Some(ms) = wait_ms {
+        // Explorer may not touch this taskbar again: without a later look it stays on screen.
+        crate::appbar::schedule_settle_check(ms as u32);
         return;
     }
     hide_single_taskbar_hwnd(hwnd, true);

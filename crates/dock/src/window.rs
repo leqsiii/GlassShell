@@ -2878,6 +2878,9 @@ impl DockController {
                 if let Some(host) = guard.as_mut() {
                     if host.model.media_playing != playing {
                         host.model.media_playing = playing;
+                        if let Some(ref p) = host.preview {
+                            p.set_media_playing(playing);
+                        }
                         host.sync_dock_viz_lease();
                         if host.model.config.dock.visualizer_beat_border {
                             host.mark_animating();

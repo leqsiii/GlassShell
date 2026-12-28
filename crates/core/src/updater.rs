@@ -577,17 +577,12 @@ pub fn record_update_history_at(
     status: &str,
     notes: &str,
 ) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = UpdateHistoryStore {
-        entries: load_update_history_from(path),
-    };
+    let mut entries = load_update_history_from(path);
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    store.entries.insert(
+    entries.insert(
         0,
         UpdateHistoryEntry {
             timestamp_unix: ts,
@@ -597,9 +592,44 @@ pub fn record_update_history_at(
             notes: notes.to_string(),
         },
     );
-    store.entries.truncate(25);
-    if let Ok(text) = toml::to_string_pretty(&store) {
-        let _ = fs::write(path, text);
+    entries.truncate(25);
+    save_update_history(path, entries);
+}
+
+fn save_update_history(path: &Path, entries: Vec<UpdateHistoryEntry>) {
+    let saved = toml::to_string_pretty(&UpdateHistoryStore { entries })
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            crate::atomic_file::replace_file(path, text.as_bytes()).map_err(|e| e.to_string())
+        });
+    if let Err(e) = saved {
+        crate::logging::log_msg(
+            crate::config::LogLevel::Warn,
+            "updater",
+            &format!("Update history was not saved: {e}"),
+        );
+    }
+}
+
+/// The new files are in place, but the new version has not started yet.
+pub const UPDATE_PENDING: &str = "Pending";
+pub const UPDATE_INSTALLED: &str = "Installed";
+/// The old version stayed as it was.
+pub const UPDATE_FAILED: &str = "Failed";
+
+/// Called once the shell is up: the update to this version is installed only now.
+pub fn confirm_installed_update() {
+    confirm_installed_update_at(&paths::current_paths().update_history_path(), APP_VERSION);
+}
+
+fn confirm_installed_update_at(path: &Path, version: &str) {
+    let mut entries = load_update_history_from(path);
+    let Some(last) = entries.first_mut() else {
+        return;
+    };
+    if last.status == UPDATE_PENDING && last.to_version == version {
+        last.status = UPDATE_INSTALLED.into();
+        save_update_history(path, entries);
     }
 }
 
@@ -615,6 +645,26 @@ pub fn current_app_version() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_is_installed_only_after_its_version_has_started() {
+        let path = std::env::temp_dir().join(format!("glass_confirm_{}.toml", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let status = || load_update_history_from(&path)[0].status.clone();
+        confirm_installed_update_at(&path, "2.0.0");
+        assert!(!path.exists());
+
+        record_update_history_at(&path, "1.0.0", "2.0.0", UPDATE_PENDING, "");
+        confirm_installed_update_at(&path, "1.0.0");
+        assert_eq!(status(), UPDATE_PENDING, "the old version runs");
+        confirm_installed_update_at(&path, "2.0.0");
+        assert_eq!(status(), UPDATE_INSTALLED);
+
+        record_update_history_at(&path, "2.0.0", "3.0.0", UPDATE_FAILED, "");
+        confirm_installed_update_at(&path, "3.0.0");
+        assert_eq!(status(), UPDATE_FAILED);
+        fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn a_manifest_alone_offers_an_update_with_urls_pinned_to_its_tag() {

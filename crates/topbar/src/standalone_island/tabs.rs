@@ -30,11 +30,11 @@ impl StandaloneState {
         paint: &IslandPaint,
         body_r: D2D_RECT_F,
         timer: Option<&IslandTimerSnapshot>,
-        battery_pct: Option<u8>,
+        battery: Option<(u8, bool)>,
         mic_muted: bool,
     ) {
         self.with_tab_state(|_, state, hits| {
-            draw_devices_tab(paint, body_r, state, timer, battery_pct, mic_muted, hits)
+            draw_devices_tab(paint, body_r, state, timer, battery, mic_muted, hits)
         });
     }
 

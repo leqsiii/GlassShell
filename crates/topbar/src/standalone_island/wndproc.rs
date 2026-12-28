@@ -295,7 +295,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
                             }
                             TIMER_CLOCK_ID => {
                                 st.clock_timer_armed = false;
-                                st.battery_pct = get_battery_info().map(|(pct, _)| pct);
+                                st.battery = get_battery_info();
                                 st.update_retraction(false);
                                 if st.visible {
                                     st.render();

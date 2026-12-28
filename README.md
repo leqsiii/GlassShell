@@ -254,7 +254,7 @@ Shortcuts of the other tools are in **Settings → PowerTools**.
 
 - **Windows stays untouched.** Nothing is injected into `explorer.exe`. If GlassShell crashes, a separate watchdog process brings the taskbar and the work area back.
 - **You see every trace.** Settings list each folder, file and autostart entry that GlassShell uses. Clean them one by one or remove everything.
-- **Updates are signed.** The updater checks SHA-256 and an ECDSA P-256 signature before it touches a file, and rolls back if something fails.
+- **Updates are signed.** The updater checks SHA-256 and an ECDSA P-256 signature before it touches a file. If something fails, the old version stays.
 - **No telemetry.** No analytics and no crash uploads. Logs and reports hide user names and tokens. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 
 ## Build it yourself

@@ -38,6 +38,23 @@ pub(super) fn path_options_from_args(args: &[String], env_dir: Option<&str>) -> 
 }
 
 /// Storage flags the old shell passed to the update helper, to hand on to the updated shell.
+/// What an uninstall could not remove, for a message. `None` when everything is gone.
+pub(super) fn uninstall_leftovers(report: &CleanupReport, lang: UiLang) -> Option<String> {
+    const SHOWN: usize = 6;
+    if report.failures.is_empty() {
+        return None;
+    }
+    let mut lines = vec![
+        lang.t("app.uninstall_incomplete").to_string(),
+        String::new(),
+    ];
+    lines.extend(report.failures.iter().take(SHOWN).cloned());
+    if report.failures.len() > SHOWN {
+        lines.push(format!("… +{}", report.failures.len() - SHOWN));
+    }
+    Some(lines.join("\n"))
+}
+
 pub(super) fn paths_storage_args(args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut it = args.iter();
@@ -116,16 +133,19 @@ pub(super) fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
         let staged_dir = Path::new(&args[4]);
         let rollback_dir = Path::new(&args[5]);
         let new_ver = &args[6];
-        let expected_hash = args[7..]
-            .iter()
-            .position(|a| a == UPDATE_HASH_ARG)
-            .map(|at| args.get(8 + at).map_or("", String::as_str));
+        let value_of = |flag: &str| {
+            let at = args[7..].iter().position(|a| a == flag)?;
+            Some(args.get(8 + at).map_or("", String::as_str))
+        };
+        let expected_hash = value_of(UPDATE_HASH_ARG);
+        let from_version = value_of(UPDATE_FROM_ARG);
         let relaunch = !args.iter().any(|a| a == "--no-restart");
         if let Err(e) = apply_staged_update_cli_with_options(
             pid,
             target_dir,
             staged_dir,
             rollback_dir,
+            from_version,
             new_ver,
             expected_hash,
             relaunch,
@@ -151,7 +171,8 @@ pub(super) fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
                         if let Ok(hproc) =
                             OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)
                         {
-                            if WaitForSingleObject(hproc, 2000) != WAIT_OBJECT_0 {
+                            // Time to bring the taskbar back and save. The update waits as long.
+                            if WaitForSingleObject(hproc, 12_000) != WAIT_OBJECT_0 {
                                 let _ = TerminateProcess(hproc, 0);
                                 let _ = WaitForSingleObject(hproc, 1000);
                             }
@@ -165,16 +186,25 @@ pub(super) fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
         // Read before the uninstall removes the config.
         let lang = detect_os_lang(&AppConfig::load_or_create().general.language);
         let to_wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-        let msg_w = to_wide(lang.t("app.uninstalled_msg"));
         let title_w = to_wide(lang.t("app.clean_uninstall_title"));
-        let _report = clean_uninstall(delete_exe);
+        let report = clean_uninstall(delete_exe);
+        let left = uninstall_leftovers(&report, lang);
+        let msg_w = to_wide(left.as_deref().unwrap_or(lang.t("app.uninstalled_msg")));
+        let icon = if left.is_some() {
+            MB_ICONWARNING
+        } else {
+            MB_ICONINFORMATION
+        };
         unsafe {
             MessageBoxW(
                 HWND::default(),
                 PCWSTR(msg_w.as_ptr()),
                 PCWSTR(title_w.as_ptr()),
-                MB_OK | MB_ICONINFORMATION,
+                MB_OK | icon,
             );
+        }
+        if left.is_some() {
+            std::process::exit(1);
         }
         return (true, None);
     }

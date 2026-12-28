@@ -1,5 +1,6 @@
 //! Portable ZIP backup, inspection, category-selective restore, and retention management.
 
+use crate::atomic_file::{read_limited, read_settings_text, MAX_SETTINGS_FILE_BYTES};
 use crate::config::{AppConfig, CONFIG_SCHEMA_VERSION};
 use crate::meta::APP_VERSION;
 use crate::paths::{self, ResolvedPaths};
@@ -114,7 +115,7 @@ fn create_backup_zip_for(
 }
 
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    match fs::read(path) {
+    match read_limited(path, MAX_SETTINGS_FILE_BYTES) {
         Ok(raw) => Ok(Some(raw)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("Failed to read {}: {e}", path.display())),
@@ -236,7 +237,7 @@ pub fn inspect_backup(
         .to_ascii_lowercase();
 
     if ext == "toml" {
-        let raw = fs::read_to_string(src).map_err(|e| e.to_string())?;
+        let raw = read_settings_text(src).map_err(|e| e.to_string())?;
         let (cfg, mig) = AppConfig::parse_and_migrate(&raw, None)?;
         let mut conflicts = Vec::new();
         if let Some(cur) = current_cfg {

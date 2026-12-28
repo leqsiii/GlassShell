@@ -56,7 +56,7 @@ impl StandaloneState {
                 self.view = match self.view {
                     IslandView::Expanded => IslandView::Resting,
                     _ => {
-                        self.battery_pct = get_battery_info().map(|(pct, _)| pct);
+                        self.battery = get_battery_info();
                         self.sync_external_snapshots();
                         IslandView::Expanded
                     }

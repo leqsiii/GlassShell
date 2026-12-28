@@ -329,15 +329,7 @@ impl TopBarController {
     }
 
     pub fn is_animating(&self) -> bool {
-        any_bar(|st| {
-            st.animating
-                || (st.last_audio_viz_on
-                    && !st.eq_parked()
-                    && !st.edit_mode
-                    && !st.is_fullscreen_hidden
-                    && !st.bar_window_hidden
-                    && !st.suspended)
-        })
+        is_topbar_animating_global()
     }
 
     pub fn needs_every_frame(&self) -> bool {
@@ -345,11 +337,7 @@ impl TopBarController {
     }
 
     pub fn step_frame(&self) {
-        for_each_bar(|st| {
-            if st.extra.is_none() || st.animating {
-                st.step_animation_frame();
-            }
-        });
+        step_topbar_frame_global();
     }
 
     pub fn refresh_foreground(&self) {
@@ -364,11 +352,7 @@ impl TopBarController {
         for_each_bar(|st| {
             st.resample_adaptive_color();
             // Fullscreen must hide the bar at once.
-            let fullscreen =
-                st.config.general.auto_hide_fullscreen && is_monitor_fullscreen(st.monitor_rect);
-            if fullscreen != st.is_fullscreen_hidden {
-                st.refresh_telemetry(false, false);
-            }
+            st.sync_fullscreen();
             st.schedule_adaptive_debounce();
         });
     }

@@ -40,8 +40,8 @@ use glass_win_shell::file_search::{
 use glass_win_shell::user_profile::{quick_links, user_picture};
 use glass_win_shell::{
     enumerate_monitors, get_cached_installed_apps_with_rev, is_installed_apps_cache_fresh,
-    launch_app, launch_app_as_admin, list_recent_items, open_file_location,
-    request_apps_scan_notify, ComApartmentGuard, InstalledApp, RecentItem,
+    launch_app, launch_app_as_admin, list_recent_items, lookup_cached_exe_display_name,
+    open_file_location, request_apps_scan_notify, ComApartmentGuard, InstalledApp, RecentItem,
 };
 use menus::{context_menu, home_menu, link_menu, power_menu, tab_app_menu, tab_menu};
 use std::cell::{Cell, RefCell};
@@ -291,6 +291,21 @@ fn click_keeps_search_focus(target: Option<Target>) -> bool {
 
 fn point_in_home_body(x: f32, y: f32, main_w: f32, content_bottom: f32) -> bool {
     x >= 0.0 && x <= main_w && content_bottom > BODY_Y && y >= BODY_Y && y <= content_bottom
+}
+
+/// How many pinned apps a page shows without scrolling. `body_h` is the space of the page,
+/// `tab_rows` the app rows of its tab, `None` without tabs. Two rows of Recent stay visible.
+fn pins_that_fit(body_h: f32, cols: usize, tab_rows: Option<usize>, show_recent: bool) -> usize {
+    let tabs_h = tab_rows.map_or(0.0, |rows| {
+        12.0 + TAB_ROW + TAB_BODY_PAD * 2.0 + rows.max(1) as f32 * CELL_H + 12.0
+    });
+    let recent_h = if show_recent {
+        8.0 + HEADER_H + 4.0 + RECENT_ROW_H * 2.0
+    } else {
+        0.0
+    };
+    let rows = ((body_h - tabs_h - recent_h) / CELL_H).floor().max(1.0);
+    rows as usize * cols
 }
 
 fn pinned_drop_slot_at_tops(
@@ -1051,8 +1066,12 @@ impl StartState {
             .find(|a| a.launch_path.eq_ignore_ascii_case(path))
         {
             Some(a) => Entry::App(a.clone()),
+            // A pin from the settings is a plain program file: it has its file name only ("msedge").
             None => Entry::App(InstalledApp {
-                name: fallback_name.to_string(),
+                name: lookup_cached_exe_display_name(&glass_core::paths::expand_portable_path(
+                    path, None,
+                ))
+                .unwrap_or_else(|| fallback_name.to_string()),
                 launch_path: path.to_string(),
                 icon_path: None,
             }),
@@ -1073,6 +1092,39 @@ impl StartState {
 
     fn is_pinned(&self, path: &str) -> bool {
         self.prefs.is_pinned(path)
+    }
+
+    /// Sends the pinned apps that do not fit to other pages. Follows `path` when it is one of them.
+    fn settle_pins(&mut self, path: &str) {
+        let active = self.prefs.active_page_index();
+        if self.prefs.pinned_page_index(path) != Some(active) {
+            return;
+        }
+        let cols = self.grid_cols();
+        let show_recent = self.show_recent;
+        // The page dots appear with the second page.
+        let body_h = self.footer_top() - PAGER_BAND - BODY_Y;
+        self.prefs.spill_pinned(|page| {
+            let tab_rows = page
+                .groups
+                .iter()
+                .find(|g| g.id == page.active_group)
+                .or(page.groups.first())
+                .map(|g| g.apps.len().div_ceil(cols));
+            pins_that_fit(body_h, cols, tab_rows, show_recent)
+        });
+        let Some(index) = self.prefs.pinned_page_index(path) else {
+            return;
+        };
+        if index == active {
+            return;
+        }
+        if self.view == View::Home {
+            self.set_page_index(index, 1);
+        } else {
+            let id = self.prefs.pages[index].id.clone();
+            self.prefs.set_active_page(&id);
+        }
     }
 
     fn show_toast(&mut self, text: impl Into<String>) {
@@ -1684,14 +1736,12 @@ pub fn close_start_if_open() -> bool {
     .is_some()
 }
 
-/// Opens the Start menu and runs it until it closes. `fallback_pins` seed the base page when no
-/// Start Menu preferences file exists and `pins` is empty.
-#[allow(clippy::too_many_arguments)]
+/// Opens the Start menu and runs it until it closes. `pins` seed the base page when no Start Menu
+/// preferences file exists.
 pub fn show_start(
     theme: &ThemeConfig,
     lang: UiLang,
     pins: &[String],
-    fallback_pins: Vec<String>,
     start_menu: &StartMenuConfig,
     show_power: PowerMenuFn,
     dock_inset_dip: f32,
@@ -1711,12 +1761,7 @@ pub fn show_start(
     }
     let _guard = Guard;
 
-    let initial_pins: Vec<String> = if pins.is_empty() {
-        fallback_pins
-    } else {
-        pins.to_vec()
-    };
-    let prefs = StartMenuPrefs::load_or_create_with_pins(&initial_pins);
+    let prefs = StartMenuPrefs::load_or_create_with_pins(pins);
     let Some(state) = create_state(theme, lang, prefs, start_menu, show_power, dock_inset_dip)
     else {
         return none();
@@ -2125,6 +2170,15 @@ mod tests {
             Some(now - std::time::Duration::from_millis(SCROLLBAR_SHOW_MS)),
             now
         ));
+    }
+
+    #[test]
+    fn a_page_holds_the_pins_that_fit_beside_tabs_and_recent() {
+        let body = HEIGHT - PAD - PAGER_BAND - BODY_Y;
+        assert_eq!(pins_that_fit(body, 5, None, false), 30);
+        assert_eq!(pins_that_fit(body, 5, None, true), 20);
+        assert_eq!(pins_that_fit(body, 5, Some(0), true), 10);
+        assert_eq!(pins_that_fit(50.0, 5, Some(4), true), 5);
     }
 
     #[test]

@@ -443,21 +443,14 @@ pub(super) fn read_run_autostart_value() -> Option<String> {
     }
 }
 
-pub fn remove_all_registry_entries() {
-    unsafe {
-        if let Some(val) = read_run_autostart_value() {
-            if is_owned_autostart_value(&val) {
-                let mut hkey = HKEY::default();
-                if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_WRITE, &mut hkey).is_ok() {
-                    let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
-                    let _ = RegCloseKey(hkey);
-                }
-                write_startup_approved_state(false);
-            }
-        }
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, APP_REG_SUBKEY);
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, DESKTOP_CTX_SUBKEY);
-    }
+/// Removes the autostart, desktop menu and settings entries. Returns what could not be removed.
+pub fn remove_all_registry_entries() -> Vec<String> {
+    let options = CleanupOptions {
+        remove_verified_registry: true,
+        preserve_registry_backup: false,
+        ..Default::default()
+    };
+    perform_safe_cleanup(&options, None).failures
 }
 
 /// Complete, zero-trace uninstaller:
@@ -465,18 +458,10 @@ pub fn remove_all_registry_entries() {
 /// - Removes autostart & all GlassShell registry keys
 /// - Deletes `%APPDATA%\GlassShell` and `%LOCALAPPDATA%\GlassShell`
 /// - Optionally schedules clean self-deletion of the executable after exit
-#[derive(Debug, Clone)]
-pub struct UninstallReport {
-    pub taskbar_restored: bool,
-    pub work_area_reset: bool,
-    pub registry_cleaned: bool,
-    pub appdata_removed: bool,
-    pub local_data_removed: bool,
-    pub exe_deletion_scheduled: bool,
-}
-
-pub fn clean_uninstall(delete_exe: bool) -> UninstallReport {
-    let rep = perform_safe_cleanup(
+///
+/// It can be run again: what is already gone is not a failure.
+pub fn clean_uninstall(delete_exe: bool) -> CleanupReport {
+    perform_safe_cleanup(
         &CleanupOptions {
             clear_cache: true,
             clear_logs: true,
@@ -490,13 +475,5 @@ pub fn clean_uninstall(delete_exe: bool) -> UninstallReport {
             delete_exe,
         },
         None,
-    );
-    UninstallReport {
-        taskbar_restored: true,
-        work_area_reset: true,
-        registry_cleaned: rep.failures.is_empty(),
-        appdata_removed: rep.failures.is_empty(),
-        local_data_removed: rep.failures.is_empty(),
-        exe_deletion_scheduled: rep.exe_deletion_scheduled,
-    }
+    )
 }

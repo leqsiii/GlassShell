@@ -30,6 +30,11 @@ pub(super) unsafe extern "system" fn win_event_callback(
     }));
 }
 
+/// The command queue waits until Settings closes; the Dock and the bars must not.
+fn queue_waits_for_settings() -> bool {
+    IN_SETTINGS_MODAL.load(Ordering::Acquire) && !BG_POWER_PAUSED.load(Ordering::Acquire)
+}
+
 pub(super) unsafe fn win_event_callback_inner(
     _hook: HWINEVENTHOOK,
     event: u32,
@@ -204,6 +209,11 @@ pub(super) unsafe fn win_event_callback_inner(
             if hwnd != GetForegroundWindow() {
                 return;
             }
+            // A browser goes fullscreen without a new foreground window. Before the throttle: the
+            // last event of a resize counts.
+            if queue_waits_for_settings() {
+                sync_topbar_fullscreen_global();
+            }
             let now = now_millis();
             let prev = LAST_LOC_EVENT_MS.load(Ordering::Relaxed);
             if now.saturating_sub(prev) < 35 {
@@ -235,6 +245,15 @@ pub(super) unsafe fn win_event_callback_inner(
         return;
     }
 
+    if event == EVENT_SYSTEM_FOREGROUND && glass_win_shell::is_own_window(hwnd.0 as isize) {
+        // Settings in front of a fullscreen window brings the bars back. Our other windows change
+        // nothing: a menu or the switcher must not raise the bars over a game.
+        if queue_waits_for_settings() && glass_gfx::top_modal_stays_open() {
+            sync_topbar_fullscreen_global();
+        }
+        return;
+    }
+
     if event == EVENT_SYSTEM_FOREGROUND {
         FOREGROUND_CHANGED_FLAG.store(true, Ordering::Release);
     }
@@ -252,8 +271,10 @@ pub(super) unsafe fn win_event_callback_inner(
             }
         }
     });
-    // The queue waits until Settings closes; the Dock must not.
-    if IN_SETTINGS_MODAL.load(Ordering::Acquire) && !BG_POWER_PAUSED.load(Ordering::Acquire) {
+    if queue_waits_for_settings() {
         glass_win_shell::notify_window_list_changed();
+        if event == EVENT_SYSTEM_FOREGROUND {
+            sync_topbar_fullscreen_global();
+        }
     }
 }

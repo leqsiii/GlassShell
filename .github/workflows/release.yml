@@ -19,9 +19,9 @@ env:
 
 jobs:
   build:
-    name: Build & Sign Portable Windows x64 Release
+    name: Build & Sign Portable Windows Release (x64, ARM64)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       HAS_SIGN_CERT: ${{ secrets.WINDOWS_SIGN_CERT_PFX != '' }}
     outputs:
@@ -66,7 +66,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
 
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -74,8 +74,12 @@ jobs:
       - name: Run full workspace test suite
         run: cargo test --locked --workspace
 
-      - name: Build release binary
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Build release binaries
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --release --target aarch64-pc-windows-msvc
 
       - name: Optional Authenticode signing (only if certificate secret exists)
         if: env.HAS_SIGN_CERT == 'true'
@@ -89,15 +93,16 @@ jobs:
             [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:SIGN_CERT_PFX))
             $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
             if (-not $signtool) { throw "signtool.exe not found" }
-            & $signtool.FullName sign /f $certPath /p $env:SIGN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
+            & $signtool.FullName sign /f $certPath /p $env:SIGN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\x86_64-pc-windows-msvc\release\glass_shell.exe" "target\aarch64-pc-windows-msvc\release\glass_shell.exe"
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
           } finally {
             Remove-Item -LiteralPath $certPath -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Assemble Portable ZIP, release-manifest.toml & SHA256SUMS.txt
+      - name: Assemble Portable ZIPs, release-manifest.toml & SHA256SUMS.txt
         shell: pwsh
         run: |
-          ./scripts/build-portable.ps1 -TargetExe "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
+          ./scripts/build-portable.ps1 -TargetExe "target\x86_64-pc-windows-msvc\release\glass_shell.exe" -TargetExeArm64 "target\aarch64-pc-windows-msvc\release\glass_shell.exe"
           $testDir = Join-Path $env:RUNNER_TEMP "GlassShell Release Smoke"
           Expand-Archive -Path "dist\GlassShell-v*-Windows-x64-Portable.zip" -DestinationPath $testDir -Force
           $exe = Join-Path $testDir "glass_shell.exe"
@@ -152,16 +157,54 @@ jobs:
           name: release
           path: |
             dist/GlassShell-v*-Windows-x64-Portable.zip
+            dist/GlassShell-v*-Windows-ARM64-Portable.zip
             dist/SHA256SUMS.txt
             dist/release-manifest.toml
             dist/release-manifest.sig
           if-no-files-found: error
           retention-days: 1
 
+  # The build runner is x64 and cannot start the ARM64 program, so a real ARM64 PC checks it.
+  verify-arm64:
+    name: Test on Windows ARM64
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run full workspace test suite
+        run: cargo test --locked --workspace --target aarch64-pc-windows-msvc
+
+      - name: Get the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: package
+
+      - name: Start the packaged program
+        shell: pwsh
+        run: |
+          $testDir = Join-Path $env:RUNNER_TEMP "GlassShell ARM64 Smoke"
+          Expand-Archive -Path "package\GlassShell-v*-Windows-ARM64-Portable.zip" -DestinationPath $testDir -Force
+          foreach ($flag in "--version", "--check-portable") {
+            $proc = Start-Process -FilePath (Join-Path $testDir "glass_shell.exe") -ArgumentList $flag -NoNewWindow -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Portable $flag failed with exit code $($proc.ExitCode)!" }
+          }
+
   # The only job that may write to the repository. It runs no code of the repository.
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, verify-arm64]
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -183,11 +226,12 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $version = $env:RELEASE_VERSION
-          $title = "GlassShell $tag (Portable Windows x64)"
+          $title = "GlassShell $tag (Portable Windows x64 and ARM64)"
           $isPre = ($env:IS_PRERELEASE -ieq "true")
 
           $assets = @(
             "dist/GlassShell-v$version-Windows-x64-Portable.zip",
+            "dist/GlassShell-v$version-Windows-ARM64-Portable.zip",
             "dist/SHA256SUMS.txt",
             "dist/release-manifest.toml",
             "dist/release-manifest.sig"

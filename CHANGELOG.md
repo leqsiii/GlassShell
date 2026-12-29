@@ -4,7 +4,10 @@ All notable changes to GlassShell are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-29
+
 ### Added
+- **ARM64:** a build of its own for Windows PCs with an ARM64 processor, such as Snapdragon, as a portable ZIP and in the Microsoft Store. The updater downloads the package of the same architecture. An x64 copy on such a PC stays x64: to change it, unzip the ARM64 package over it.
 - **Date format of the Top Bar clock** (Settings → TopBar): day, month and weekday as before, day and month, weekday only, or numbers.
 - **Volume on the Dock:** the wheel over an app's icon changes the volume of that app only, and the level shows above the icon.
 - **Pointer motion blur** (Settings → Animations, off by default): a soft trail of the pointer's own picture during fast movement, with length, strength and starting speed. The real pointer is never hidden or delayed. It also works over programs of the administrator, except those Windows keeps in a higher layer, such as Task Manager with "Always on top". Over fullscreen programs and games it has a switch of its own, off by default. With Reduced Motion there is no blur.

@@ -298,7 +298,11 @@ fn select_portable_asset(assets: &[ReleaseAsset], arch: &str) -> Option<ReleaseA
         .or_else(|| {
             assets.iter().find(|a| {
                 let nl = a.name.to_ascii_lowercase();
-                nl.ends_with(".zip") && nl.contains("portable")
+                // Only a package that names no architecture: another one would not start here.
+                nl.ends_with(".zip")
+                    && nl.contains("portable")
+                    && !nl.contains("x64")
+                    && !nl.contains("arm64")
             })
         })
         .cloned()
@@ -697,6 +701,32 @@ mod tests {
         ));
         let elsewhere = text.replace("tag = \"v9.0.0\"", "tag = \"v9.0.0/../x\"");
         assert!(release_from_manifest(&elsewhere, &cfg).is_err());
+    }
+
+    #[test]
+    fn each_architecture_gets_only_its_own_package() {
+        let assets = |names: &[&str]| -> Vec<ReleaseAsset> {
+            names
+                .iter()
+                .map(|name| ReleaseAsset {
+                    name: name.to_string(),
+                    size: 1,
+                    download_url: String::new(),
+                })
+                .collect()
+        };
+        let x64 = "GlassShell-v1.2.0-Windows-x64-Portable.zip";
+        let arm = "GlassShell-v1.2.0-Windows-ARM64-Portable.zip";
+        let picked = |names: &[&str], arch: &str| {
+            select_portable_asset(&assets(names), arch).map(|a| a.name)
+        };
+        for names in [[x64, arm], [arm, x64]] {
+            assert_eq!(picked(&names, "Windows-x64").as_deref(), Some(x64));
+            assert_eq!(picked(&names, "Windows-ARM64").as_deref(), Some(arm));
+        }
+        assert_eq!(picked(&[x64], "Windows-ARM64"), None);
+        assert_eq!(picked(&[arm], "Windows-x64"), None);
+        assert!(picked(&["MyShell-Portable.zip"], "Windows-ARM64").is_some());
     }
 
     #[test]

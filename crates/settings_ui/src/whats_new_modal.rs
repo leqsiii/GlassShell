@@ -7,10 +7,9 @@ use crate::model::SettingsTab;
 use glass_core::{meta::APP_VERSION, SemanticBadgeTone, ThemeConfig, UiLang, CURRENT_HIGHLIGHTS};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_file_doc, draw_vec_gamepad,
-    draw_vec_music_note, draw_vec_widgets_grid, is_device_loss_hr, monitor_from_cursor,
-    ActiveModalGuard, ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface,
-    PopupAlignX, PopupAlignY, TextAlign,
+    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_music_note,
+    draw_vec_widgets_grid, is_device_loss_hr, monitor_from_cursor, ActiveModalGuard, ButtonVariant,
+    ControlState, DesignTokens, FontWeight, GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -282,12 +281,11 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                 "island_menu" => {
                     glass_gfx::draw_vec_island(surface, icon_cx, icon_cy, 24.0, icon_c)
                 }
-                "start_menu" => {
-                    glass_gfx::draw_vec_start_menu(surface, icon_cx, icon_cy, 24.0, icon_c)
+                "dock_volume" => {
+                    glass_gfx::draw_vec_speaker(surface, icon_cx, icon_cy, 24.0, icon_c, false)
                 }
-                "recent_files" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
-                "devices" => draw_vec_gamepad(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "since_1_1" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "arm64" => glass_gfx::draw_vec_gauge(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "since_1_2" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
                 _ => draw_vec_check(surface, icon_cx, icon_cy, 24.0, icon_c),
             };
 

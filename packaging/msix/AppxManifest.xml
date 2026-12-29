@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Microsoft Store package of GlassShell. `scripts/build-msix.ps1` fills in {VERSION}. The identity comes from Partner Center, Product identity. -->
+<!-- Microsoft Store package of GlassShell. `scripts/build-msix.ps1` fills in {VERSION} and {ARCH}. The identity comes from Partner Center, Product identity. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -13,7 +13,7 @@
     Name="leqsiii.GlassShell"
     Publisher="CN=FBC068D0-26EC-4EDF-B1EB-88C4D0A3C850"
     Version="{VERSION}"
-    ProcessorArchitecture="x64" />
+    ProcessorArchitecture="{ARCH}" />
 
   <Properties>
     <DisplayName>GlassShell</DisplayName>

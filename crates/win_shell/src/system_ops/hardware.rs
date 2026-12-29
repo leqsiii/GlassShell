@@ -545,7 +545,7 @@ pub fn get_system_specs() -> SystemSpecs {
 
     let cpu_key = w!(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
     let raw_cpu_name = read_reg_string(HKEY_LOCAL_MACHINE, cpu_key, w!("ProcessorNameString"))
-        .unwrap_or_else(|| "x86_64 Processor".into());
+        .unwrap_or_else(|| "Processor".into());
     // Strip repetitive trademark noise for clean readable display while keeping exact model
     let clean_cpu = raw_cpu_name
         .replace("(R)", "")

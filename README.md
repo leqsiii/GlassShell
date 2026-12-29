@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/leqsiii/GlassShell/releases"><img src="https://img.shields.io/github/v/release/leqsiii/GlassShell?label=Release&color=d6246e" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6" alt="Windows 10 and 11, x64">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64%20%7C%20ARM64-0078D6" alt="Windows 10 and 11, x64 and ARM64">
   <img src="https://img.shields.io/badge/Rust-100%25%20native-DEA584?logo=rust&logoColor=black" alt="Native Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2ea44f" alt="MIT license"></a>
 </p>
@@ -209,7 +209,7 @@ English, Українська, Русский, العربية, Deutsch, Françai
 
 **Portable:**
 
-1. Download the file that ends in `Windows-x64-Portable.zip` from the [latest release](https://github.com/leqsiii/GlassShell/releases/latest).
+1. From the [latest release](https://github.com/leqsiii/GlassShell/releases/latest), download the file that ends in `Windows-x64-Portable.zip`, or in `Windows-ARM64-Portable.zip` for a PC with an ARM64 processor, such as Snapdragon. Windows shows which one you have in Settings → System → About, "System type".
 2. Extract it into any folder you can write to, for example `D:\Apps\GlassShell\` or a USB stick.
 3. Run `glass_shell.exe`.
 

@@ -930,7 +930,7 @@ pub fn stage_portable_update(
     let asset = release
         .portable_asset
         .as_ref()
-        .ok_or_else(|| "Release contains no compatible Windows-x64 Portable ZIP".to_string())?;
+        .ok_or_else(|| format!("Release contains no compatible {PORTABLE_ARCH} Portable ZIP"))?;
     let safe_asset_name = validate_asset_filename(&asset.name)?;
 
     let exe_dir = paths::current_paths().exe_dir;
@@ -1069,7 +1069,7 @@ fn apply_with_recovery(
     result
 }
 
-/// Tells the helper what the executable must be. Versions before 1.1.5 do not pass it.
+/// Tells the helper what the executable must be. Versions before 1.2.0 do not pass it.
 pub const UPDATE_HASH_ARG: &str = "--exe-sha256";
 /// The version that is replaced: the helper itself is already the new one.
 pub const UPDATE_FROM_ARG: &str = "--from-version";
@@ -1248,7 +1248,7 @@ fn apply_staged_update_core(
         Ok(notes) => (UPDATE_PENDING, notes),
         Err(e) => (UPDATE_FAILED, e),
     };
-    // Versions before 1.1.5 do not tell their number.
+    // Versions before 1.2.0 do not tell their number.
     let from = from_version.unwrap_or("?");
     record_target_update_history(target_dir, from, new_version, status, notes);
     result.map(drop)
@@ -1826,15 +1826,15 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 
-        let zip_name = "GlassShell-v1.0.1-Windows-x64-Portable.zip";
-        let zip_path = root.join(zip_name);
+        let zip_name = format!("GlassShell-v1.0.1-{PORTABLE_ARCH}-Portable.zip");
+        let zip_path = root.join(&zip_name);
         let zip_bytes = b"SIGNED_PACKAGE_BYTES";
         fs::write(&zip_path, zip_bytes).unwrap();
         let zip_sha = sha256_bytes(zip_bytes).unwrap();
         let exe_sha = sha256_bytes(b"EXE").unwrap();
 
         let manifest_txt = format!(
-            "schema_version = 1\napp_name = \"GlassShell\"\nversion = \"1.0.1\"\ntag = \"v1.0.1\"\nprerelease = false\n\n[[assets]]\nname = \"{zip_name}\"\narchitecture = \"Windows-x64\"\nsize = {}\nsha256 = \"{zip_sha}\"\n\n[[assets]]\nname = \"glass_shell.exe\"\narchitecture = \"Windows-x64\"\nsize = 3\nsha256 = \"{exe_sha}\"\n",
+            "schema_version = 1\napp_name = \"GlassShell\"\nversion = \"1.0.1\"\ntag = \"v1.0.1\"\nprerelease = false\n\n[[assets]]\nname = \"{zip_name}\"\narchitecture = \"{PORTABLE_ARCH}\"\nsize = {}\nsha256 = \"{zip_sha}\"\n\n[[assets]]\nname = \"glass_shell.exe\"\narchitecture = \"{PORTABLE_ARCH}\"\nsize = 3\nsha256 = \"{exe_sha}\"\n",
             zip_bytes.len()
         );
         let (pub_blob, sig_bytes) = sign_ecdsa_p256_for_test(manifest_txt.as_bytes());
@@ -1842,7 +1842,7 @@ mod tests {
         let sig_b64 = encode_base64_for_test(&sig_bytes);
 
         let asset = ReleaseAsset {
-            name: zip_name.to_string(),
+            name: zip_name.clone(),
             size: zip_bytes.len() as u64,
             download_url: "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/pkg.zip"
                 .to_string(),

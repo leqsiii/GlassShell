@@ -159,7 +159,7 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 ### Scripts and CI
 | File | What it does |
 |---|---|
-| `scripts/build-portable.ps1 [-TargetExe p] [-SkipBuild]` | release build → `dist\GlassShell-v*-Windows-x64-Portable\` (+`portable.mode`, `Data\`, `Wallpapers\`, docs) → ZIP, `release-manifest.toml`, `SHA256SUMS.txt`. Deletes the earlier folder and ZIP of the same version |
+| `scripts/build-portable.ps1 [-TargetExe p] [-TargetExeArm64 p] [-SkipBuild]` | release build → `dist\GlassShell-v*-Windows-x64-Portable\`, with `-TargetExeArm64` a second one for ARM64 (+`portable.mode`, `Data\`, `Wallpapers\`, docs) → ZIP, `release-manifest.toml`, `SHA256SUMS.txt`. Deletes the earlier folder and ZIP of the same version |
 | `scripts/profile-runtime.ps1 [-DurationSeconds 1800] [-SampleIntervalSeconds 10] [-OutCsv f]` | measures running `glass_shell` processes: PrivWS/WS/Commit/GPU/handles/threads by role |
 | `scripts/sign-manifest.ps1 -GenerateKeyPair \| -Sign \| -Verify` | ECDSA P-256 manifest signing (CNG). The private key stays outside the repo |
 | `.github/workflows/ci.yml` | push/PR to `main`: fmt, check, clippy `-D warnings`, test, secret scan, portable build and smoke test (`--version`, `--check-portable`, `Data\Config\config.toml` appears) |

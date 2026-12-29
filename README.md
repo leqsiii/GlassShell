@@ -203,6 +203,16 @@ English, Українська, Русский, العربية, Deutsch, Françai
 
 </details>
 
+## New in 1.2
+
+- **ARM64:** a build of its own for PCs with Snapdragon and other ARM64 processors.
+- **Lyrics view:** large lines in place of the player; click a line to play from it.
+- **New Glass Island menu:** five pages in one row of icons, and notices show inside the open Island.
+- **App volume on the Dock:** turn the wheel over an app's icon.
+- **Pointer motion blur**, one style for all dialogs, one motion for the whole shell.
+
+Everything else is in the [changelog](CHANGELOG.md).
+
 ## Start in one minute
 
 **Microsoft Store:** [get GlassShell](https://apps.microsoft.com/detail/9NSWXL6BFS6J). The Store signs the package and installs updates. A new version reaches the Store after Microsoft certifies it, so it can come a few days later than on GitHub.
@@ -357,7 +367,7 @@ Nothing moves, nothing is drawn: at idle GlassShell sleeps. The load appears onl
 <details>
 <summary><b>How it was measured</b></summary>
 
-- A release build newer than 1.1.4, on the laptop below. It has a fix that 1.1.4 does not have: there, after some starts, the tray thread could keep about a quarter of one CPU core busy. A script moved the pointer, opened the panels and took a sample every second. The idle runs took 25-30 seconds each, the other ones 5-35 seconds.
+- A release build of the code that became 1.2, on the laptop below. It has a fix that 1.1.4 does not have: there, after some starts, the tray thread could keep about a quarter of one CPU core busy. A script moved the pointer, opened the panels and took a sample every second. The idle runs took 25-30 seconds each, the other ones 5-35 seconds.
 - **CPU** is the share of the whole processor, as in Task Manager. This one has 24 threads, so 1% is about a quarter of one core. A processor with fewer cores shows a bigger number.
 - **RAM** is the private working set, the "Memory" column of Task Manager, for GlassShell and its watchdog together. Windows can move unused memory out of it: the committed memory was 125-310 MB.
 - **GPU** is the busiest engine of the integrated Intel Graphics, on a 2560x1600 screen at 240 Hz. Integrated graphics slow down when there is little to do, so the percent looks bigger than the real work.

@@ -41,7 +41,7 @@ The **single source of truth** is `[workspace.package].version` in root `Cargo.t
    [workspace.package]
    version = "X.Y.Z"
    ```
-3. **Update `CHANGELOG.md`** with accurate changes for `[X.Y.Z]`.
+3. **Update `CHANGELOG.md`** with accurate changes for `[X.Y.Z]`, the What's New list (`crates/core/src/whats_new.rs`), "New in" in `README.md` and the version in `site/index.html`.
 4. **Commit & push to `main`**:
    ```powershell
    git add Cargo.toml Cargo.lock CHANGELOG.md

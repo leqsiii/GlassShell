@@ -1,10 +1,9 @@
 //! Sleek native Liquid Glass First-Run Setup / Hardware Preset modal.
 //!
-//! Displays the automatically detected device class (Desktop PC / Laptop / Low-Resource Mode)
-//! and pre-configured module toggles (e.g. Battery, Wi-Fi, Bluetooth, Keyboard Layout hidden
-//! automatically when absent on a desktop PC). Releases `GfxSurface` & trims GPU memory on exit.
+//! Asks only about the large parts of the shell. The indicators of the Top Bar follow the device
+//! (`glass_core::apply_first_run_preset`). Releases `GfxSurface` & trims GPU memory on exit.
 
-use glass_core::{DevicePresetInput, FirstRunPresetSelection, ThemeConfig, UiLang};
+use glass_core::{FirstRunPresetSelection, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
     draw_focus_ring, draw_inset_row_divider, draw_toggle, is_device_loss_hr, monitor_from_cursor,
@@ -42,11 +41,11 @@ const ROW_H_DIP: f32 = 38.0;
 enum HitId {
     ToggleDock,
     ToggleTopBar,
-    ToggleBattery,
-    ToggleWifi,
-    ToggleBluetooth,
-    ToggleKeyboard,
+    ToggleStart,
+    ToggleAltTab,
     ToggleGlassIsland,
+    ToggleWidgets,
+    ToggleNotifications,
     ToggleAutostart,
     Skip,
     Apply,
@@ -55,11 +54,11 @@ enum HitId {
 const FOCUS_ORDER: &[HitId] = &[
     HitId::ToggleDock,
     HitId::ToggleTopBar,
-    HitId::ToggleBattery,
-    HitId::ToggleWifi,
-    HitId::ToggleBluetooth,
-    HitId::ToggleKeyboard,
+    HitId::ToggleStart,
+    HitId::ToggleAltTab,
     HitId::ToggleGlassIsland,
+    HitId::ToggleWidgets,
+    HitId::ToggleNotifications,
     HitId::ToggleAutostart,
     HitId::Skip,
     HitId::Apply,
@@ -80,7 +79,6 @@ struct FirstRunState {
     height_dip: f32,
     tokens: DesignTokens,
     lang: UiLang,
-    input: DevicePresetInput,
     sel: FirstRunPresetSelection,
     hovered: Option<HitId>,
     pressed: Option<HitId>,
@@ -106,11 +104,11 @@ fn apply_hit_action(st: &mut FirstRunState, hit: HitId) {
     match hit {
         HitId::ToggleDock => st.sel.dock_enabled = !st.sel.dock_enabled,
         HitId::ToggleTopBar => st.sel.topbar_enabled = !st.sel.topbar_enabled,
-        HitId::ToggleBattery => st.sel.show_battery = !st.sel.show_battery,
-        HitId::ToggleWifi => st.sel.show_wifi = !st.sel.show_wifi,
-        HitId::ToggleBluetooth => st.sel.show_bluetooth = !st.sel.show_bluetooth,
-        HitId::ToggleKeyboard => st.sel.show_keyboard_layout = !st.sel.show_keyboard_layout,
+        HitId::ToggleStart => st.sel.start_menu = !st.sel.start_menu,
+        HitId::ToggleAltTab => st.sel.alt_tab = !st.sel.alt_tab,
         HitId::ToggleGlassIsland => st.sel.glass_island_enabled = !st.sel.glass_island_enabled,
+        HitId::ToggleWidgets => st.sel.widgets = !st.sel.widgets,
+        HitId::ToggleNotifications => st.sel.windows_notifications = !st.sel.windows_notifications,
         HitId::ToggleAutostart => st.sel.autostart = !st.sel.autostart,
         HitId::Skip => {
             st.outcome = Outcome::UseRecommended;
@@ -187,55 +185,33 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             surface.draw_text_wrapped_ellipsis(st.lang.t(subtitle), &sf, sub_r, &sb);
         }
 
-        // Borderless hairline toggles (zero nested box!), hiding absent hardware rows
-        let mut rows: Vec<(&str, bool, HitId)> = vec![
+        // Borderless hairline toggles (zero nested box!)
+        let tr = |key| st.lang.t(key);
+        let start = format!("{} (Win)", tr("tab.start_menu"));
+        let alt_tab = format!("{} (Alt+Tab)", tr("pt_cfg.alt_tab_title"));
+        let sel = &st.sel;
+        let rows: [(&str, bool, HitId); 8] = [
+            (tr("dock_cfg.enable"), sel.dock_enabled, HitId::ToggleDock),
+            (tr("tb_cfg.enable"), sel.topbar_enabled, HitId::ToggleTopBar),
+            (&start, sel.start_menu, HitId::ToggleStart),
+            (&alt_tab, sel.alt_tab, HitId::ToggleAltTab),
             (
-                st.lang.t("dock_cfg.enable"),
-                st.sel.dock_enabled,
-                HitId::ToggleDock,
+                tr("island.enable"),
+                sel.glass_island_enabled,
+                HitId::ToggleGlassIsland,
+            ),
+            (tr("set.widgets_enable"), sel.widgets, HitId::ToggleWidgets),
+            (
+                tr("notif.bridge_enable"),
+                sel.windows_notifications,
+                HitId::ToggleNotifications,
             ),
             (
-                st.lang.t("tb_cfg.enable"),
-                st.sel.topbar_enabled,
-                HitId::ToggleTopBar,
+                tr("common.autostart"),
+                sel.autostart,
+                HitId::ToggleAutostart,
             ),
         ];
-        if st.input.has_battery {
-            rows.push((
-                st.lang.t("setup.mod_battery"),
-                st.sel.show_battery,
-                HitId::ToggleBattery,
-            ));
-        }
-        if st.input.has_wifi || st.input.has_ethernet {
-            rows.push((
-                st.lang.t("setup.mod_wifi"),
-                st.sel.show_wifi,
-                HitId::ToggleWifi,
-            ));
-        }
-        if st.input.has_bluetooth {
-            rows.push((
-                st.lang.t("setup.mod_bluetooth"),
-                st.sel.show_bluetooth,
-                HitId::ToggleBluetooth,
-            ));
-        }
-        rows.push((
-            st.lang.t("setup.mod_keyboard"),
-            st.sel.show_keyboard_layout,
-            HitId::ToggleKeyboard,
-        ));
-        rows.push((
-            st.lang.t("island.enable"),
-            st.sel.glass_island_enabled,
-            HitId::ToggleGlassIsland,
-        ));
-        rows.push((
-            st.lang.t("common.autostart"),
-            st.sel.autostart,
-            HitId::ToggleAutostart,
-        ));
 
         let group_top = 92.0;
         // Short screens clamp the window: the rows give way, the footer stays clear.
@@ -439,28 +415,11 @@ fn render_first_run(st: &mut FirstRunState) {
     }
 }
 
-fn focus_id_visible(id: HitId, input: &DevicePresetInput) -> bool {
-    match id {
-        HitId::ToggleBattery => input.has_battery,
-        HitId::ToggleWifi => input.has_wifi || input.has_ethernet,
-        HitId::ToggleBluetooth => input.has_bluetooth,
-        _ => true,
-    }
-}
-
 fn move_focus(st: &mut FirstRunState, delta: isize) {
-    let visible: Vec<HitId> = FOCUS_ORDER
-        .iter()
-        .copied()
-        .filter(|&id| focus_id_visible(id, &st.input))
-        .collect();
-    if visible.is_empty() {
-        return;
-    }
-    let len = visible.len() as isize;
+    let len = FOCUS_ORDER.len() as isize;
     let cur = st
         .focused
-        .and_then(|f| visible.iter().position(|&x| x == f))
+        .and_then(|f| FOCUS_ORDER.iter().position(|&x| x == f))
         .map(|i| i as isize);
     let next_idx = match cur {
         Some(i) => (i + delta).rem_euclid(len) as usize,
@@ -472,7 +431,7 @@ fn move_focus(st: &mut FirstRunState, delta: isize) {
             }
         }
     };
-    st.focused = Some(visible[next_idx]);
+    st.focused = Some(FOCUS_ORDER[next_idx]);
 }
 
 /// Brings the dialog in, or takes it away.
@@ -750,8 +709,8 @@ unsafe extern "system" fn fr_wnd_proc(
 pub fn show_first_run_setup(
     theme: &ThemeConfig,
     lang: UiLang,
-    input: &DevicePresetInput,
-    default_sel: &FirstRunPresetSelection,
+    recommended: &FirstRunPresetSelection,
+    current: &FirstRunPresetSelection,
 ) -> Option<FirstRunPresetSelection> {
     let already_open = FR_STATE.with(|c| c.try_borrow().map(|g| g.is_some()).unwrap_or(true));
     if already_open {
@@ -841,8 +800,7 @@ pub fn show_first_run_setup(
             height_dip,
             tokens,
             lang,
-            input: input.clone(),
-            sel: *default_sel,
+            sel: *current,
             hovered: None,
             pressed: None,
             focused: None,
@@ -907,7 +865,7 @@ pub fn show_first_run_setup(
                     s.surface = None;
                     match s.outcome {
                         Outcome::ApplyCustom => Some(s.sel),
-                        Outcome::UseRecommended => Some(*default_sel),
+                        Outcome::UseRecommended => Some(*recommended),
                         Outcome::Cancelled => None,
                     }
                 })
@@ -926,20 +884,6 @@ mod tests {
 
     #[test]
     fn first_run_actions_toggle_and_commit() {
-        let input = DevicePresetInput {
-            has_battery: true,
-            has_wifi: true,
-            has_ethernet: false,
-            has_bluetooth: true,
-            keyboard_layout_count: 2,
-            monitor_count: 1,
-            logical_cores: 16,
-            total_ram_mb: 16384,
-            is_software_warp_only: false,
-            os_dark_theme: true,
-            os_reduced_motion: false,
-            gpu_name: "Test GPU".into(),
-        };
         let mut st = FirstRunState {
             hwnd: HWND::default(),
             surface: None,
@@ -948,8 +892,7 @@ mod tests {
             height_dip: MODAL_H_DIP,
             tokens: DesignTokens::solid_window(&ThemeConfig::default()),
             lang: UiLang::En,
-            input: input.clone(),
-            sel: FirstRunPresetSelection::from_device(&input),
+            sel: FirstRunPresetSelection::default(),
             hovered: None,
             pressed: None,
             focused: None,

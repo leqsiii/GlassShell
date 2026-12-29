@@ -197,8 +197,11 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
                 .ok()
                 .map_err(|e| format!("RegSetValueExW failed: {e}"))
         } else {
-            let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
-            Ok(())
+            // An entry that stays would start the shell although the switch says "off".
+            match RegDeleteValueW(hkey, RUN_VALUE_NAME) {
+                ERROR_SUCCESS | windows::Win32::Foundation::ERROR_FILE_NOT_FOUND => Ok(()),
+                e => Err(format!("RegDeleteValueW failed: {e:?}")),
+            }
         };
 
         let _ = RegCloseKey(hkey);

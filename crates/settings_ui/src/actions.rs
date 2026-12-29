@@ -662,7 +662,7 @@ impl SettingsState {
                 }
             }
             ControlAction::ResetTopBarModulesDefault => {
-                self.topbar_modules = TopBarModulesConfig::default_minimal();
+                self.topbar_modules = glass_core::new_user_modules();
                 self.selected_module_idx = None;
                 self.sync_legacy_topbar_flags_from_modules();
                 self.status_msg = lang.t("topbar.restore_default").into();

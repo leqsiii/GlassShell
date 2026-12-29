@@ -81,7 +81,10 @@ pub use meta::{
 };
 pub use pods::{low_battery_due, probe_cadence, ProbeCadence, ProbeContext, PODS_SCAN_WINDOW};
 pub use pods::{DeviceGlyph, PartBattery, PodsBattery, LOW_BATTERY_PCT};
-pub use preset::{apply_first_run_preset, DeviceKind, DevicePresetInput, FirstRunPresetSelection};
+pub use preset::{
+    apply_first_run_preset, new_user_config, new_user_modules, DeviceKind, DevicePresetInput,
+    FirstRunPresetSelection,
+};
 pub use semver::SemVer;
 pub use spaces::{
     default_space_templates, SpaceGridPreset, SpaceGridTemplate, SpaceProfile, SpaceWindowSlot,

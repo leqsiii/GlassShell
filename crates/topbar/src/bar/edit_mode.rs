@@ -146,8 +146,8 @@ impl TopBarState {
     }
 
     pub(super) fn reset_edit_modules(&mut self) {
-        self.modules_cfg = TopBarModulesConfig::default_minimal();
-        self.config.topbar.clock_centered = false;
+        self.modules_cfg = glass_core::new_user_modules();
+        self.config.topbar.clock_centered = self.modules_cfg.is_clock_centered();
         self.edit_capsule_shifts.clear();
         self.commit_edit_modules_live();
         self.render();

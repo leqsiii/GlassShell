@@ -191,9 +191,8 @@ fn show(name: &str) {
     let lang = glass_win_shell::detect_os_lang(&config.general.language);
     match name {
         "first-run" => {
-            let input = glass_win_shell::detect_device_preset_input();
-            let sel = glass_core::FirstRunPresetSelection::from_device(&input);
-            let _ = glass_settings_ui::show_first_run_setup(theme, lang, &input, &sel);
+            let sel = glass_core::FirstRunPresetSelection::default();
+            let _ = glass_settings_ui::show_first_run_setup(theme, lang, &sel, &sel);
         }
         "whats-new" => {
             let _ = glass_settings_ui::show_whats_new_modal(theme, lang);

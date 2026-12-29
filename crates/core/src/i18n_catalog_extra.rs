@@ -11352,54 +11352,6 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         ],
     ),
     (
-        "setup.mod_battery",
-        [
-            "Battery Indicator", "Індикатор батареї", "Индикатор батареи", "مؤشر البطارية",
-            "Индикатор на батерията", "电池图标", "電池圖示", "Indikátor baterie",
-            "Batterij-indicator", "Indicateur de batterie", "Akkuanzeige", "Ένδειξη μπαταρίας",
-            "Akkumulátor jelző", "Indicatore batteria", "バッテリー表示", "배터리 표시",
-            "Wskaźnik baterii", "Indicador de Bateria", "Indicador de Bateria",
-            "Indikátor batérie", "Indicador de batería", "Batteriindikator",
-            "ตัวแสดงแบตเตอรี่", "Pil Göstergesi", "Chỉ báo pin",
-        ],
-    ),
-    (
-        "setup.mod_wifi",
-        [
-            "Wi-Fi Indicator", "Індикатор Wi-Fi", "Индикатор Wi-Fi", "مؤشر Wi-Fi",
-            "Индикатор Wi-Fi", "Wi-Fi 图标", "Wi-Fi 圖示", "Indikátor Wi-Fi",
-            "Wi-Fi-indicator", "Indicateur Wi-Fi", "WLAN-Anzeige", "Ένδειξη Wi-Fi",
-            "Wi-Fi jelző", "Indicatore Wi-Fi", "Wi-Fi 表示", "Wi-Fi 표시",
-            "Wskaźnik Wi-Fi", "Indicador Wi-Fi", "Indicador Wi-Fi",
-            "Indikátor Wi-Fi", "Indicador de Wi-Fi", "Wi-Fi-indikator",
-            "ตัวแสดง Wi-Fi", "Wi-Fi Göstergesi", "Chỉ báo Wi-Fi",
-        ],
-    ),
-    (
-        "setup.mod_bluetooth",
-        [
-            "Bluetooth Indicator", "Індикатор Bluetooth", "Индикатор Bluetooth", "مؤشر Bluetooth",
-            "Индикатор Bluetooth", "蓝牙图标", "藍牙圖示", "Indikátor Bluetooth",
-            "Bluetooth-indicator", "Indicateur Bluetooth", "Bluetooth-Anzeige", "Ένδειξη Bluetooth",
-            "Bluetooth jelző", "Indicatore Bluetooth", "Bluetooth 表示", "Bluetooth 표시",
-            "Wskaźnik Bluetooth", "Indicador Bluetooth", "Indicador Bluetooth",
-            "Indikátor Bluetooth", "Indicador de Bluetooth", "Bluetooth-indikator",
-            "ตัวแสดง Bluetooth", "Bluetooth Göstergesi", "Chỉ báo Bluetooth",
-        ],
-    ),
-    (
-        "setup.mod_keyboard",
-        [
-            "Keyboard Layout", "Розкладка клавіатури", "Раскладка клавиатуры", "تخطيط لوحة المفاتيح",
-            "Клавиатурна подредба", "键盘布局", "鍵盤配置", "Rozložení klávesnice",
-            "Toetsenbordindeling", "Disposition du clavier", "Tastaturlayout", "Διάταξη πληκτρολογίου",
-            "Billentyűzetkiosztás", "Layout tastiera", "キーボード配列", "키보드 레이아웃",
-            "Układ klawiatury", "Layout do Teclado", "Esquema do Teclado",
-            "Rozloženie klávesnice", "Distribución de teclado", "Tangentbordslayout",
-            "ผังแป้นพิมพ์", "Klavye Düzeni", "Bố cục bàn phím",
-        ],
-    ),
-    (
         "setup.apply",
         [
             "Get Started", "Почати", "Начать", "ابدأ الآن",

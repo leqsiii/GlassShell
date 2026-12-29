@@ -1295,11 +1295,11 @@ fn main() {
         let _ = config.theme.sync_system_dark_mode(os_dark_init);
         config.topbar.clock_24h = glass_win_shell::region_uses_24h();
         let input = glass_win_shell::detect_device_preset_input();
-        let default_sel = glass_core::FirstRunPresetSelection::from_device(&input);
+        let default_sel = glass_core::FirstRunPresetSelection::default();
         let lang = detect_os_lang(&config.general.language);
         let eff_theme = effective_theme_for(&config);
         let answer =
-            glass_settings_ui::show_first_run_setup(&eff_theme, lang, &input, &default_sel);
+            glass_settings_ui::show_first_run_setup(&eff_theme, lang, &default_sel, &default_sel);
         // The Store wants consent before the desktop changes, so closing the window means "no".
         // Nothing has been changed yet; the window comes again at the next start.
         if answer.is_none() && glass_win_shell::package::is_packaged() {
@@ -1317,11 +1317,7 @@ fn main() {
             drop(single_instance_guard);
             return;
         }
-        // Closing the window is not consent to start with Windows.
-        let chosen = answer.unwrap_or(glass_core::FirstRunPresetSelection {
-            autostart: false,
-            ..default_sel
-        });
+        let chosen = answer.unwrap_or(default_sel);
         let mut mods = glass_core::TopBarModulesConfig::load_or_create();
         glass_core::apply_first_run_preset(&mut config, &mut mods, &chosen, &input);
         if chosen.autostart {

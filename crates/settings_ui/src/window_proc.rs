@@ -510,18 +510,24 @@ pub(super) fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
         DeferredAction::RunFirstRunSetup => {
             let snap = SET_ST.with(|c| {
                 c.try_borrow().ok().and_then(|g| {
-                    g.as_ref()
-                        .map(|s| (s.config.theme.clone(), s.config.general.language.clone()))
+                    g.as_ref().map(|s| {
+                        (
+                            s.config.theme.clone(),
+                            s.config.general.language.clone(),
+                            glass_core::FirstRunPresetSelection::from_config(
+                                &s.config,
+                                s.autostart_enabled,
+                            ),
+                        )
+                    })
                 })
             });
-            if let Some((theme, lang_code)) = snap {
+            if let Some((theme, lang_code, current)) = snap {
                 let input = glass_win_shell::detect_device_preset_input();
-                let def = glass_core::FirstRunPresetSelection {
-                    autostart: is_autostart_enabled(),
-                    ..glass_core::FirstRunPresetSelection::from_device(&input)
-                };
                 let lang = detect_os_lang(&lang_code);
-                if let Some(chosen) = show_first_run_setup(&theme, lang, &input, &def) {
+                if let Some(chosen) =
+                    show_first_run_setup(&theme, lang, &Default::default(), &current)
+                {
                     SET_ST.with(|c| {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {

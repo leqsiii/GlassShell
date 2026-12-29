@@ -27,6 +27,8 @@ All notable changes to GlassShell are documented in this file.
 - **Track banner:** calmer, with the cover, the title, the artist and bare buttons; the bar that counted down to its closing is gone. The next track slides in over the last one, the cover and the play button fade into the new ones. It fades away softly, and stays while the player changes tracks.
 - **Track change in the Glass Island:** as in the track banner, the next title and artist slide in over the last ones and the cover fades into the new one, in the small card, the player and the resting pill.
 - **Glass Island cards** (a track, a device, a level, a notification) fade away softly together with their content; before, the content was gone at once. The Island keeps the track while the player changes to the next one. A new track and other cards stay for their full time while the pointer moves over the Top Bar; before, any movement closed them.
+- **First setup:** the window asks about the large parts: Dock, Top Bar, Start Menu on the Win key, Alt+Tab, Glass Island, desktop widgets, Windows notifications and the start with Windows. The last two are off until you turn them on. Battery, Wi-Fi, Bluetooth and keyboard layout in the Top Bar follow the device. Widgets start with a clock, the weather and music. Opened again from Settings, the window shows what is on now.
+- **Look for new users,** also what "Reset" in Settings returns to: the clock in the middle of the Top Bar, notifications at the top in the middle with sounds, the battery as an icon, the battery warning at 25%. Existing settings stay as they are.
 - **Dock:** a first start pins only a few Windows programs: File Explorer, Microsoft Edge, Notepad, Calculator and Settings. A saved Dock stays as it is.
 - **Start Menu:** pinned apps that do not fit move to the next page, and a new page is added when needed. Recent files and folders can be pinned with a right click. An app pinned on another page shows "Unpin".
 - Translated texts are found through a hash index instead of a scan of the whole catalog on every lookup.
@@ -37,6 +39,7 @@ All notable changes to GlassShell are documented in this file.
 - Internal: the largest Top Bar, Glass Island, flyout, Control Center, Dock, Start Menu, widget, banner, Settings, system call and app files are split by topic; both Islands share their device and shelf tabs; unused settings actions, config fields and 165 unused texts are gone.
 
 ### Fixed
+- **Start with Windows:** if Windows does not let its entry be removed, Settings say so. Before, the switch showed "off" and the entry stayed.
 - **CPU at idle:** a hidden system icon of Windows could keep the tray thread busy without end, about a quarter of one CPU core. It depended on the start of the app. Now the thread sleeps.
 - **Spotlight** closes without a trace: the glass fades away together with the content. Before, an empty pane of glass stayed for a moment.
 - **Windows that refuse:** "Always on top", "Hide to tray" and "Force Quit" say so when Windows does not allow them, for example for an app that runs as administrator. Such a window is no longer listed as hidden while it is still on the screen.

@@ -298,7 +298,7 @@ pub fn reset_section_to_defaults(
     mods: &mut TopBarModulesConfig,
     tab: SettingsTab,
 ) {
-    let def = AppConfig::default();
+    let def = glass_core::new_user_config();
     match tab {
         SettingsTab::General => {
             cfg.general.spotlight_enabled = def.general.spotlight_enabled;
@@ -349,7 +349,7 @@ pub fn reset_section_to_defaults(
             cfg.battery.display_mode = def.battery.display_mode;
             cfg.battery.colorize_icon = def.battery.colorize_icon;
             cfg.media.show_in_topbar = def.media.show_in_topbar;
-            *mods = TopBarModulesConfig::default_minimal();
+            *mods = glass_core::new_user_modules();
         }
         SettingsTab::Island => {
             let screen = cfg.topbar.glass_island.screen;
@@ -1641,7 +1641,7 @@ mod tests {
             reset_section_to_defaults(&mut cfg, &mut mods, tab);
             cfg
         };
-        let (def, was) = (AppConfig::default(), changed());
+        let (def, was) = (glass_core::new_user_config(), changed());
 
         let bar = reset(SettingsTab::TopBar);
         assert_eq!(bar.topbar.height, def.topbar.height);

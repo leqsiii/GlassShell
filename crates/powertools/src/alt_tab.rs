@@ -19,13 +19,13 @@
 
 use crate::input_hooks;
 use glass_core::logging::log_msg;
-use glass_core::{concentric_radius, LogLevel, Spring, ThemeConfig, UiLang, R_HERO};
+use glass_core::{concentric_radius, LogLevel, Spring, SpringConfig, ThemeConfig, UiLang, R_HERO};
 use glass_gfx::{
     active_modal_hwnd, clamp_popup_rect_in_work_area, color_with_alpha, draw_glass_surface,
     draw_specular_rim, draw_vec_close_x, draw_vec_display, force_foreground_window,
     monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, GlassSurfaceLevel, IconBitmap, OsBackdropTier, PopupAlignX, PopupAlignY,
-    RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
+    GlassBackdropWindow, GlassSurfaceLevel, IconBitmap, MotionTokens, OsBackdropTier, PopupAlignX,
+    PopupAlignY, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use glass_win_shell::{
     close_window, enumerate_app_windows_including_fg, extract_icon_from_hwnd, is_own_window,
@@ -203,6 +203,13 @@ impl AltTabState {
             .then(|| idx - first)
     }
 
+    /// On-screen `(column, row)` of the selection.
+    fn selected_cell(&self) -> (f32, f32) {
+        let cols = self.cols.max(1);
+        let row = (self.selected / cols).saturating_sub(self.first_row);
+        ((self.selected % cols) as f32, row as f32)
+    }
+
     /// Scrolls by whole rows, keeping the selection on screen. `false` when already at the edge.
     pub fn scroll_rows(&mut self, delta: isize) -> bool {
         let next = self
@@ -321,6 +328,49 @@ impl AltTabState {
     }
 }
 
+/// Position of the selection highlight in on-screen grid cells. It only follows
+/// [`AltTabState::selected`]: what gets activated never waits for it.
+struct SelectionGlide {
+    col: Spring,
+    row: Spring,
+    first_row: usize,
+}
+
+impl SelectionGlide {
+    fn new(state: &AltTabState, config: SpringConfig) -> Self {
+        let (col, row) = state.selected_cell();
+        Self {
+            col: Spring::new(col, config),
+            row: Spring::new(row, config),
+            first_row: state.first_row,
+        }
+    }
+
+    /// Glides to the selected tile, or jumps with the tiles when the grid has scrolled.
+    fn aim(&mut self, state: &AltTabState) {
+        if self.first_row != state.first_row {
+            self.jump(state);
+            return;
+        }
+        let (col, row) = state.selected_cell();
+        self.col.set_target(col);
+        self.row.set_target(row);
+    }
+
+    fn jump(&mut self, state: &AltTabState) {
+        let (col, row) = state.selected_cell();
+        self.first_row = state.first_row;
+        self.col.snap(col);
+        self.row.snap(row);
+    }
+
+    fn step(&mut self, motion: &MotionTokens, dt: f32) -> bool {
+        let col = motion.step_spring(&mut self.col, dt);
+        let row = motion.step_spring(&mut self.row, dt);
+        col || row
+    }
+}
+
 /// Preferred `(cols, rows)` before the work area is considered: hand-tuned shapes up to 16
 /// entries (`2×2` for 4, up to `4×4`), then progressively wider grids.
 pub fn compute_grid_dims(count: usize) -> (usize, usize) {
@@ -367,10 +417,14 @@ fn fit_grid(count: usize, max_w: f32, max_h: f32) -> GridFit {
 }
 
 fn tile_rect_dip(idx: usize, cols: usize, tile_w: f32, tile_h: f32) -> D2D_RECT_F {
-    let c = (idx % cols.max(1)) as f32;
-    let r = (idx / cols.max(1)) as f32;
-    let left = OUTER_PAD_DIP + c * (tile_w + GRID_GAP_DIP);
-    let top = OUTER_PAD_DIP + r * (tile_h + GRID_GAP_DIP);
+    let cols = cols.max(1);
+    cell_rect_dip((idx % cols) as f32, (idx / cols) as f32, tile_w, tile_h)
+}
+
+/// Rectangle at a grid position that may lie between two tiles.
+fn cell_rect_dip(col: f32, row: f32, tile_w: f32, tile_h: f32) -> D2D_RECT_F {
+    let left = OUTER_PAD_DIP + col * (tile_w + GRID_GAP_DIP);
+    let top = OUTER_PAD_DIP + row * (tile_h + GRID_GAP_DIP);
     D2D_RECT_F {
         left,
         top,
@@ -469,7 +523,8 @@ fn alt_tab_app_color(exe_name: &str) -> D2D1_COLOR_F {
 
 struct OwnedThumb {
     handle: isize,
-    shown: Cell<bool>,
+    /// Rectangle, opacity and "minimized" as last sent to DWM; `None` while hidden.
+    placed: Cell<Option<(RECT, u8, bool)>>,
 }
 
 impl OwnedThumb {
@@ -480,33 +535,31 @@ impl OwnedThumb {
         }
         Some(Self {
             handle: h,
-            shown: Cell::new(false),
+            placed: Cell::new(None),
         })
     }
 
-    unsafe fn update(&self, src_hwnd: HWND, dst: RECT, opacity: u8) -> RECT {
-        if self.handle == 0 {
-            return dst;
-        }
-        let is_min = !src_hwnd.0.is_null() && IsIconic(src_hwnd).as_bool();
-        let target = {
-            let mut client = RECT::default();
-            if !src_hwnd.0.is_null() && !is_min && GetClientRect(src_hwnd, &mut client).is_ok() {
-                let cw = client.right - client.left;
-                let ch = client.bottom - client.top;
-                if cw > 0 && ch > 0 {
-                    fit_aspect_rect(dst, SIZE { cx: cw, cy: ch })
-                } else {
-                    DwmQueryThumbnailSourceSize(self.handle)
-                        .map(|sz| fit_aspect_rect(dst, sz))
-                        .unwrap_or(dst)
-                }
-            } else {
-                DwmQueryThumbnailSourceSize(self.handle)
-                    .map(|sz| fit_aspect_rect(dst, sz))
-                    .unwrap_or(dst)
+    /// Part of `dst` that the picture of the window covers at its own proportions.
+    unsafe fn fit(&self, src_hwnd: HWND, dst: RECT) -> RECT {
+        let mut client = RECT::default();
+        if !IsIconic(src_hwnd).as_bool() && GetClientRect(src_hwnd, &mut client).is_ok() {
+            let cx = client.right - client.left;
+            let cy = client.bottom - client.top;
+            if cx > 0 && cy > 0 {
+                return fit_aspect_rect(dst, SIZE { cx, cy });
             }
-        };
+        }
+        DwmQueryThumbnailSourceSize(self.handle)
+            .map(|sz| fit_aspect_rect(dst, sz))
+            .unwrap_or(dst)
+    }
+
+    unsafe fn update(&self, src_hwnd: HWND, target: RECT, opacity: u8) {
+        let is_min = IsIconic(src_hwnd).as_bool();
+        let placement = Some((target, opacity, is_min));
+        if self.placed.replace(placement) == placement {
+            return;
+        }
         let props = DWM_THUMBNAIL_PROPERTIES {
             dwFlags: DWM_TNP_RECTDESTINATION
                 | DWM_TNP_VISIBLE
@@ -518,14 +571,13 @@ impl OwnedThumb {
             fSourceClientAreaOnly: (!is_min).into(),
             ..Default::default()
         };
+        // Fails only when the source window has just closed; its thumbnail is empty then.
         let _ = DwmUpdateThumbnailProperties(self.handle, &props);
-        self.shown.set(true);
-        target
     }
 
     /// Stops compositing a thumbnail whose tile scrolled out of view.
     unsafe fn hide(&self) {
-        if self.handle == 0 || !self.shown.replace(false) {
+        if self.placed.take().is_none() {
             return;
         }
         let props = DWM_THUMBNAIL_PROPERTIES {
@@ -574,8 +626,11 @@ struct SwitcherRuntime {
     dpi: f32,
     w_dip: f32,
     h_dip: f32,
+    size_px: (f32, f32),
     tile_w: f32,
     tile_h: f32,
+    /// Pictures that `thumb_hwnd` is clipped to at the moment.
+    region_rects: Vec<RECT>,
     items: Vec<SwitcherItem>,
     state: AltTabState,
     hover_idx: Option<usize>,
@@ -584,6 +639,7 @@ struct SwitcherRuntime {
     last_mouse_pos: Option<(i16, i16)>,
     wheel_accum: i32,
     open_spring: Spring,
+    glide: SelectionGlide,
     opened_at: Instant,
     last_frame: Instant,
     animating: bool,
@@ -874,6 +930,39 @@ impl SwitcherRuntime {
         })
     }
 
+    /// Sends the highlight to the new selection. The frame loop paints it.
+    fn selection_changed(&mut self) {
+        self.glide.aim(&self.state);
+        if !self.animating {
+            self.last_frame = Instant::now();
+            self.animating = true;
+        }
+    }
+
+    fn thumb_radius(&self) -> f32 {
+        let tile_rad = concentric_radius(self.hero_radius(), OUTER_PAD_DIP);
+        concentric_radius(tile_rad, TILE_PAD_DIP).max(10.0)
+    }
+
+    /// Where the live picture of each entry lies, in pixels; `None` without a picture on screen.
+    fn picture_rects(&self) -> Vec<Option<RECT>> {
+        let scale = self.dpi / 96.0;
+        let picture = |(i, item): (usize, &SwitcherItem)| {
+            let src = HWND(item.entry.window_hwnd()? as *mut _);
+            let thumb = item.thumb.as_ref()?;
+            let tr = tile_thumb_rect_dip(self.tile_rect(i)?);
+            let dst = RECT {
+                left: (tr.left * scale).round() as i32,
+                top: (tr.top * scale).round() as i32,
+                right: (tr.right * scale).round() as i32,
+                bottom: (tr.bottom * scale).round() as i32,
+            };
+            // SAFETY: `thumb` is an owned live DWM thumbnail handle; a stale `src` only fails.
+            Some(unsafe { thumb.fit(src, dst) })
+        };
+        self.items.iter().enumerate().map(picture).collect()
+    }
+
     fn draw_scroll_thumb(&self) {
         let rows = self.state.rows();
         if rows <= self.state.visible_rows {
@@ -904,31 +993,24 @@ impl SwitcherRuntime {
         }
     }
 
-    fn update_thumbnails(&self) {
+    fn update_thumbnails(&mut self, pictures: &[Option<RECT>]) {
         let scale = self.dpi / 96.0;
         let alpha_u8 = (self.open_spring.value.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let tile_rad = concentric_radius(self.hero_radius(), OUTER_PAD_DIP);
-        let thumb_rad_px =
-            (concentric_radius(tile_rad, TILE_PAD_DIP).max(10.0) * scale).round() as i32;
-        let mut live_rects: Vec<RECT> = Vec::with_capacity(self.items.len());
-        for (i, item) in self.items.iter().enumerate() {
-            if let (SwitcherEntry::Window(w), Some(ref th)) = (&item.entry, &item.thumb) {
-                let Some(tile) = self.tile_rect(i) else {
-                    // SAFETY: `th` is an owned live DWM thumbnail handle.
-                    unsafe { th.hide() };
-                    continue;
-                };
-                let tr = tile_thumb_rect_dip(tile);
-                let dst = RECT {
-                    left: (tr.left * scale).round() as i32,
-                    top: (tr.top * scale).round() as i32,
-                    right: (tr.right * scale).round() as i32,
-                    bottom: (tr.bottom * scale).round() as i32,
-                };
+        let thumb_rad_px = (self.thumb_radius() * scale).round() as i32;
+        for (item, picture) in self.items.iter().zip(pictures) {
+            if let (SwitcherEntry::Window(w), Some(th)) = (&item.entry, &item.thumb) {
                 // SAFETY: `th` is an owned live DWM thumbnail handle registered to `self.thumb_hwnd`.
-                let fitted = unsafe { th.update(HWND(w.hwnd as *mut _), dst, alpha_u8) };
-                live_rects.push(fitted);
+                unsafe {
+                    match picture {
+                        Some(r) => th.update(HWND(w.hwnd as *mut _), *r, alpha_u8),
+                        None => th.hide(),
+                    }
+                }
             }
+        }
+        let live_rects: Vec<RECT> = pictures.iter().flatten().copied().collect();
+        if live_rects == self.region_rects {
+            return;
         }
         // Clip `thumb_hwnd` strictly to the union of live window thumbnail apertures (never Desktop tile!).
         unsafe {
@@ -952,6 +1034,7 @@ impl SwitcherRuntime {
                 let _ = DeleteObject(union_rgn);
             }
         }
+        self.region_rects = live_rects;
     }
 
     fn drain_ready_icons(&mut self) -> bool {
@@ -981,10 +1064,17 @@ impl SwitcherRuntime {
         any
     }
 
-    fn render(&self) {
+    fn render(&mut self) {
+        let a = self.open_spring.value.clamp(0.0, 1.0);
+        let scale = self.dpi / 96.0;
+        let hero_px = (self.hero_radius() * scale).round();
+        if let Some(ref mut blur) = self.comp_blur {
+            // The glass comes up with the content: they are separate windows.
+            blur.update_pill_opacity(0.0, 0.0, self.size_px.0, self.size_px.1, hero_px, a);
+        }
+        let pictures = self.picture_rects();
         let ctx = &self.surface.d2d_ctx;
         let t = &self.tokens;
-        let a = self.open_spring.value.clamp(0.0, 1.0);
         let full = D2D_RECT_F {
             left: 0.0,
             top: 0.0,
@@ -1012,7 +1102,7 @@ impl SwitcherRuntime {
             );
 
             let tile_rad = concentric_radius(self.hero_radius(), OUTER_PAD_DIP);
-            let thumb_rad = concentric_radius(tile_rad, TILE_PAD_DIP).max(10.0);
+            let thumb_rad = self.thumb_radius();
             let hairline = if t.dark {
                 HAIRLINE_DARK
             } else {
@@ -1037,16 +1127,12 @@ impl SwitcherRuntime {
                 false,
             );
 
-            for (i, item) in self.items.iter().enumerate() {
+            for i in 0..self.items.len() {
                 let Some(tile) = self.tile_rect(i) else {
                     continue;
                 };
-                let is_sel = i == self.state.selected;
                 let is_hov = self.hover_idx == Some(i) || self.hover_close_idx == Some(i);
-
-                let fill_c = if is_sel {
-                    color_with_alpha(t.accent, 0.22)
-                } else if is_hov {
+                let fill_c = if is_hov && i != self.state.selected {
                     t.surface_hover
                 } else if t.dark {
                     D2D1_COLOR_F {
@@ -1071,16 +1157,41 @@ impl SwitcherRuntime {
                 if let Ok(fb) = self.surface.get_or_create_brush(fill_c) {
                     ctx.FillRoundedRectangle(&tile_rr, &fb);
                 }
-                if is_sel {
-                    if let Ok(ab) = self
-                        .surface
-                        .get_or_create_brush(color_with_alpha(t.accent, 0.72))
-                    {
-                        ctx.DrawRoundedRectangle(&tile_rr, &ab, 1.4, None);
-                    }
-                } else if let Ok(hb) = self.surface.get_or_create_brush(hairline) {
+                if let Ok(hb) = self.surface.get_or_create_brush(hairline) {
                     ctx.DrawRoundedRectangle(&tile_rr, &hb, 0.9, None);
                 }
+            }
+
+            // Over every tile, under every title and picture, so it passes behind them.
+            let highlight = D2D1_ROUNDED_RECT {
+                rect: cell_rect_dip(
+                    self.glide.col.value,
+                    self.glide.row.value,
+                    self.tile_w,
+                    self.tile_h,
+                ),
+                radiusX: tile_rad,
+                radiusY: tile_rad,
+            };
+            if let Ok(fb) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(t.accent, 0.22))
+            {
+                ctx.FillRoundedRectangle(&highlight, &fb);
+            }
+            if let Ok(ab) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(t.accent, 0.72))
+            {
+                ctx.DrawRoundedRectangle(&highlight, &ab, 1.4, None);
+            }
+
+            for (i, item) in self.items.iter().enumerate() {
+                let Some(tile) = self.tile_rect(i) else {
+                    continue;
+                };
+                let is_sel = i == self.state.selected;
+                let is_hov = self.hover_idx == Some(i) || self.hover_close_idx == Some(i);
 
                 // Header icon + title
                 let icon_sz = 17.0;
@@ -1305,7 +1416,22 @@ impl SwitcherRuntime {
                         },
                     );
                     draw_specular_rim(&self.surface, thumb_r, thumb_rad, t, 0.55);
-                } else {
+                } else if let Some(px) = pictures[i] {
+                    let pic = D2D_RECT_F {
+                        left: px.left as f32 / scale,
+                        top: px.top as f32 / scale,
+                        right: px.right as f32 / scale,
+                        bottom: px.bottom as f32 / scale,
+                    };
+                    // Same limit as the window region of the pictures.
+                    let pic_rad = thumb_rad
+                        .min((pic.right - pic.left) / 4.0)
+                        .min((pic.bottom - pic.top) / 4.0);
+                    let pic_rr = D2D1_ROUNDED_RECT {
+                        rect: pic,
+                        radiusX: pic_rad,
+                        radiusY: pic_rad,
+                    };
                     // Punch a crisp transparent `rgba(0,0,0,0)` concentric rounded aperture so live
                     // DWM pixels on the blur-free `thumb_hwnd` behind `overlay_hwnd` shine through!
                     if let Ok(clear_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
@@ -1314,20 +1440,20 @@ impl SwitcherRuntime {
                         b: 0.0,
                         a: 0.0,
                     }) {
-                        ctx.PushAxisAlignedClip(&thumb_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        ctx.PushAxisAlignedClip(&pic, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                         ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-                        ctx.FillRoundedRectangle(&thumb_rr, &clear_b);
+                        ctx.FillRoundedRectangle(&pic_rr, &clear_b);
                         ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                         ctx.PopAxisAlignedClip();
                     }
-                    draw_specular_rim(&self.surface, thumb_r, thumb_rad, t, 0.45);
+                    draw_specular_rim(&self.surface, pic, pic_rad, t, 0.45);
                 }
             }
         }
         self.draw_scroll_thumb();
         drop(_layer);
         let _ = frame.finish_immediate(&self.surface);
-        self.update_thumbnails();
+        self.update_thumbnails(&pictures);
     }
 
     fn close_window_at(&mut self, idx: usize) -> Option<isize> {
@@ -1341,6 +1467,8 @@ impl SwitcherRuntime {
         }
         self.hover_idx = None;
         self.hover_close_idx = None;
+        // The tiles close ranks at once, so the highlight does too.
+        self.glide.jump(&self.state);
         self.render();
         Some(target_hwnd)
     }
@@ -1419,7 +1547,7 @@ unsafe fn alt_tab_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         } else {
                             st.state.cycle_next();
                         }
-                        st.render();
+                        st.selection_changed();
                     }
                 }
             });
@@ -1463,28 +1591,28 @@ unsafe fn alt_tab_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             } else {
                                 st.state.cycle_next();
                             }
-                            st.render();
+                            st.selection_changed();
                         } else if vk == VK_HOME.0 {
                             st.state.select_first();
-                            st.render();
+                            st.selection_changed();
                         } else if vk == VK_END.0 {
                             st.state.select_last();
-                            st.render();
+                            st.selection_changed();
                         } else if vk == VK_DELETE.0 {
                             let sel = st.state.selected;
                             to_close = st.close_window_at(sel);
                         } else if vk == VK_LEFT.0 {
                             st.state.move_dir(-1, 0);
-                            st.render();
+                            st.selection_changed();
                         } else if vk == VK_RIGHT.0 {
                             st.state.move_dir(1, 0);
-                            st.render();
+                            st.selection_changed();
                         } else if vk == VK_UP.0 {
                             st.state.move_dir(0, -1);
-                            st.render();
+                            st.selection_changed();
                         } else if vk == VK_DOWN.0 {
                             st.state.move_dir(0, 1);
-                            st.render();
+                            st.selection_changed();
                         }
                     }
                 }
@@ -1558,7 +1686,7 @@ unsafe fn alt_tab_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             if let Some(i) = nh {
                                 st.state.selected = i;
                             }
-                            st.render();
+                            st.selection_changed();
                         }
                     }
                 }
@@ -1577,7 +1705,7 @@ unsafe fn alt_tab_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         if st.state.scroll_rows(-(notches as isize)) {
                             st.hover_idx = None;
                             st.hover_close_idx = None;
-                            st.render();
+                            st.selection_changed();
                         }
                     }
                 }
@@ -1943,13 +2071,7 @@ pub fn show_alt_tab_switcher(theme: &ThemeConfig, lang: UiLang, reverse: bool, s
         let rad_px =
             ((R_HERO * tokens.radii.scale).clamp(12.0, R_HERO + 6.0) * scale).round() as i32;
         if let Some(ref mut cb) = comp_blur {
-            if tokens.effects.blur_enabled {
-                cb.set_opacity(1.0);
-                cb.set_dark(tokens.dark);
-                cb.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px as f32);
-            } else {
-                cb.set_visible(false);
-            }
+            cb.set_dark(tokens.dark);
         }
         if let Some(ref bd) = backdrop {
             if tokens.effects.blur_enabled {
@@ -2020,6 +2142,7 @@ pub fn show_alt_tab_switcher(theme: &ThemeConfig, lang: UiLang, reverse: bool, s
         apply_pending_alt_tab_deltas(&mut state, late_deltas);
         let immediate_commit = !sticky
             && (ALT_TAB_EARLY_COMMIT.swap(false, Ordering::AcqRel) || !is_alt_physically_down());
+        let glide = SelectionGlide::new(&state, tokens.motion.snappy_preset(true));
         let mut st = SwitcherRuntime {
             hwnd,
             thumb_hwnd,
@@ -2033,8 +2156,10 @@ pub fn show_alt_tab_switcher(theme: &ThemeConfig, lang: UiLang, reverse: bool, s
             dpi,
             w_dip,
             h_dip,
+            size_px: (w_px as f32, h_px as f32),
             tile_w,
             tile_h,
+            region_rects: Vec::new(),
             items,
             state,
             hover_idx: None,
@@ -2043,6 +2168,7 @@ pub fn show_alt_tab_switcher(theme: &ThemeConfig, lang: UiLang, reverse: bool, s
             last_mouse_pos: None,
             wheel_accum: 0,
             open_spring,
+            glide,
             opened_at: Instant::now(),
             last_frame: Instant::now(),
             animating: anim_on,
@@ -2181,7 +2307,9 @@ pub fn show_alt_tab_switcher(theme: &ThemeConfig, lang: UiLang, reverse: bool, s
                                     (now - s.last_frame).as_secs_f32(),
                                 );
                                 s.last_frame = now;
-                                let more = s.tokens.motion.step_spring(&mut s.open_spring, dt);
+                                let motion = s.tokens.motion;
+                                let opening = motion.step_spring(&mut s.open_spring, dt);
+                                let more = s.glide.step(&motion, dt) || opening;
                                 s.render();
                                 s.animating = more;
                                 return more;
@@ -2419,6 +2547,44 @@ mod tests {
         }
         assert_eq!((st.cols, st.rows(), st.first_row), (8, 2, 0));
         assert!(st.visible_slot(st.selected).is_some());
+    }
+
+    #[test]
+    fn alt_tab_highlight_glides_between_tiles_and_jumps_with_a_scroll() {
+        let cell = |g: &SelectionGlide| (g.col.value, g.row.value);
+        let motion = MotionTokens {
+            enabled: true,
+            ..glass_gfx::global_motion()
+        };
+        let mut st = AltTabState::open(40, false);
+        st.set_viewport(8, 2);
+        let mut glide = SelectionGlide::new(&st, SpringConfig::SPRING_SNAPPY);
+        assert_eq!(cell(&glide), (1.0, 0.0), "opens on the selected tile");
+
+        st.cycle_next();
+        glide.aim(&st);
+        assert!(glide.step(&motion, 0.016));
+        assert!(glide.col.value > 1.0 && glide.col.value < 2.0);
+        // A quick second press turns it to the new tile from where it is.
+        st.cycle_next();
+        glide.aim(&st);
+        for _ in 0..60 {
+            glide.step(&motion, 0.016);
+        }
+        assert_eq!(cell(&glide), (3.0, 0.0));
+
+        st.select_last(); // scrolls the grid
+        glide.aim(&st);
+        assert_eq!(cell(&glide), (7.0, 1.0));
+
+        st.move_dir(-1, 0);
+        glide.aim(&st);
+        let still = MotionTokens {
+            enabled: false,
+            ..motion
+        };
+        assert!(!glide.step(&still, 0.016), "Reduced Motion does not glide");
+        assert_eq!(cell(&glide), (6.0, 1.0));
     }
 
     #[test]

@@ -50,6 +50,11 @@ GlassShell gives Windows a macOS-like layout with real blur, spring animations a
 ## See it move
 
 <p align="center">
+  <a href="https://www.youtube.com/watch?v=CSG8Qu339OQ"><img src="https://i.ytimg.com/vi/CSG8Qu339OQ/maxresdefault.jpg" width="100%" alt="Video: Is This Really Windows? Meet GlassShell 1.2"></a><br>
+  <a href="https://www.youtube.com/watch?v=CSG8Qu339OQ"><b>▶ Watch the video on YouTube</b></a>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/motion.webp" width="100%" alt="The Dock grows under the pointer, the Start menu opens, then the Glass Island opens">
 </p>
 

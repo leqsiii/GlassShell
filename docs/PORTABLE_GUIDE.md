@@ -1,6 +1,6 @@
 # GlassShell Portable Edition Guide
 
-Portable Edition is the primary official distribution of GlassShell (`GlassShell-v<version>-Windows-x64-Portable.zip`).
+Portable Edition is the primary official distribution of GlassShell (`GlassShell-v<version>-Windows-x64-Portable.zip`, and `-Windows-ARM64-Portable.zip` for ARM64 processors).
 
 ## Folder Structure
 

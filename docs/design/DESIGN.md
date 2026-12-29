@@ -25,8 +25,8 @@ Settings (`appearance`): `theme_mode` (`System | Light | Dark | Schedule`), `gla
 | `DesktopWidget` | All 11 Desktop Widgets | `0.36 → 0.54 → 0.72` | `0.38 → 0.50 → 0.72` | `34 DIP` |
 | `FloatingPopover` | Control Center, Flyouts, Island, Media, Weather, Calendar/Notifications, Spotlight, Alt+Tab, Menus, DWM Previews, Color Editor | `0.36 → 0.58 → 0.76` | `0.30 → 0.40 → 0.64` | `36 DIP` |
 | `WindowSidebar` | Widget Gallery Sidebar | `0.54 → 0.64 → 0.78` | `0.54 → 0.67 → 0.80` | `36 DIP` |
-| `ReadingPane` | About This PC, Quick Look | `0.68 → 0.78 → 0.88` | `0.60 → 0.74 → 0.86` | `40 DIP` |
-| `ModalSheet` | All 10 System Modal Sheets (see Section 8) | `0.84 → 0.88 → 0.92` + **Scrim `rgba(0,0,0,0.45)`** | `0.72 → 0.84 → 0.92` + **Scrim `rgba(12,14,18,0.28)`** | `44 DIP` |
+| `ReadingPane` | Quick Look | `0.68 → 0.78 → 0.88` | `0.60 → 0.74 → 0.86` | `40 DIP` |
+| `ModalSheet` | Power menu, dimming behind a sheet. The sheets themselves are opaque (see below) | `0.84 → 0.88 → 0.92` + **Scrim `rgba(0,0,0,0.45)`** | `0.72 → 0.84 → 0.92` + **Scrim `rgba(12,14,18,0.28)`** | `44 DIP` |
 
 Source: `SurfaceRole::alpha` / `blur_dip` / `modal_scrim_rgba` (`core/src/design.rs`). **Light is Dark-Parity (D7, shipped 2026-12-22)**: as clear as dark glass. The middle value is `Balanced` (default); `Custom` interpolates the same curve. Earlier light values (`.62-.96`) are superseded.
 
@@ -36,11 +36,11 @@ Source: `SurfaceRole::alpha` / `blur_dip` / `modal_scrim_rgba` (`core/src/design
 
 **Light shell glass is as clear as the Dock** (approved 2026-12-22; overrides the Light column of the table above for `DesktopChrome`, `DesktopWidget`, `FloatingPopover`): these roles fill `0.06 → 0.12 → 0.40` (`light_glass_alpha`). Text stays readable by the appearance following what is behind: popovers sample the screen before showing and raise density only up to `.24` (`LIGHT_ADAPTIVE_CEILING`); a light theme turns dark when the backdrop luminance midpoint is below `.28`, and such flipped popovers stay clear (`.30`, `FLIPPED_DARK_ALPHA`) and get denser only over a partly bright backdrop, like any dark popover; popovers also turn dark when any zone behind them is below `.10`. The Dock separator is an etched pair of `1 DIP` lines (black `.38`, white `.34`), never doubled. Secondary ink is `.96` light / `.84` dark; the Top Bar and widgets judge the wallpaper patch under them (`backdrop_luma::judge_region`, Fill placement, first monitor's picture). Settings, sheets, Spotlight and Launchpad do not adapt.
 
-**Settings is opaque (approved 2026-12-22).** Settings and its sheets use `DesignTokens::solid_window`: neutral greys laid out like macOS System Settings, no blur, sheen, rims or cursor light, whatever the user's glass settings are. Greys (`SOLID_WINDOW_*` in `core/src/design.rs`), sidebar / pane / card / sheet: dark `43 / 32 / 43 / 48`, light `232 / 243 / 255 / 246`. Cards are flat with a hairline edge and no shadow. The sidebar has a coloured icon tile per page (`icon_tile`), gaps instead of group headings, and a solid accent selection with a white label. A row's title and description are one block centered in the row (`text_pair_rects`). High Contrast keeps the system colours.
+**Settings and every dialog are opaque (Settings 2026-12-22, dialogs 2026-12-28).** Settings, its sheets, About, What's New, the first run, questions, the color editor, the timer, the notes and the widget gallery use `DesignTokens::solid_window`: neutral greys laid out like macOS System Settings, no blur, sheen, rims or cursor light, whatever the user's glass settings are. Greys (`SOLID_WINDOW_*` in `core/src/design.rs`), sidebar / pane / card / sheet: dark `43 / 32 / 43 / 48`, light `232 / 243 / 255 / 246`. Cards are flat with a hairline edge and no shadow. The sidebar has a coloured icon tile per page (`icon_tile`), gaps instead of group headings, and a solid accent selection with a white label. A row's title and description are one block centered in the row (`text_pair_rects`). High Contrast keeps the system colours.
 
 **Live previews** are miniature desktops: a wallpaper (`PREVIEW_WALLPAPER_*`), app tiles with glyphs, windows with content. Only they use the shell's real glass tokens (`PageCtx::glass`), so a glass setting shows its effect there. Every label in a preview is localized.
 
-**Window glass (sheets outside Settings, About, Quick Look).** Windows never change appearance with the backdrop, so their light roles keep the table values: dark ink reaches 4.5:1 even over black (unit test in `core/src/design.rs`). The denser fill is paid back with vibrance: `×2.0` light, `×1.35` dark (`set_window_dark`). Fill through `DesignTokens::window_glass`. A bar, drawer or sheet floating inside a window replaces the pixels under it (`fill_glass_cutout`), so it shows the blurred desktop and never the text it covers.
+**Window glass (Quick Look).** Windows never change appearance with the backdrop, so their light roles keep the table values: dark ink reaches 4.5:1 even over black (unit test in `core/src/design.rs`). The denser fill is paid back with vibrance: `×2.0` light, `×1.35` dark (`set_window_dark`). Fill through `DesignTokens::window_glass`. A bar, drawer or sheet floating inside a window replaces the pixels under it (`fill_glass_cutout`), so it shows the blurred desktop and never the text it covers.
 
 **Sheen.** Cards, buttons, selected pills, toggles, search fields and floating bars carry light from above (`draw_glass_sheen`): a glow fading within `44 DIP` / 62% of the height plus a `1 DIP` catchlight under the top edge; solid accent fills take a weaker one. A pressed button loses it. Hovered controls get the pointer-tracked rim (`draw_hover_glint`) when the surface reports a pointer (`GfxSurface::set_pointer`; Settings only today). Off with High Contrast or blur disabled; the moving rim also off with Reduced Motion.
 
@@ -126,7 +126,7 @@ Hairlines (`1.0 DIP` pixel-snapped): `HAIRLINE_DARK = white 7%`, `HAIRLINE_LIGHT
 **One ladder (D4): the `R_*` values below**: window `20`, popover `24`: everywhere, `RadiiTokens` included. A small capsule uses half its height, never the `999` token (Direct2D draws it as an ellipse).
 
 Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row heights `48/32`, popover widths `264/312/348`, sidebar `236`; `shadow_opacity` `.22` dark / `.12` light; `hover_alpha` `.10` / `.07`; focus ring `2.0` (`2.5` in High Contrast).
-- `R_HERO = 28 DIP` (`pad 12-14 → 14-16`): `Control Center`, `Glass Island` (all 3 tabs), `Calendar + Notifications`, `Alt+Tab Live Grid`
+- `R_HERO = 28 DIP` (`pad 12-14 → 14-16`): `Control Center`, `Glass Island` (all 5 tabs), `Calendar + Notifications`, `Alt+Tab Live Grid`
 - `R_POPOVER = 24 DIP` (`pad 12 → 12`): `Wi-Fi`/`Ethernet`, `Bluetooth`, `Battery`, `Project`, `Sound`, `Weather`, `Media Popover`, `Spotlight`, `Color Editor`, **All 10 Modal Sheets** (incl. `Power` tiles `12 DIP`)
 - `R_WIDGET = 22 DIP` (`pad 12 → 10`): All 11 `Desktop Widgets`, `Incoming Toast`
 - `R_WINDOW = 20 DIP` (`pad 10 → 10`): Traffic-light windows (`Settings`, `About This PC`, `Quick Look`, `Widget Gallery`, `Widget Inspector`), `System Menu`
@@ -137,7 +137,8 @@ Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row height
 
 ## 7. Core Shell Components & Settings Cleanup
 - **Chameleon Top Bar (`01`)**: Strictly borderless edge-to-edge; **`Top Bar Style`: `Glass | Adaptive Glass | Solid Seamless`**; `'Show Desktop' Corner Strip` (a dragged file resting on it minimizes all windows); single seamless `Media Pill`.
-- **Floating Dock (`09`, User Baseline)**: Real colorful native icons, parabolic magnification, running dots + active accent pill, Liquid Glass tooltip, cursor-tracked top prism rim.
+- **Floating Dock (`09`, User Baseline)**: Real colorful native icons, parabolic magnification, one mark under a running app (small faint dot = minimized, dot = open, accent capsule = in front; no glow, `STATE_MARK_*`), Liquid Glass tooltip, cursor-tracked top prism rim.
+- **Page dots**: as in Launchpad everywhere (`StateMark::page` + `draw_state_mark`, `PAGE_MARK_*`: Control Center, Launchpad, Start Menu, Smart Stack): faint text-colored dot = another page, bright capsule = the page on screen. The Dock mark and the window previews are the same shape and motion at `STATE_MARK_SCALE`, with the accent color. Dots that carry a status (microphone, unread, connected) stay round and keep their status color.
 - **Traffic Lights (Windows Only)**: Resizable (`Settings`, `Quick Look`) = 3 active dots; Fixed-utility (`About This PC`, `Widget Gallery`, `Widget Inspector`) = 1 red + 2 dimmed glass dots.
 - **2 Sliders**: `Hero Spatial` (`36 DIP` flush-capsule white fill, icon left, `%` outside right) & `Compact Precision` (`6 DIP` track, `14 DIP` thumb).
 - **Control Center (`03`)**: Single-layer Win11 layout (`Now Playing` top `‹ ›` → 3×2 split/single tiles + `• ·` → symmetric `65% [🖥 >]` DDC/CI & `40% [🎚 >]` WASAPI → footer `[🔋 80%]` [hidden on Desktop PCs!] + `✎` `⏻` `⚙`).
@@ -153,10 +154,10 @@ Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row height
 
 ---
 
-## 8. Unified Modal Sheet Family (`R_POPOVER = 24 DIP`, `ModalSheet` alpha per §2, `45%` dark Scrim)
+## 8. Unified Modal Sheet Family (`R_POPOVER = 24 DIP`, opaque per §2, `45%` dark Scrim)
 Every modal dialog shares ONE chrome, ONE padding grid, max ONE solid Primary CTA (balanced width, never awkward 500px slabs unless narrow mobile-like card!), and clean `Esc` dismissal:
-1. **`Welcome / Smart Setup`** (`Setup Preset...`): GlassShell emblem + device pill (`Laptop | Desktop PC | Handheld | Multi-Monitor`) + live hardware & backend caption (`Windows 11 · RoundedBlurBackdrop · 360 Hz` / `Windows 10 · Clipped Glass`), borderless hairline toggles (hiding missing hardware like Battery/BT!), calm `Low Resource | Balanced | High Quality` selector, `Use Recommended` + `Get Started`.
-2. **`What's New`**: Header `What's New` + version pill (`v1.1.3`); clickable rows with left category icon + right `›` chevron (**NO** redundant `NEW` badge on every row, only `BETA` if applicable!); footer `Changelog ↗` + compact `Got It`.
+1. **`Welcome / Smart Setup`** (`Setup Preset...`): GlassShell emblem + device pill (`Laptop | Desktop PC | Handheld | Multi-Monitor`) + live hardware & backend caption (`Windows 11 · RoundedBlurBackdrop · 360 Hz` / `Windows 10 · Clipped Glass`), borderless hairline toggles (hiding missing hardware like Battery/BT!), `Use Recommended` + `Get Started`.
+2. **`What's New`**: Header `What's New` + version pill (`v1.2.0`); clickable rows with left category icon + right `›` chevron (**NO** redundant `NEW` badge on every row, only `BETA` if applicable!); footer `Changelog ↗` + compact `Got It`.
 3. **`Update Available / Applying`**: Version diff (`v1.1 → v1.2`), concise notes, `3 DIP` download + SHA-256/ECDSA verify bar, auto-backup before restart, `Later` + `Install & Restart`.
 4. **`Restore Backup`**: Displays selected `.zip` metadata + **`Restore Scope` (`All | Appearance | Dock & TopBar | Perf/Tools`)** + `Cancel` + `Restore`.
 5. **`Unsaved Changes`**: `Discard` (left, crimson) · `Cancel` · `Apply & Close`.
@@ -184,7 +185,7 @@ Do not copy the left column into new code. Refactor plan and priorities: `../AUD
 | Inline `D2D1_COLOR_F { .. }` in `topbar/src/{flyouts,notch_island,bar}.rs` and elsewhere | `DesignTokens` colors (`gfx/src/theme.rs`) |
 | Numeric corner radii in draw calls | `R_*` + `concentric_radius`, or `DesignTokens.radii` (see §6) |
 | Numeric font sizes in text calls | `DesignTokens.typography` |
-| Ad-hoc `stiffness` / `damping` literals, `MACOS_*` / `NORMALIZED_*` springs | Presets in `MOTION.md` §5 (`core/src/spring.rs`) |
+| Ad-hoc `stiffness` / `damping` literals, `MACOS_*` springs | Presets in `MOTION.md` §5 (`core/src/spring.rs`) |
 | Local `*_MS` duration constants | `gfx/src/motion.rs` |
 | `<= 50 MB` RAM cap | target `40-60 MB`, hard cap `<= 100 MB` |
 

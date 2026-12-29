@@ -5551,6 +5551,120 @@ pub fn draw_vec_gamepad(
     Ok(())
 }
 
+/// A house: the first page.
+pub fn draw_vec_home(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    let stroke = icon_stroke(size);
+    let (cx, cy, size) = fit(surface, cx, cy, size, [0.99, 0.00, 0.00]);
+    let s = size / 16.0;
+    let point = |x: f32, y: f32| D2D_POINT_2F {
+        x: cx + x * s,
+        y: cy + y * s,
+    };
+    // SAFETY: draws with cached resources inside the caller's frame.
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        let st = round_stroke(surface);
+        for (from, to) in [
+            ((-6.8, -0.4), (0.0, -6.2)),
+            ((0.0, -6.2), (6.8, -0.4)),
+            ((-4.8, -1.8), (-4.8, 5.8)),
+            ((-4.8, 5.8), (4.8, 5.8)),
+            ((4.8, 5.8), (4.8, -1.8)),
+            ((-1.6, 5.8), (-1.6, 2.0)),
+            ((-1.6, 2.0), (1.6, 2.0)),
+            ((1.6, 2.0), (1.6, 5.8)),
+        ] {
+            line(
+                surface,
+                point(from.0, from.1),
+                point(to.0, to.1),
+                &brush,
+                stroke,
+                Some(st),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A speech bubble with two lines of text: the lyrics of the song.
+pub fn draw_vec_lyrics(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    let stroke = icon_stroke(size);
+    let (cx, cy, size) = fit(surface, cx, cy, size, [0.99, 0.00, 0.00]);
+    let s = size / 16.0;
+    let point = |x: f32, y: f32| D2D_POINT_2F {
+        x: cx + x * s,
+        y: cy + y * s,
+    };
+    // SAFETY: draws with cached resources inside the caller's frame.
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        let st = round_stroke(surface);
+        // Clockwise from the left end of the tail.
+        let corner = 2.6;
+        let (l, t, r, b) = (-6.6, -5.6, 6.6, 3.6);
+        for (from, to) in [
+            ((l + corner, t), (r - corner, t)),
+            ((r, t + corner), (r, b - corner)),
+            ((r - corner, b), (-0.4, b)),
+            ((-0.4, b), (-3.4, 6.2)),
+            ((-3.4, 6.2), (-3.4, b)),
+            ((-3.4, b), (l + corner, b)),
+            ((l, b - corner), (l, t + corner)),
+        ] {
+            line(
+                surface,
+                point(from.0, from.1),
+                point(to.0, to.1),
+                &brush,
+                stroke,
+                Some(st),
+            );
+        }
+        for (from, to) in [
+            ((r - corner, t), (r, t + corner)),
+            ((r, b - corner), (r - corner, b)),
+            ((l + corner, b), (l, b - corner)),
+            ((l, t + corner), (l + corner, t)),
+        ] {
+            draw_arc(
+                surface,
+                &brush,
+                point(from.0, from.1),
+                point(to.0, to.1),
+                corner * s,
+                corner * s,
+                true,
+                stroke,
+                st,
+            )?;
+        }
+        for (y, right) in [(-2.4, 3.4), (0.4, 0.8)] {
+            line(
+                surface,
+                point(-3.4, y),
+                point(right, y),
+                &brush,
+                stroke,
+                Some(st),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Crisp vector smartphone icon (for Bluetooth Flyout & device rows).
 pub fn draw_vec_phone(
     surface: &GfxSurface,

@@ -1,14 +1,14 @@
 use glass_core::{SurfaceRole, ThemeConfig, R_COMPACT, TOOLTIP_ALPHA_DARK, TOOLTIP_ALPHA_LIGHT};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, draw_frost_edge, draw_specular_rim, monitor_from_point,
-    os_backdrop_tier, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier,
-    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    os_backdrop_tier, tooltip_text_rect, tooltip_width, DesignTokens, FontWeight, GfxSurface,
+    GlassBackdropWindow, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT};
+use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW, SetWindowPos,
@@ -54,7 +54,7 @@ fn render_tooltip_frame(tt: &TooltipWindow) {
     let Ok(font) = surface.create_font_ex(
         tokens.typography.secondary.clamp(11.0, 14.5),
         FontWeight::Medium,
-        TextAlign::Leading,
+        TextAlign::Center,
         false,
     ) else {
         return;
@@ -99,25 +99,29 @@ fn render_tooltip_frame(tt: &TooltipWindow) {
 
             let top_pad = (tt.height_dip - tt.lines.len().max(1) as f32 * tt.line_h) * 0.5;
             for (i, ln) in tt.lines.iter().enumerate() {
-                let tw: Vec<u16> = ln.encode_utf16().collect();
-                let top_l = top_pad + i as f32 * tt.line_h;
-                ctx.DrawText(
-                    &tw,
+                let top = top_pad + i as f32 * tt.line_h;
+                surface.draw_text_single_line_centered_ellipsis(
+                    ln,
                     &font,
-                    &D2D_RECT_F {
-                        left: 11.0,
-                        top: top_l,
-                        right: tt.width_dip - 11.0,
-                        bottom: top_l + tt.line_h,
-                    },
+                    tooltip_text_rect(D2D_RECT_F {
+                        left: 0.0,
+                        top,
+                        right: tt.width_dip,
+                        bottom: top + tt.line_h,
+                    }),
                     &text_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
         }
     }
-    let _ = frame.finish_immediate(surface);
+    // No other frame follows: a dropped one would leave the words of the previous control.
+    if let Err(e) = frame.finish_always_shown(surface) {
+        glass_core::logging::log_once(
+            glass_core::config::LogLevel::Warn,
+            "topbar",
+            &format!("tray tooltip: frame failed: {e}"),
+        );
+    }
 }
 
 unsafe extern "system" fn tooltip_wnd_proc(
@@ -365,13 +369,13 @@ fn show_tray_tooltip_inner(
         let Ok(font) = surface.create_font_ex(
             tokens.typography.secondary.clamp(11.0, 14.5),
             FontWeight::Medium,
-            TextAlign::Leading,
+            TextAlign::Center,
             false,
         ) else {
             return;
         };
 
-        let mut max_line_w = 48.0_f32;
+        let mut max_line_w = 0.0_f32;
         for ln in &lines {
             let w = surface.measure_text_width(ln, &font);
             if w > max_line_w {
@@ -392,12 +396,12 @@ fn show_tray_tooltip_inner(
             tt.visible = false;
             return;
         }
-        let width_dip = (max_line_w + 24.0).clamp(64.0, 320.0);
         let line_h = 17.5_f32;
         let height_dip = (lines.len().max(1) as f32 * line_h + 12.0).clamp(28.0, 112.0);
-        let radius_dip = tooltip_radius(&tt.tokens, height_dip);
+        let radius_dip = tooltip_radius(&tokens, height_dip);
 
-        let w_px = (width_dip * dpi / 96.0).round() as i32;
+        let w_px = (tooltip_width(max_line_w, height_dip) * dpi / 96.0).ceil() as i32;
+        let width_dip = w_px as f32 * 96.0 / dpi;
         let h_px = (height_dip * dpi / 96.0).round() as i32;
         let margin_px = (8.0 * dpi / 96.0).round() as i32;
         let (x_px, y_px, _, _) = clamp_popup_rect_in_work_area(

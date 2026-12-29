@@ -1,12 +1,13 @@
+use crate::atomic_file::read_settings_text;
 use crate::meta::{DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER};
 use crate::paths::{self, expand_portable_path, normalize_portable_path};
 use crate::widgets::WidgetsConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 static UNINSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
@@ -28,7 +29,8 @@ fn save_state() -> std::sync::MutexGuard<'static, SaveState> {
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// How much the shell may spend. Not a setting: it follows the hardware, see [`Self::current`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PerformanceProfile {
     LowResource,
     #[default]
@@ -36,20 +38,31 @@ pub enum PerformanceProfile {
     HighQuality,
 }
 
+static HARDWARE_PROFILE: OnceLock<PerformanceProfile> = OnceLock::new();
+
 impl PerformanceProfile {
-    pub fn effective_blur(self, blur_enabled: bool, battery_saver: bool) -> bool {
-        if !blur_enabled || battery_saver {
-            return false;
+    /// 16 GB of RAM, less what an integrated GPU keeps for itself.
+    const HIGH_RAM_MB: u64 = 14_000;
+
+    /// The profile for a computer. `ram_mb` is `0` when it is not known.
+    pub fn for_hardware(logical_cores: usize, ram_mb: u64, software_gpu: bool) -> Self {
+        if software_gpu || logical_cores <= 2 || (1..=6_144).contains(&ram_mb) {
+            Self::LowResource
+        } else if logical_cores >= 8 && ram_mb >= Self::HIGH_RAM_MB {
+            Self::HighQuality
+        } else {
+            Self::Balanced
         }
-        !matches!(self, Self::LowResource)
     }
 
-    pub fn telemetry_interval_ms(self) -> u32 {
-        match self {
-            Self::LowResource => 2000,
-            Self::Balanced => 1000,
-            Self::HighQuality => 500,
-        }
+    /// Stores the profile of this computer, once at startup.
+    pub fn set_current(profile: Self) {
+        let _ = HARDWARE_PROFILE.set(profile);
+    }
+
+    /// The profile of this computer, `Balanced` until the hardware was looked at.
+    pub fn current() -> Self {
+        HARDWARE_PROFILE.get().copied().unwrap_or_default()
     }
 
     pub fn tray_maint_interval_ms(self) -> u32 {
@@ -144,6 +157,18 @@ pub enum DockGlintStyle {
     Fade,
 }
 
+/// What the date before the Top Bar clock is made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockDateStyle {
+    /// Day, month and weekday.
+    #[default]
+    Full,
+    DayMonth,
+    Weekday,
+    Numeric,
+}
+
 /// Color palette driving audio-reactive visualizers and beat rims (`DESIGN.md` §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -217,17 +242,13 @@ pub struct MemoryBudget {
     pub launchpad_raw_icon_max_bytes: usize,
     pub spotlight_icon_max_entries: usize,
     pub icon_extract_px: u32,
-    pub tray_icon_px: u32,
     pub media_artwork_max_px: u32,
     pub media_max_cached_sessions: usize,
     pub cache_ttl_secs: u64,
-    pub release_hidden_surfaces: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PerformanceConfig {
-    #[serde(default)]
-    pub profile: PerformanceProfile,
     #[serde(default = "default_true")]
     pub hardware_acceleration: bool,
     #[serde(default = "default_cache_limit_mb")]
@@ -241,7 +262,6 @@ fn default_cache_limit_mb() -> u32 {
 impl Default for PerformanceConfig {
     fn default() -> Self {
         Self {
-            profile: PerformanceProfile::Balanced,
             hardware_acceleration: true,
             cache_limit_mb: default_cache_limit_mb(),
         }
@@ -250,35 +270,37 @@ impl Default for PerformanceConfig {
 
 impl PerformanceConfig {
     pub fn memory_budget(&self) -> MemoryBudget {
+        self.memory_budget_for(PerformanceProfile::current())
+    }
+
+    fn memory_budget_for(&self, profile: PerformanceProfile) -> MemoryBudget {
         let total_limit_bytes = (self.cache_limit_mb.clamp(8, 256) as usize) * 1024 * 1024;
-        let dock_bytes_cap = match self.profile {
+        let dock_bytes_cap = match profile {
             PerformanceProfile::LowResource => 3 * 1024 * 1024,
             PerformanceProfile::Balanced => 8 * 1024 * 1024,
             PerformanceProfile::HighQuality => 16 * 1024 * 1024,
         };
-        let lp_bytes_cap = match self.profile {
+        let lp_bytes_cap = match profile {
             PerformanceProfile::LowResource => 2 * 1024 * 1024,
             PerformanceProfile::Balanced => 4 * 1024 * 1024,
             PerformanceProfile::HighQuality => 8 * 1024 * 1024,
         };
         let (lp_entries, spotlight_entries, icon_px, art_px, media_sessions, ttl_secs) =
-            match self.profile {
+            match profile {
                 PerformanceProfile::LowResource => (40, 24, 96, 96, 2, 120),
                 PerformanceProfile::Balanced => (64, 40, 128, 128, 4, 300),
                 PerformanceProfile::HighQuality => (128, 64, 192, 160, 6, 600),
             };
         MemoryBudget {
-            dock_icon_max_entries: self.profile.max_icon_cache(),
+            dock_icon_max_entries: profile.max_icon_cache(),
             dock_icon_max_bytes: dock_bytes_cap.min(total_limit_bytes / 4),
             launchpad_raw_icon_max_entries: lp_entries,
             launchpad_raw_icon_max_bytes: lp_bytes_cap.min(total_limit_bytes / 4),
             spotlight_icon_max_entries: spotlight_entries,
             icon_extract_px: icon_px,
-            tray_icon_px: 32,
             media_artwork_max_px: art_px,
             media_max_cached_sessions: media_sessions,
             cache_ttl_secs: ttl_secs,
-            release_hidden_surfaces: true,
         }
     }
 }
@@ -293,6 +315,20 @@ pub struct AnimationConfig {
     pub respect_os_reduced_motion: bool,
     #[serde(default = "default_anim_intensity")]
     pub intensity: f32,
+    /// Motion blur behind the mouse pointer. Off by default: it needs a thread of its own.
+    #[serde(default)]
+    pub cursor_blur: bool,
+    #[serde(default = "default_cursor_blur_length_ms")]
+    pub cursor_blur_length_ms: u32,
+    #[serde(default = "default_cursor_blur_strength_pct")]
+    pub cursor_blur_strength_pct: u32,
+    /// Slower movement stays sharp; centimeters per second.
+    #[serde(default = "default_cursor_blur_min_speed")]
+    pub cursor_blur_min_speed: u32,
+    /// Also over fullscreen programs and games. Off by default: a window above a game can cost it
+    /// frames and add delay.
+    #[serde(default)]
+    pub cursor_blur_fullscreen: bool,
 }
 
 fn clamp_finite_f32(val: f32, min: f32, max: f32, default: f32) -> f32 {
@@ -307,6 +343,18 @@ fn default_anim_intensity() -> f32 {
     1.0
 }
 
+fn default_cursor_blur_length_ms() -> u32 {
+    70
+}
+
+fn default_cursor_blur_strength_pct() -> u32 {
+    75
+}
+
+fn default_cursor_blur_min_speed() -> u32 {
+    20
+}
+
 impl Default for AnimationConfig {
     fn default() -> Self {
         Self {
@@ -314,6 +362,11 @@ impl Default for AnimationConfig {
             reduced_motion: false,
             respect_os_reduced_motion: true,
             intensity: default_anim_intensity(),
+            cursor_blur: false,
+            cursor_blur_length_ms: default_cursor_blur_length_ms(),
+            cursor_blur_strength_pct: default_cursor_blur_strength_pct(),
+            cursor_blur_min_speed: default_cursor_blur_min_speed(),
+            cursor_blur_fullscreen: false,
         }
     }
 }
@@ -916,8 +969,6 @@ pub struct BatteryConfig {
     pub colorize_icon: bool,
     #[serde(default = "default_low_battery_alert_pct")]
     pub low_battery_alert_pct: u8,
-    #[serde(default)]
-    pub reduce_effects_on_battery_saver: bool,
 }
 
 impl BatteryConfig {
@@ -958,7 +1009,6 @@ impl Default for BatteryConfig {
             display_mode: Some(BatteryDisplayMode::IconAndPercent),
             colorize_icon: true,
             low_battery_alert_pct: default_low_battery_alert_pct(),
-            reduce_effects_on_battery_saver: false,
         }
     }
 }
@@ -1006,7 +1056,7 @@ pub struct MediaConfig {
     #[serde(default)]
     pub lyrics_in_player: bool,
     /// Synced lyrics in the Glass Island, the player and the music widget. Off by default: the
-    /// title and the artist of the song are sent to lrclib.net.
+    /// title and the artist of the song are sent to lrclib.net, and to lrcmux.dev if it has none.
     #[serde(default)]
     pub lyrics_enabled: bool,
     /// Fill the line word by word, when the song has word times.
@@ -1782,15 +1832,9 @@ pub struct TopBarConfig {
     #[serde(default = "default_true")]
     pub show_system_tray: bool,
     #[serde(default = "default_true")]
-    pub show_display_icon: bool,
-    #[serde(default = "default_true")]
     pub show_bluetooth: bool,
     #[serde(default = "default_true")]
-    pub show_microphone: bool,
-    #[serde(default = "default_true")]
     pub show_battery: bool,
-    #[serde(default = "default_true")]
-    pub show_volume: bool,
     #[serde(default = "default_true")]
     pub show_keyboard_layout: bool,
     #[serde(default = "default_true")]
@@ -1817,6 +1861,8 @@ pub struct TopBarConfig {
     pub clock_show_seconds: bool,
     #[serde(default = "default_true")]
     pub clock_show_date: bool,
+    #[serde(default)]
+    pub clock_date_style: ClockDateStyle,
     #[serde(default)]
     pub tray_pin_overrides: HashMap<String, bool>,
     #[serde(default)]
@@ -1900,6 +1946,10 @@ pub struct ThemeConfig {
     pub border_opacity: f32,
     #[serde(default = "default_true")]
     pub blur_enabled: bool,
+    /// The same choice on a low-spec computer, where the blur is off until it is asked for. It is
+    /// a field of its own because every config made before holds `blur_enabled = true`.
+    #[serde(default)]
+    pub blur_enabled_low_spec: bool,
     #[serde(default = "default_accent_color")]
     pub accent_color: [f32; 4],
     #[serde(default)]
@@ -1929,6 +1979,22 @@ pub struct ThemeConfig {
 pub const MAX_RECENT_ACCENTS: usize = 5;
 
 impl ThemeConfig {
+    /// The blur switch of Settings on a computer with this profile.
+    pub fn blur_choice(&self, profile: PerformanceProfile) -> bool {
+        match profile {
+            PerformanceProfile::LowResource => self.blur_enabled_low_spec,
+            _ => self.blur_enabled,
+        }
+    }
+
+    pub fn toggle_blur_choice(&mut self, profile: PerformanceProfile) {
+        let choice = match profile {
+            PerformanceProfile::LowResource => &mut self.blur_enabled_low_spec,
+            _ => &mut self.blur_enabled,
+        };
+        *choice = !*choice;
+    }
+
     pub fn effective_radius_scale(&self) -> f32 {
         clamp_finite_f32(self.radius_scale, 0.35, 1.50, default_radius_scale())
     }
@@ -2154,44 +2220,55 @@ fn default_text_scale() -> f32 {
     1.0
 }
 
+/// The Dock of a first start: a few programs that come with Windows, never what the user installed.
 fn default_pinned_apps() -> Vec<PinnedApp> {
     let win_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
     let pf86 = std::env::var("ProgramFiles(x86)")
         .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
 
-    let candidates = [
-        ("File Explorer", format!(r"{win_root}\explorer.exe"), ""),
-        (
-            "Microsoft Edge",
-            format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
-            "",
-        ),
-        (
-            "Chrome",
-            format!(r"{pf}\Google\Chrome\Application\chrome.exe"),
-            "",
-        ),
-        ("Steam", format!(r"{pf86}\Steam\steam.exe"), ""),
-        ("Notepad", format!(r"{win_root}\System32\notepad.exe"), ""),
-        (
-            "PowerShell",
-            format!(r"{win_root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
-            "",
-        ),
-    ];
-
-    candidates
-        .into_iter()
-        .filter(|(_, p, _)| Path::new(p).exists())
-        .map(|(name, path, args)| PinnedApp {
+    let program = |name: &str, path: String| {
+        Path::new(&path).exists().then(|| PinnedApp {
             name: name.to_string(),
             path,
-            args: args.to_string(),
+            args: String::new(),
             icon_path: None,
             aumid: None,
         })
-        .collect()
+    };
+    // A store app the user removed has no data folder.
+    let packaged = |name: &str, family: &str, app: &str| {
+        let data = Path::new(&local).join("Packages").join(family);
+        data.is_dir().then(|| PinnedApp {
+            name: name.to_string(),
+            path: format!(r"shell:AppsFolder\{family}!{app}"),
+            args: String::new(),
+            icon_path: None,
+            aumid: Some(format!("{family}!{app}")),
+        })
+    };
+
+    [
+        program("File Explorer", format!(r"{win_root}\explorer.exe")),
+        program(
+            "Microsoft Edge",
+            format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
+        ),
+        program("Notepad", format!(r"{win_root}\System32\notepad.exe")),
+        packaged(
+            "Calculator",
+            "Microsoft.WindowsCalculator_8wekyb3d8bbwe",
+            "App",
+        ),
+        packaged(
+            "Settings",
+            "windows.immersivecontrolpanel_cw5n1h2txyewy",
+            "microsoft.windows.immersivecontrolpanel",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl Default for GeneralConfig {
@@ -2284,11 +2361,8 @@ impl Default for TopBarConfig {
             adaptive_preserve_bright_dark: true,
             show_global_menu: true,
             show_system_tray: true,
-            show_display_icon: true,
             show_bluetooth: true,
-            show_microphone: true,
             show_battery: true,
-            show_volume: true,
             show_keyboard_layout: true,
             show_search_button: true,
             show_control_center: true,
@@ -2300,6 +2374,7 @@ impl Default for TopBarConfig {
             cursor_light: true,
             clock_24h: true,
             clock_show_seconds: false,
+            clock_date_style: ClockDateStyle::Full,
             clock_show_date: true,
             tray_pin_overrides: HashMap::new(),
             weather: WeatherConfig::default(),
@@ -2315,6 +2390,7 @@ impl Default for ThemeConfig {
             glass_opacity: default_glass_opacity(),
             border_opacity: default_border_opacity(),
             blur_enabled: true,
+            blur_enabled_low_spec: false,
             accent_color: default_accent_color(),
             ui_density: UiDensity::Comfortable,
             text_scale: default_text_scale(),
@@ -2482,14 +2558,52 @@ impl AppConfig {
         self.powertools.light_switch = false;
     }
 
-    /// Returns whether glass blur should be active right now, combining the user's
-    /// `theme.blur_enabled` preference, the active `PerformanceProfile`, and the
-    /// optional `battery.reduce_effects_on_battery_saver` override.
+    /// Start menu pins of version 1.1 that the user chose. Its first change of a pin also saved a copy
+    /// of every Dock and Launchpad app, and those are left out.
+    pub fn own_start_pins(&self) -> Vec<String> {
+        let copied = |path: &String| {
+            self.dock
+                .pinned_apps
+                .iter()
+                .map(|p| &p.path)
+                .chain(&self.general.launchpad_pinned_apps)
+                .any(|p| p.eq_ignore_ascii_case(path))
+        };
+        self.general
+            .start_pinned_apps
+            .iter()
+            .filter(|p| !copied(p))
+            .cloned()
+            .collect()
+    }
+
+    /// Whether glass blur should be active right now: the choice of the user, unless the energy
+    /// saver of Windows is on, which always turns it off.
     pub fn effective_blur(&self, energy_saver_active: bool) -> bool {
-        let disable_for_saver = self.battery.reduce_effects_on_battery_saver && energy_saver_active;
-        self.performance
-            .profile
-            .effective_blur(self.theme.blur_enabled, disable_for_saver)
+        !energy_saver_active && self.theme.blur_choice(PerformanceProfile::current())
+    }
+
+    /// This config with what a part of the shell changed in its own copy: every value that differs
+    /// between `base` (the copy before) and `changed` (the copy after). A copy can be older than
+    /// this config, so taking it whole would undo what others have changed since.
+    pub fn with_changes(&self, base: &Self, changed: &Self) -> Self {
+        let merged = (|| {
+            let mut merged = toml::Table::try_from(self).ok()?;
+            merge_changed_keys(
+                &mut merged,
+                &toml::Table::try_from(base).ok()?,
+                &toml::Table::try_from(changed).ok()?,
+            );
+            merged.try_into().ok()
+        })();
+        merged.unwrap_or_else(|| {
+            crate::logging::log_msg(
+                LogLevel::Error,
+                "config",
+                "A change could not be merged, the whole copy is used",
+            );
+            changed.clone()
+        })
     }
 
     pub fn diff(&self, other: &AppConfig) -> ConfigChangeSet {
@@ -2685,6 +2799,10 @@ impl AppConfig {
             1.5,
             default_anim_intensity(),
         );
+        let anim = &mut self.animations;
+        anim.cursor_blur_length_ms = anim.cursor_blur_length_ms.clamp(10, 100);
+        anim.cursor_blur_strength_pct = anim.cursor_blur_strength_pct.clamp(10, 90);
+        anim.cursor_blur_min_speed = anim.cursor_blur_min_speed.min(60);
         self.performance.cache_limit_mb = self.performance.cache_limit_mb.clamp(16, 256);
         self.backup.max_backups = self.backup.max_backups.clamp(1, 50);
         if self.updates.repo_owner.trim().is_empty() {
@@ -2843,7 +2961,7 @@ impl AppConfig {
     /// A missing file may be replaced by the backup or defaults. A file that exists but
     /// cannot be read or parsed is never overwritten here: it may be the user's only copy.
     fn load_or_create_at(path: &Path, bak: &Path) -> (Self, bool) {
-        let (missing, error) = match fs::read_to_string(path) {
+        let (missing, error) = match read_settings_text(path) {
             Ok(text) => match Self::parse_and_migrate(&text, Some(path)) {
                 Ok((cfg, migration)) => {
                     if migration.is_some() {
@@ -2855,6 +2973,13 @@ impl AppConfig {
             },
             Err(e) => (e.kind() == std::io::ErrorKind::NotFound, e.to_string()),
         };
+        if is_newer_config(path) {
+            // Both files stay as they are for the newer version. `save_to` refuses to write too.
+            crate::logging::log_msg(LogLevel::Error, "config", &error);
+            let mut cfg = Self::load_from_path(bak).unwrap_or_default();
+            cfg.validate_and_clamp();
+            return (cfg, false);
+        }
         if !missing {
             crate::logging::log_msg(
                 LogLevel::Error,
@@ -2895,7 +3020,7 @@ impl AppConfig {
     pub fn load_and_migrate_from_path(
         path: &Path,
     ) -> Result<(Self, Option<MigrationReport>), String> {
-        let contents = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let contents = read_settings_text(path).map_err(|e| e.to_string())?;
         Self::parse_and_migrate(&contents, Some(path))
     }
 
@@ -2903,11 +3028,15 @@ impl AppConfig {
         contents: &str,
         source_path: Option<&Path>,
     ) -> Result<(Self, Option<MigrationReport>), String> {
-        let raw_val: toml::Value = toml::from_str(contents).map_err(|e| e.to_string())?;
-        let raw_version = raw_val
-            .get("schema_version")
-            .and_then(|v| v.as_integer())
-            .unwrap_or(1) as u32;
+        let raw_val: toml::Value =
+            toml::from_str(contents).map_err(|e| toml_error(contents, &e))?;
+        let raw_version = schema_version_of(&raw_val);
+        if raw_version > i64::from(CONFIG_SCHEMA_VERSION) {
+            return Err(format!(
+                "The settings are from a newer GlassShell (format {raw_version}, this one knows {CONFIG_SCHEMA_VERSION})"
+            ));
+        }
+        let raw_version = raw_version as u32;
 
         let mut deprecated_keys = Vec::new();
         if let Some(dock) = raw_val.get("dock").and_then(|v| v.as_table()) {
@@ -2922,7 +3051,8 @@ impl AppConfig {
             }
         }
 
-        let mut cfg = toml::from_str::<AppConfig>(contents).map_err(|e| e.to_string())?;
+        let mut cfg =
+            toml::from_str::<AppConfig>(contents).map_err(|e| toml_error(contents, &e))?;
         let exe_dir = paths::current_paths().exe_dir;
         cfg.expand_paths_after_load(Some(&exe_dir));
 
@@ -3072,6 +3202,9 @@ impl AppConfig {
         // Settings saves from its own thread; both writers share the temp and backup files.
         static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _saving = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if is_newer_config(path) {
+            return Err("config.toml is from a newer GlassShell and is not overwritten".into());
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -3087,7 +3220,7 @@ impl AppConfig {
         }
         // Only a file that still parses may replace the rolling backup.
         let main_is_valid =
-            fs::read_to_string(path).is_ok_and(|text| Self::parse_and_migrate(&text, None).is_ok());
+            read_settings_text(path).is_ok_and(|text| Self::parse_and_migrate(&text, None).is_ok());
         if main_is_valid {
             // The settings themselves can still be saved.
             if let Err(e) = fs::copy(path, bak) {
@@ -3098,35 +3231,15 @@ impl AppConfig {
                 );
             }
         }
-        let exe_dir = paths::current_paths().exe_dir;
-        let portable_cfg = self.normalize_paths_for_export(Some(&exe_dir));
-        portable_cfg.export_to_path(path)
+        self.export_to_path(path)
     }
 
     /// Exports portable settings snapshot to any user-chosen path (for reinstall/update/migration).
     pub fn export_to_path(&self, dest: &Path) -> Result<(), String> {
-        if let Some(parent) = dest.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-        }
         let exe_dir = paths::current_paths().exe_dir;
         let normalized = self.normalize_paths_for_export(Some(&exe_dir));
         let text = toml::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
-        let tmp = dest.with_extension("toml.tmp");
-        {
-            let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
-            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())?;
-        }
-        fs::rename(&tmp, dest)
-            .or_else(|_| {
-                let _ = fs::remove_file(&tmp);
-                let mut file = File::create(dest)?;
-                file.write_all(text.as_bytes())?;
-                file.sync_all()
-            })
-            .map_err(|e| e.to_string())
+        crate::atomic_file::replace_file(dest, text.as_bytes()).map_err(|e| e.to_string())
     }
 
     /// Imports settings from an exported backup file, validates schema, and saves as active config.
@@ -3135,6 +3248,53 @@ impl AppConfig {
         cfg.save()?;
         Ok(cfg)
     }
+}
+
+/// Lists count as one value: their order matters.
+fn merge_changed_keys(into: &mut toml::Table, base: &toml::Table, changed: &toml::Table) {
+    for (key, new) in changed {
+        let old = base.get(key);
+        if old == Some(new) {
+            continue;
+        }
+        match (into.get_mut(key), old, new) {
+            (
+                Some(toml::Value::Table(into)),
+                Some(toml::Value::Table(old)),
+                toml::Value::Table(new),
+            ) => merge_changed_keys(into, old, new),
+            _ => {
+                into.insert(key.clone(), new.clone());
+            }
+        }
+    }
+    for key in base.keys().filter(|key| !changed.contains_key(*key)) {
+        into.remove(key);
+    }
+}
+
+fn schema_version_of(raw: &toml::Value) -> i64 {
+    raw.get("schema_version")
+        .and_then(|v| v.as_integer())
+        .unwrap_or(1)
+}
+
+/// A newer version wrote this file: saving it here would drop the settings unknown to this one.
+fn is_newer_config(path: &Path) -> bool {
+    read_settings_text(path)
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .is_some_and(|raw| schema_version_of(&raw) > i64::from(CONFIG_SCHEMA_VERSION))
+}
+
+/// Where a TOML file is wrong. The text of the parser quotes the file, and errors go to the log.
+pub(crate) fn toml_error(text: &str, error: &toml::de::Error) -> String {
+    let Some(before) = error.span().and_then(|at| text.get(..at.start)) else {
+        return "Invalid TOML or a value of the wrong type".into();
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    format!("Invalid TOML or a value of the wrong type at line {line}, column {column}")
 }
 
 /// Config files that failed to load and have no `.corrupt` copy yet.
@@ -3151,6 +3311,36 @@ fn preserve_copy(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_dock_has_only_a_few_windows_programs() {
+        let apps = default_pinned_apps();
+        assert_eq!(apps[0].name, "File Explorer");
+        for app in &apps {
+            let known = [
+                "File Explorer",
+                "Microsoft Edge",
+                "Notepad",
+                "Calculator",
+                "Settings",
+            ];
+            assert!(known.contains(&app.name.as_str()), "{}", app.name);
+            let packaged = app.path.strip_prefix(r"shell:AppsFolder\");
+            assert_eq!(packaged, app.aumid.as_deref());
+        }
+    }
+
+    #[test]
+    fn start_menu_pins_copied_from_the_dock_are_left_out() {
+        let mut config = AppConfig::default();
+        assert!(config.own_start_pins().is_empty());
+        let dock = config.dock.pinned_apps.first().expect("a default Dock app");
+        let copied = dock.path.to_uppercase();
+        config.general.launchpad_pinned_apps = vec!["C:\\pad.exe".into()];
+        config.general.start_pinned_apps =
+            vec![copied, "C:\\pad.exe".into(), "C:\\mine.exe".into()];
+        assert_eq!(config.own_start_pins(), ["C:\\mine.exe"]);
+    }
 
     #[test]
     fn low_battery_warning_follows_the_user_level() {
@@ -3175,7 +3365,6 @@ mod tests {
         cfg.theme.dark_mode = false;
         cfg.theme.mode = Some(ThemeMode::Light);
         cfg.general.autostart = true;
-        cfg.performance.profile = PerformanceProfile::LowResource;
         cfg.animations.reduced_motion = true;
 
         let tmp = std::env::temp_dir().join("glass_shell_test_backup.toml");
@@ -3189,7 +3378,6 @@ mod tests {
         assert!(!loaded.theme.dark_mode);
         assert_eq!(loaded.theme.resolved_mode(), ThemeMode::Light);
         assert!(loaded.general.autostart);
-        assert_eq!(loaded.performance.profile, PerformanceProfile::LowResource);
         assert!(loaded.animations.reduced_motion);
         assert_eq!(loaded.schema_version, CONFIG_SCHEMA_VERSION);
     }
@@ -3265,21 +3453,44 @@ clock_centered = true
         assert!(parsed.battery.show_percentage);
         assert!(parsed.battery.colorize_icon);
         assert_eq!(parsed.battery.low_battery_alert_pct, 20);
-        assert!(!parsed.battery.reduce_effects_on_battery_saver);
-        assert_eq!(parsed.performance.profile, PerformanceProfile::Balanced);
         assert!(!parsed.privacy.telemetry_enabled);
         assert_eq!(parsed.updates.repo_owner, "leqsiii");
     }
 
     #[test]
+    fn performance_profile_follows_the_hardware() {
+        use PerformanceProfile as P;
+        assert_eq!(P::for_hardware(16, 32_768, false), P::HighQuality);
+        assert_eq!(P::for_hardware(8, 15_700, false), P::HighQuality);
+        assert_eq!(P::for_hardware(16, 8_192, false), P::Balanced);
+        assert_eq!(P::for_hardware(4, 32_768, false), P::Balanced);
+        assert_eq!(P::for_hardware(16, 0, false), P::Balanced);
+        assert_eq!(P::for_hardware(16, 32_768, true), P::LowResource);
+        assert_eq!(P::for_hardware(2, 32_768, false), P::LowResource);
+        assert_eq!(P::for_hardware(8, 4_096, false), P::LowResource);
+
+        // A saved choice of an older version is ignored.
+        let old: PerformanceConfig =
+            toml::from_str("profile = \"LowResource\"\ncache_limit_mb = 32").unwrap();
+        assert_eq!(old.cache_limit_mb, 32);
+    }
+
+    #[test]
+    fn low_spec_blur_is_off_until_it_is_asked_for() {
+        use PerformanceProfile as P;
+        // An older config, with the blur on.
+        let mut theme: ThemeConfig = toml::from_str("blur_enabled = true").unwrap();
+        assert!(theme.blur_choice(P::Balanced) && theme.blur_choice(P::HighQuality));
+        assert!(!theme.blur_choice(P::LowResource));
+
+        theme.toggle_blur_choice(P::LowResource);
+        assert!(theme.blur_choice(P::LowResource));
+        theme.toggle_blur_choice(P::Balanced);
+        assert!(!theme.blur_choice(P::Balanced) && theme.blur_choice(P::LowResource));
+    }
+
+    #[test]
     fn performance_profiles_enforce_real_limits() {
-        assert!(!PerformanceProfile::LowResource.effective_blur(true, false));
-        assert!(PerformanceProfile::Balanced.effective_blur(true, false));
-        assert!(!PerformanceProfile::HighQuality.effective_blur(true, true));
-        assert!(
-            PerformanceProfile::LowResource.telemetry_interval_ms()
-                > PerformanceProfile::HighQuality.telemetry_interval_ms()
-        );
         assert!(!PerformanceProfile::LowResource.allow_live_previews(true));
         assert!(PerformanceProfile::Balanced.allow_live_previews(true));
     }
@@ -3288,64 +3499,31 @@ clock_centered = true
     fn app_config_effective_blur_respects_energy_saver_direction() {
         let mut cfg = AppConfig::default();
         cfg.theme.blur_enabled = true;
-        cfg.performance.profile = PerformanceProfile::Balanced;
-        cfg.battery.reduce_effects_on_battery_saver = false;
         assert!(cfg.effective_blur(false));
-        assert!(cfg.effective_blur(true));
-
-        cfg.battery.reduce_effects_on_battery_saver = true;
-        assert!(
-            cfg.effective_blur(false),
-            "with Energy Saver OFF, blur MUST stay ON even when reduce_effects_on_battery_saver is enabled"
-        );
-        assert!(
-            !cfg.effective_blur(true),
-            "with Energy Saver ON, blur MUST turn OFF when reduce_effects_on_battery_saver is enabled"
-        );
+        assert!(!cfg.effective_blur(true));
 
         cfg.theme.blur_enabled = false;
         assert!(!cfg.effective_blur(false));
         assert!(!cfg.effective_blur(true));
-
-        cfg.theme.blur_enabled = true;
-        cfg.performance.profile = PerformanceProfile::LowResource;
-        assert!(!cfg.effective_blur(false));
     }
 
     #[test]
     fn memory_budget_scales_with_profile_and_cache_limit() {
-        let low = PerformanceConfig {
-            profile: PerformanceProfile::LowResource,
-            cache_limit_mb: 64,
-            ..Default::default()
-        }
-        .memory_budget();
-        let bal = PerformanceConfig {
-            profile: PerformanceProfile::Balanced,
-            cache_limit_mb: 64,
-            ..Default::default()
-        }
-        .memory_budget();
-        let hi = PerformanceConfig {
-            profile: PerformanceProfile::HighQuality,
-            cache_limit_mb: 64,
-            ..Default::default()
-        }
-        .memory_budget();
+        let low = PerformanceConfig::default().memory_budget_for(PerformanceProfile::LowResource);
+        let bal = PerformanceConfig::default().memory_budget_for(PerformanceProfile::Balanced);
+        let hi = PerformanceConfig::default().memory_budget_for(PerformanceProfile::HighQuality);
 
         assert!(low.dock_icon_max_entries < bal.dock_icon_max_entries);
         assert!(bal.dock_icon_max_entries < hi.dock_icon_max_entries);
         assert!(low.icon_extract_px < bal.icon_extract_px);
         assert!(bal.icon_extract_px < hi.icon_extract_px);
         assert!(low.media_artwork_max_px < bal.media_artwork_max_px);
-        assert!(low.release_hidden_surfaces);
 
         let tight = PerformanceConfig {
-            profile: PerformanceProfile::HighQuality,
             cache_limit_mb: 8,
             ..Default::default()
         }
-        .memory_budget();
+        .memory_budget_for(PerformanceProfile::HighQuality);
         assert!(tight.dock_icon_max_bytes < hi.dock_icon_max_bytes);
         assert!(tight.launchpad_raw_icon_max_bytes < hi.launchpad_raw_icon_max_bytes);
     }
@@ -3390,12 +3568,10 @@ clock_centered = true
         let dir = std::env::temp_dir().join("glass_shell_atomic_export_test");
         let _ = fs::create_dir_all(&dir);
         let dest = dir.join("config.toml");
-        let tmp = dest.with_extension("toml.tmp");
         let _ = fs::remove_file(&dest);
-        let _ = fs::remove_file(&tmp);
 
         cfg.export_to_path(&dest).expect("atomic export failed");
-        assert!(!tmp.exists(), "temporary .toml.tmp must not remain");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
         let loaded = AppConfig::load_from_path(&dest).expect("reload failed");
         assert!((loaded.dock.icon_size - 58.0).abs() < 0.01);
         assert!((loaded.theme.text_scale - 1.1).abs() < 0.01);
@@ -4145,6 +4321,38 @@ show_track_toast = true
     }
 
     #[test]
+    fn a_config_of_a_newer_version_is_never_changed() {
+        let (path, bak) = scratch_config("newer");
+        let newer = "schema_version = 900\nfuture_setting = 7\n";
+        fs::write(&path, newer).unwrap();
+        fs::write(&bak, cfg_with_icon(62.0)).unwrap();
+        let (cfg, first_run) = AppConfig::load_or_create_at(&path, &bak);
+        assert!(!first_run);
+        assert_eq!(cfg.dock.icon_size, 62.0, "the backup is only read");
+        assert!(cfg.save_to(&path, &bak).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        assert_eq!(fs::read_to_string(&bak).unwrap(), cfg_with_icon(62.0));
+        assert!(AppConfig::load_from_path(&path)
+            .unwrap_err()
+            .contains("900"));
+    }
+
+    #[test]
+    fn a_parse_error_names_the_place_and_not_the_content() {
+        for (text, place) in [
+            (
+                "schema_version = 3\n[general]\nautostart = \"MARK\"\n",
+                "line 3, column 13",
+            ),
+            ("[general]\nlanguage = \"MARK\n", "line 2"),
+        ] {
+            let error = AppConfig::parse_and_migrate(text, None).unwrap_err();
+            assert!(error.contains(place), "{error}");
+            assert!(!error.contains("MARK"), "{error}");
+        }
+    }
+
+    #[test]
     fn invalid_config_never_replaces_a_good_backup() {
         let (path, bak) = scratch_config("good_bak");
         fs::write(&path, "garbage =").unwrap();
@@ -4283,5 +4491,31 @@ mod island_screen_tests {
         assert_eq!(IslandScreen::Screen(3).pick(&[0, 1], 0), vec![0]);
         assert_eq!(IslandScreen::Main.pick(&[1], 0), vec![1]);
         assert!(IslandScreen::All.pick(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn a_change_of_an_old_copy_keeps_what_others_changed() {
+        let mut base = super::AppConfig::default();
+        base.topbar
+            .tray_pin_overrides
+            .insert("left alone".into(), true);
+        base.topbar.tray_pin_overrides.insert("gone".into(), true);
+
+        // The bar still has the old copy.
+        let mut from_bar = base.clone();
+        from_bar.powertools.awake = !base.powertools.awake;
+        from_bar.topbar.tray_pin_overrides.remove("gone");
+
+        // Settings have been applied in the meantime.
+        let mut live = base.clone();
+        live.dock.icon_size = 61.3;
+        live.powertools.grab_and_move = !base.powertools.grab_and_move;
+        live.general.language = "uk".into();
+
+        let mut expected = live.clone();
+        expected.powertools.awake = from_bar.powertools.awake;
+        expected.topbar.tray_pin_overrides.remove("gone");
+        assert!(live.with_changes(&base, &from_bar) == expected);
+        assert!(live.with_changes(&base, &base) == live);
     }
 }

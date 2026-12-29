@@ -451,14 +451,7 @@ impl TopBarModulesConfig {
             }
         }
         let json = self.to_json_pretty();
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, &json).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, path)
-            .or_else(|_| {
-                let _ = fs::remove_file(&tmp);
-                fs::write(path, &json)
-            })
-            .map_err(|e| e.to_string())
+        crate::atomic_file::replace_file(path, json.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn save_atomic(&self) -> Result<(), String> {
@@ -483,10 +476,18 @@ impl TopBarModulesConfig {
     }
 
     pub fn save_for_screen(&self, screen: Option<usize>) -> Result<(), String> {
-        match screen {
+        let result = match screen {
             Some(index) => self.save_to_path_atomic(&Self::screen_path(index), None),
             None => self.save_atomic(),
+        };
+        if let Err(e) = &result {
+            crate::logging::log_msg(
+                crate::LogLevel::Warn,
+                "topbar",
+                &format!("Module layout not saved: {e}"),
+            );
         }
+        result
     }
 
     pub fn load_or_create() -> Self {

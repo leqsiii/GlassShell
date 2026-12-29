@@ -1,7 +1,10 @@
 //! Hardware-aware first-run preset selection (pure Rust, unit-testable without Win32).
 
-use crate::config::{AppConfig, PerformanceProfile, ThemeMode};
+use crate::config::{
+    AppConfig, BatteryDisplayMode, NotificationBannerPosition, PerformanceProfile, ThemeMode,
+};
 use crate::topbar_modules::{ModuleVisibility, TopBarModuleId, TopBarModulesConfig};
+use crate::widgets::WidgetKind;
 
 /// Snapshot of physical device capabilities gathered on startup (or re-detection).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,9 +32,11 @@ pub enum DeviceKind {
 
 impl DevicePresetInput {
     pub fn is_low_spec(&self) -> bool {
-        self.is_software_warp_only
-            || (self.total_ram_mb > 0 && self.total_ram_mb <= 6_144)
-            || self.logical_cores <= 2
+        PerformanceProfile::for_hardware(
+            self.logical_cores,
+            self.total_ram_mb,
+            self.is_software_warp_only,
+        ) == PerformanceProfile::LowResource
     }
 
     pub fn kind(&self) -> DeviceKind {
@@ -44,14 +49,6 @@ impl DevicePresetInput {
         }
     }
 
-    pub fn recommended_perf_profile(&self) -> PerformanceProfile {
-        if self.is_low_spec() {
-            PerformanceProfile::LowResource
-        } else {
-            PerformanceProfile::Balanced
-        }
-    }
-
     pub fn kind_i18n_key(&self) -> &'static str {
         match self.kind() {
             DeviceKind::DesktopPc => "setup.device_desktop",
@@ -61,38 +58,80 @@ impl DevicePresetInput {
     }
 }
 
-/// Stable user-reviewable preset applied on first run (or when re-running Setup).
+/// What the first-run window asks. The indicators of the Top Bar are not asked: they follow the
+/// device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirstRunPresetSelection {
     pub dock_enabled: bool,
     pub topbar_enabled: bool,
-    pub show_battery: bool,
-    pub show_wifi: bool,
-    pub show_bluetooth: bool,
-    pub show_keyboard_layout: bool,
+    pub start_menu: bool,
+    pub alt_tab: bool,
     pub glass_island_enabled: bool,
+    pub widgets: bool,
+    pub windows_notifications: bool,
     pub autostart: bool,
-    pub perf_profile: PerformanceProfile,
 }
 
-impl FirstRunPresetSelection {
-    pub fn from_device(input: &DevicePresetInput) -> Self {
+/// The recommended answers. Reading the notifications of Windows and starting with Windows need
+/// a clear yes, so they are off.
+impl Default for FirstRunPresetSelection {
+    fn default() -> Self {
         Self {
             dock_enabled: true,
             topbar_enabled: true,
-            show_battery: input.has_battery,
-            // TopBar's Network module renders both Wi-Fi and wired Ethernet indicators.
-            show_wifi: input.has_wifi || input.has_ethernet,
-            show_bluetooth: input.has_bluetooth,
-            show_keyboard_layout: input.keyboard_layout_count >= 2,
+            start_menu: true,
+            alt_tab: true,
             glass_island_enabled: false,
-            autostart: true,
-            perf_profile: input.recommended_perf_profile(),
+            widgets: false,
+            windows_notifications: false,
+            autostart: false,
         }
     }
 }
 
-/// Applies the selected first-run preset onto `cfg` and `mods` without leaving mismatched flags.
+impl FirstRunPresetSelection {
+    /// What is on now, for a setup that is opened again from Settings.
+    pub fn from_config(cfg: &AppConfig, autostart: bool) -> Self {
+        Self {
+            dock_enabled: cfg.dock.enabled,
+            topbar_enabled: cfg.topbar.enabled,
+            start_menu: cfg.general.win_key_opens_menu,
+            alt_tab: cfg.powertools.alt_tab_switcher,
+            glass_island_enabled: cfg.topbar.glass_island_enabled,
+            widgets: cfg.widgets.enabled,
+            windows_notifications: cfg.notifications.windows_bridge_enabled,
+            autostart,
+        }
+    }
+}
+
+/// How GlassShell looks for a new user, and what "Reset" in Settings returns to. Not in
+/// `AppConfig::default()`: that also fills the gaps in the settings of earlier versions, whose
+/// look must not change.
+pub fn new_user_config() -> AppConfig {
+    let mut cfg = AppConfig::default();
+    set_new_user_look(&mut cfg);
+    cfg
+}
+
+pub fn new_user_modules() -> TopBarModulesConfig {
+    let mut mods = TopBarModulesConfig::default_minimal();
+    mods.sync_clock_centered(true);
+    mods
+}
+
+fn set_new_user_look(cfg: &mut AppConfig) {
+    cfg.topbar.clock_centered = true;
+    cfg.battery.set_display_mode(BatteryDisplayMode::IconOnly);
+    cfg.battery.low_battery_alert_pct = 25;
+    cfg.dock.reveal_width_percent = 80;
+    cfg.media.beat_border_in_widget = false;
+    cfg.notifications.sounds_enabled = true;
+    cfg.notifications.banner_position = NotificationBannerPosition::TopCenter;
+}
+
+/// Applies the answers of the first-run window. The look and the indicators are set only the
+/// first time: later they are the user's own.
 pub fn apply_first_run_preset(
     cfg: &mut AppConfig,
     mods: &mut TopBarModulesConfig,
@@ -101,35 +140,48 @@ pub fn apply_first_run_preset(
 ) {
     cfg.dock.enabled = sel.dock_enabled;
     cfg.topbar.enabled = sel.topbar_enabled;
+    cfg.general.win_key_opens_menu = sel.start_menu;
+    cfg.powertools.alt_tab_switcher = sel.alt_tab;
     // Never leave the user with zero entry points to Settings if both Dock and TopBar are disabled.
     if !sel.dock_enabled && !sel.topbar_enabled {
         cfg.general.spotlight_enabled = true;
     }
     cfg.topbar.glass_island_enabled = sel.glass_island_enabled;
-    cfg.general.autostart = sel.autostart;
-    cfg.topbar.show_battery = sel.show_battery;
-    cfg.topbar.show_bluetooth = sel.show_bluetooth;
-    cfg.topbar.show_keyboard_layout = sel.show_keyboard_layout;
-
-    let vis = |on: bool| {
-        if on {
-            ModuleVisibility::Show
-        } else {
-            ModuleVisibility::Hidden
+    cfg.widgets.enabled = sel.widgets;
+    // An empty desktop would look as if the switch did nothing.
+    if sel.widgets && cfg.widgets.items.is_empty() {
+        for kind in [WidgetKind::Clock, WidgetKind::Weather, WidgetKind::Media] {
+            cfg.widgets.add_widget(kind, kind.default_size());
         }
-    };
-    mods.set_mode(TopBarModuleId::Battery.as_str(), vis(sel.show_battery));
-    mods.set_mode(TopBarModuleId::Wifi.as_str(), vis(sel.show_wifi));
-    mods.set_mode(TopBarModuleId::Bluetooth.as_str(), vis(sel.show_bluetooth));
-    mods.set_mode(
-        TopBarModuleId::KeyboardLayout.as_str(),
-        vis(sel.show_keyboard_layout),
-    );
-
-    cfg.performance.profile = sel.perf_profile;
-    if input.is_software_warp_only {
-        cfg.theme.blur_enabled = false;
     }
+    cfg.notifications.windows_bridge_enabled = sel.windows_notifications;
+    cfg.general.autostart = sel.autostart;
+
+    if !cfg.general.first_run_preset_applied {
+        set_new_user_look(cfg);
+        mods.sync_clock_centered(true);
+
+        // TopBar's Network module renders both Wi-Fi and wired Ethernet indicators.
+        let network = input.has_wifi || input.has_ethernet;
+        let layouts = input.keyboard_layout_count >= 2;
+        cfg.topbar.show_battery = input.has_battery;
+        cfg.topbar.show_bluetooth = input.has_bluetooth;
+        cfg.topbar.show_keyboard_layout = layouts;
+        for (module, on) in [
+            (TopBarModuleId::Battery, input.has_battery),
+            (TopBarModuleId::Wifi, network),
+            (TopBarModuleId::Bluetooth, input.has_bluetooth),
+            (TopBarModuleId::KeyboardLayout, layouts),
+        ] {
+            let mode = if on {
+                ModuleVisibility::Show
+            } else {
+                ModuleVisibility::Hidden
+            };
+            mods.set_mode(module.as_str(), mode);
+        }
+    }
+
     // Sync OS theme on initial setup or when following System; preserve explicit Dark/Light on re-run.
     if !cfg.general.first_run_preset_applied
         || matches!(cfg.theme.mode, None | Some(ThemeMode::System))
@@ -163,14 +215,7 @@ mod tests {
             gpu_name: "RTX 4080".into(),
         };
         assert_eq!(pc.kind(), DeviceKind::DesktopPc);
-        let sel = FirstRunPresetSelection::from_device(&pc);
-        assert!(sel.dock_enabled && sel.topbar_enabled);
-        assert!(!sel.show_battery);
-        assert!(!sel.show_wifi);
-        assert!(!sel.show_bluetooth);
-        assert!(!sel.show_keyboard_layout);
-        assert!(!sel.glass_island_enabled);
-        assert_eq!(sel.perf_profile, PerformanceProfile::Balanced);
+        let sel = FirstRunPresetSelection::default();
 
         let mut cfg = AppConfig::default();
         let mut mods = TopBarModulesConfig::default_minimal();
@@ -208,20 +253,25 @@ mod tests {
             os_reduced_motion: false,
             gpu_name: "RX 7800 XT".into(),
         };
-        let mut sel = FirstRunPresetSelection::from_device(&pc);
-        assert!(sel.show_wifi);
-        assert!(sel.show_keyboard_layout);
-        assert!(!sel.show_battery);
+        let mut cfg = AppConfig::default();
+        let mut mods = TopBarModulesConfig::default_minimal();
+        apply_first_run_preset(&mut cfg, &mut mods, &Default::default(), &pc);
+        assert_eq!(mods.mode_of(TopBarModuleId::Wifi), ModuleVisibility::Show);
+        assert_eq!(
+            mods.mode_of(TopBarModuleId::Battery),
+            ModuleVisibility::Hidden
+        );
 
         // Simulate re-run when user already chose explicit Dark theme & disables both bars
-        sel.dock_enabled = false;
-        sel.topbar_enabled = false;
-        let mut cfg = AppConfig::default();
+        let sel = FirstRunPresetSelection {
+            dock_enabled: false,
+            topbar_enabled: false,
+            ..Default::default()
+        };
         cfg.general.first_run_preset_applied = true;
         cfg.general.spotlight_enabled = false;
         cfg.theme.mode = Some(ThemeMode::Dark);
         cfg.theme.dark_mode = true;
-        let mut mods = TopBarModulesConfig::default_minimal();
         apply_first_run_preset(&mut cfg, &mut mods, &sel, &pc);
 
         assert_eq!(cfg.theme.mode, Some(ThemeMode::Dark));
@@ -247,11 +297,7 @@ mod tests {
             gpu_name: "Intel Iris Xe".into(),
         };
         assert_eq!(laptop.kind(), DeviceKind::Laptop);
-        let sel = FirstRunPresetSelection::from_device(&laptop);
-        assert!(
-            sel.show_battery && sel.show_wifi && sel.show_bluetooth && sel.show_keyboard_layout
-        );
-
+        let sel = FirstRunPresetSelection::default();
         let mut cfg = AppConfig::default();
         let mut mods = TopBarModulesConfig::default_minimal();
         apply_first_run_preset(&mut cfg, &mut mods, &sel, &laptop);
@@ -273,7 +319,54 @@ mod tests {
     }
 
     #[test]
-    fn low_spec_warp_selects_low_resource_and_disables_blur() {
+    fn a_new_user_gets_the_new_look_and_a_later_setup_keeps_their_own() {
+        let device = DevicePresetInput {
+            has_battery: true,
+            has_wifi: true,
+            has_ethernet: false,
+            has_bluetooth: true,
+            keyboard_layout_count: 2,
+            monitor_count: 1,
+            logical_cores: 8,
+            total_ram_mb: 16_384,
+            is_software_warp_only: false,
+            os_dark_theme: true,
+            os_reduced_motion: false,
+            gpu_name: "GPU".into(),
+        };
+        let mut cfg = AppConfig::default();
+        let mut mods = TopBarModulesConfig::default_minimal();
+        let sel = FirstRunPresetSelection {
+            widgets: true,
+            ..Default::default()
+        };
+        apply_first_run_preset(&mut cfg, &mut mods, &sel, &device);
+        assert!(cfg.topbar.clock_centered && mods.is_clock_centered());
+        assert_eq!(
+            cfg.battery.effective_display_mode(),
+            BatteryDisplayMode::IconOnly
+        );
+        assert!(!cfg.notifications.windows_bridge_enabled && !cfg.general.autostart);
+        assert_eq!(cfg.widgets.items.len(), 3);
+        assert_eq!(FirstRunPresetSelection::from_config(&cfg, false), sel);
+
+        // The user makes it their own and opens the setup again.
+        cfg.topbar.clock_centered = false;
+        mods.sync_clock_centered(false);
+        cfg.battery.low_battery_alert_pct = 10;
+        mods.set_mode(TopBarModuleId::Battery.as_str(), ModuleVisibility::Hidden);
+        apply_first_run_preset(&mut cfg, &mut mods, &sel, &device);
+        assert!(!cfg.topbar.clock_centered && !mods.is_clock_centered());
+        assert_eq!(cfg.battery.low_battery_alert_pct, 10);
+        assert_eq!(
+            mods.mode_of(TopBarModuleId::Battery),
+            ModuleVisibility::Hidden
+        );
+        assert_eq!(cfg.widgets.items.len(), 3);
+    }
+
+    #[test]
+    fn low_spec_warp_is_a_low_resource_device() {
         let vm = DevicePresetInput {
             has_battery: false,
             has_wifi: false,
@@ -289,12 +382,5 @@ mod tests {
             gpu_name: "WARP".into(),
         };
         assert_eq!(vm.kind(), DeviceKind::LowResource);
-        let sel = FirstRunPresetSelection::from_device(&vm);
-        assert_eq!(sel.perf_profile, PerformanceProfile::LowResource);
-        let mut cfg = AppConfig::default();
-        let mut mods = TopBarModulesConfig::default_minimal();
-        apply_first_run_preset(&mut cfg, &mut mods, &sel, &vm);
-        assert_eq!(cfg.performance.profile, PerformanceProfile::LowResource);
-        assert!(!cfg.theme.blur_enabled);
     }
 }

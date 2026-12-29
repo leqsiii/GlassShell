@@ -4,7 +4,9 @@ use crate::renderer::{
     draw_media_bars, draw_media_glow, draw_text_str, get_or_create_rounded_rect_geom, media_accent,
     CardLayer, WidgetFonts, WidgetRenderContext,
 };
-use crate::state::{media_card_layout, media_lyrics_page, MediaCardLayout, WidgetHitAction};
+use crate::state::{
+    media_card_layout, media_lyrics_page, widget_lyrics_rect, MediaCardLayout, WidgetHitAction,
+};
 use glass_core::WidgetSize;
 use glass_gfx::{
     color_with_alpha, draw_lyrics, draw_specular_rim, draw_vec_media_next, draw_vec_media_pause,
@@ -61,7 +63,7 @@ pub(crate) unsafe fn draw_media_widget(
     if matches!(rc.layer, CardLayer::All) {
         draw_media_glow(surface, rc, a);
     }
-    if let Some(m) = track.filter(|_| rc.instance.media_lyrics) {
+    if let Some(m) = track.filter(|_| rc.instance.media_lyrics && rc.instance.has_lyrics_view()) {
         draw_lyrics_page(surface, rc, fonts, m, a);
         return;
     }
@@ -271,7 +273,7 @@ unsafe fn draw_progress(
     time(&left, TextAlign::Trailing);
 }
 
-/// The second page of Music: cover, titles and the words.
+/// The lyrics in place of the player: cover, titles and the words.
 ///
 /// # Safety
 /// Inside the caller's frame, like every other part of the card.
@@ -289,6 +291,13 @@ unsafe fn draw_lyrics_page(
         for r in [&mut page.art, &mut page.title, &mut page.artist] {
             (r.left, r.right) = (w - r.right, w - r.left);
         }
+    }
+    if rc.hovered {
+        // The lyrics button and the gear stand over the end of the title.
+        page.title.right = page
+            .title
+            .right
+            .min(widget_lyrics_rect(rc.instance, w).left - 4.0);
     }
     let size = page.art.right - page.art.left;
     let header = MediaCardLayout {
@@ -335,7 +344,10 @@ unsafe fn draw_lyrics_panel(
                 text_scale: t.text_scale,
                 motion: t.motion.enabled,
                 prefs: rc.lyrics,
+                browse: None,
+                hovered: None,
             },
+            &mut Vec::new(),
         );
     }
     let Some(message) = state.message_key() else {

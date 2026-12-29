@@ -4,7 +4,7 @@ Thank you for your interest in contributing to GlassShell!
 
 ## Development Setup
 
-1. Install [Rust](https://rustup.rs/) on Windows 10/11 (x64).
+1. Install [Rust](https://rustup.rs/) on Windows 10/11 (x64 or ARM64).
 2. Clone the repository:
    ```powershell
    git clone https://github.com/leqsiii/GlassShell.git

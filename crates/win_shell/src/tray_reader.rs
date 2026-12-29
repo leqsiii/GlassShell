@@ -49,6 +49,8 @@ pub const MAX_TRAY_ICONS: usize = 128;
 
 static TRAY_MAINT_INTERVAL_MS: AtomicU32 = AtomicU32::new(3000);
 static TRAY_READER_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// The TopBar is the only place that shows the mirrored icons: while it is off, nothing polls.
+static TRAY_BAR_OFF: AtomicBool = AtomicBool::new(false);
 static TRAY_HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// Keeps the maintenance period sane without cutting the performance profiles' 15–30 s down.
@@ -59,7 +61,7 @@ fn clamp_tray_maint_interval_ms(ms: u32) -> u32 {
 pub fn set_tray_maint_interval_ms(ms: u32) {
     let clamped = clamp_tray_maint_interval_ms(ms);
     let prev = TRAY_MAINT_INTERVAL_MS.swap(clamped, Ordering::Relaxed);
-    if prev != clamped && !TRAY_READER_SUSPENDED.load(Ordering::Acquire) {
+    if prev != clamped && !tray_maint_paused() {
         let raw = TRAY_HOST_HWND.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
@@ -75,7 +77,20 @@ pub fn set_tray_maint_interval_ms(ms: u32) {
 /// Suspends or resumes background `TIMER_TRAY_MAINT_ID` polling (e.g. during session lock or display-off)
 /// so the tray proxy performs zero periodic timer/Z-order churn while the user is away.
 pub fn set_tray_reader_suspended(paused: bool) {
-    let prev = TRAY_READER_SUSPENDED.swap(paused, Ordering::AcqRel);
+    set_tray_pause_flag(&TRAY_READER_SUSPENDED, paused);
+}
+
+/// Stops the maintenance timer while the TopBar is turned off, and restarts it with the bar.
+pub fn set_tray_reader_bar_enabled(enabled: bool) {
+    set_tray_pause_flag(&TRAY_BAR_OFF, !enabled);
+}
+
+fn tray_maint_paused() -> bool {
+    TRAY_READER_SUSPENDED.load(Ordering::Acquire) || TRAY_BAR_OFF.load(Ordering::Acquire)
+}
+
+fn set_tray_pause_flag(flag: &AtomicBool, paused: bool) {
+    let prev = flag.swap(paused, Ordering::AcqRel);
     if prev != paused {
         let raw = TRAY_HOST_HWND.load(Ordering::Acquire);
         if raw != 0 {
@@ -926,7 +941,7 @@ thread_local! {
 }
 
 unsafe fn sync_tray_maint_timer(hwnd: HWND) {
-    let paused = TRAY_READER_SUSPENDED.load(Ordering::Acquire);
+    let paused = tray_maint_paused();
     let desired = TRAY_MAINT_INTERVAL_MS.load(Ordering::Relaxed);
     let (running, cur_ms) = HOST_MAINT_TIMER_STATE.with(|s| s.get());
     if paused {
@@ -1209,14 +1224,6 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
         return true;
     }
 
-    // A modify-only icon lacks the NIM_SETVERSION (and often NIF_MESSAGE) data that clicks need.
-    // `TaskbarCreated` to its window makes the app register it from scratch.
-    let unknown_modify = pkt.message == NIM_MODIFY.0;
-    if unknown_modify {
-        let wm_tc = shared.lock().map(|g| g.wm_taskbar_created).unwrap_or(0);
-        ask_to_register_again(HWND(pkt.hwnd as *mut _), wm_tc);
-    }
-
     // Perform process query & STA COM icon extraction strictly OUTSIDE `shared.lock()`
     // so re-entrant `WM_COPYDATA` pumped by COM on this thread can never self-deadlock.
     let exe_path = exe_path_for_pid(pid).unwrap_or_default();
@@ -1226,7 +1233,15 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
         String::new()
     };
     if is_filtered_system_tray_icon(guid_opt, &exe_path, &tooltip) {
-        return !unknown_modify;
+        // Never stored, so a failed modify would make Explorer register it again and again.
+        return true;
+    }
+    // A modify-only icon lacks the NIM_SETVERSION (and often NIF_MESSAGE) data that clicks need.
+    // `TaskbarCreated` to its window makes the app register it from scratch.
+    let unknown_modify = pkt.message == NIM_MODIFY.0;
+    if unknown_modify {
+        let wm_tc = shared.lock().map(|g| g.wm_taskbar_created).unwrap_or(0);
+        ask_to_register_again(HWND(pkt.hwnd as *mut _), wm_tc);
     }
     let stable_id = build_stable_id(guid_opt, &exe_path, pkt.uid);
     let name = pretty_app_label(&exe_path, &tooltip);
@@ -1427,7 +1442,7 @@ unsafe fn tray_host_wnd_proc_inner(
                 broadcast_taskbar_created(wm_tc);
                 crate::taskbar::enforce_taskbar_hidden();
             } else if wparam.0 == TIMER_TRAY_MAINT_ID {
-                if TRAY_READER_SUSPENDED.load(Ordering::Acquire) {
+                if tray_maint_paused() {
                     sync_tray_maint_timer(hwnd);
                     return LRESULT(0);
                 }
@@ -1682,6 +1697,17 @@ mod tests {
         assert!(!handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
         assert!(handle_notify_icon_packet(pkt(NIM_ADD.0)));
         assert!(handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
+        // The volume icon of Windows is not mirrored: refusing it would start an endless loop.
+        let volume = ParsedShellTrayPacket {
+            uid: 8,
+            flags: NIF_GUID.0,
+            guid: Some([
+                0x73, 0xae, 0x20, 0x78, 0xe3, 0x23, 0x29, 0x42, 0x82, 0xc1, 0xe4, 0x1c, 0xb6, 0x7d,
+                0x5b, 0x9c,
+            ]),
+            ..pkt(NIM_MODIFY.0)
+        };
+        assert!(handle_notify_icon_packet(volume));
         HOST_SHARED.with(|c| *c.borrow_mut() = None);
     }
 

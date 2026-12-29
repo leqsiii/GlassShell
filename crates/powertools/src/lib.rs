@@ -1,5 +1,6 @@
 pub mod alt_tab;
 pub mod color_picker;
+mod cursor_blur;
 pub mod display_ddc;
 mod focus_timer;
 pub mod glass_island;
@@ -23,6 +24,7 @@ pub use alt_tab::{
     AltTabAction, AltTabOutcome, AltTabState, SwitcherEntry, WM_APP_ALT_TAB_OPEN,
 };
 pub use color_picker::{pick_screen_color_rgb_themed, show_color_picker, show_color_picker_themed};
+pub use cursor_blur::{stop_cursor_blur, sync_cursor_blur};
 pub use display_ddc::{
     get_ddc_brightness, get_ddc_brightness_state, invalidate_brightness_cache,
     list_display_brightness_infos, register_brightness_probe_listener, set_ddc_brightness,
@@ -40,21 +42,21 @@ pub use glass_island::{
     get_glass_island_timer_snapshot, get_glass_island_transfer_snapshot, glass_island_clock_24h,
     glass_island_dock_clearance, glass_island_flash_layout, glass_island_mixer_updated,
     glass_island_notify_bluetooth, glass_island_notify_level, glass_island_notify_power,
-    glass_island_set_fullscreen_hidden, glass_island_shelf_add_paths, glass_island_shelf_clear,
-    glass_island_shelf_items, glass_island_shelf_remove, glass_island_show_notification,
-    glass_island_show_toast, glass_island_top_clearance, glass_island_update_media,
-    glass_island_update_media_info, is_glass_island_animating, is_glass_island_enabled,
-    latest_glass_island_media, register_glass_island_standalone_hwnd,
-    register_glass_island_topbar_hwnd, retracted_island_transform, sanitize_layout_tag,
-    set_glass_island_bt_devices_snapshot, set_glass_island_config_snapshot,
-    set_glass_island_dock_clearance, set_glass_island_notification_callback,
-    set_glass_island_standalone_active, set_glass_island_timer_command_callback,
-    set_glass_island_timer_snapshot, set_glass_island_top_clearance,
-    set_glass_island_transfer_snapshot, set_glass_island_wake_hwnd, step_glass_island_frame,
-    IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote, IslandNoteQueue,
-    IslandPowerCard, IslandPriority, IslandPriorityQueue, IslandShelfItem, IslandTimerCommand,
-    IslandTimerSnapshot, IslandTransferSnapshot, TopEdgeDwellState, ISLAND_SHELF_MAX_ITEMS,
-    TOP_EDGE_DWELL_MS, TOP_EDGE_ZONE_DIP, WM_APP_ISLAND_EVENT,
+    glass_island_set_fullscreen_hidden, glass_island_shelf_add_paths, glass_island_shelf_items,
+    glass_island_shelf_remove, glass_island_show_notification, glass_island_show_toast,
+    glass_island_top_clearance, glass_island_update_media, glass_island_update_media_info,
+    is_glass_island_animating, is_glass_island_enabled, latest_glass_island_media,
+    register_glass_island_standalone_hwnd, register_glass_island_topbar_hwnd,
+    retracted_island_transform, sanitize_layout_tag, set_glass_island_bt_devices_snapshot,
+    set_glass_island_config_snapshot, set_glass_island_dock_clearance,
+    set_glass_island_notification_callback, set_glass_island_standalone_active,
+    set_glass_island_timer_command_callback, set_glass_island_timer_snapshot,
+    set_glass_island_top_clearance, set_glass_island_transfer_snapshot, set_glass_island_wake_hwnd,
+    step_glass_island_frame, IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote,
+    IslandNoteQueue, IslandPowerCard, IslandPriority, IslandPriorityQueue, IslandShelfItem,
+    IslandTimerCommand, IslandTimerSnapshot, IslandToast, IslandTransferSnapshot,
+    TopEdgeDwellState, ISLAND_SHELF_MAX_ITEMS, TOP_EDGE_DWELL_MS, TOP_EDGE_ZONE_DIP,
+    WM_APP_ISLAND_EVENT,
 };
 pub use grab_move::set_grab_move_enabled;
 pub use input_hooks::{reinstall_input_hooks, shutdown_input_hooks};
@@ -64,6 +66,18 @@ pub use layout_indicator::{
     set_layout_indicator_fullscreen_hidden, step_layout_indicator_frame, BannerObstacleSource,
     LayoutIndicatorConfig, WM_APP_CHECK_LAYOUT, WM_APP_LAYOUT_OBSTACLES,
 };
+/// The vector icon of a status kind, shared by the banner and both Islands.
+pub fn draw_status_icon(
+    surface: &glass_gfx::GfxSurface,
+    kind: StatusEventKind,
+    (cx, cy): (f32, f32),
+    size: f32,
+    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+    title: &str,
+) {
+    notif_banner::draw_status_kind_icon(surface, kind, cx, cy, size, color, title, false);
+}
+
 pub use notif_banner::{
     align_card_x, apply_generation_guard, banner_surface_and_ink, clear_app_notification_banners,
     compute_status_pill_width_dip, destroy_notification_banners, dismiss_action_offer_banner,
@@ -605,6 +619,7 @@ impl Drop for PowerToolsManager {
         self.unregister_all();
         set_awake_enabled(false);
         set_grab_move_enabled(false);
+        stop_cursor_blur();
         set_center_window_enabled(false);
         destroy_alt_tab_switcher();
         glass_win_shell::set_clipboard_history_enabled(false);

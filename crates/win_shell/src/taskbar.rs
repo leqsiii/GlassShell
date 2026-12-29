@@ -543,6 +543,10 @@ pub fn hide_taskbar() {
     if let Some(hwnd) = find_real_explorer_tray_hwnd() {
         capture_original_shell_state(hwnd);
     }
+    // After a crash nothing could bring the taskbar back.
+    if crate::watchdog::recovery_state_unsaved() {
+        return;
+    }
     TASKBAR_HIDDEN.store(true, Ordering::SeqCst);
     // Switch Explorer taskbar to ABS_AUTOHIDE and immediately sync managed WorkAreas so Windows 10/11
     // releases the dead 40-48 px bottom strip across all monitors when Dock is Auto-Hide.
@@ -573,11 +577,13 @@ pub fn enforce_taskbar_hidden_for_hwnd(hwnd: HWND) {
     if !exposed {
         return;
     }
-    let allowed = enforce_throttle_store()
+    let wait_ms = enforce_throttle_store()
         .lock()
-        .map(|mut g| g.allow(now_millis()))
-        .unwrap_or(true);
-    if !allowed {
+        .ok()
+        .and_then(|mut g| (!g.allow(now_millis())).then_some(g.cooldown_ms));
+    if let Some(ms) = wait_ms {
+        // Explorer may not touch this taskbar again: without a later look it stays on screen.
+        crate::appbar::schedule_settle_check(ms as u32);
         return;
     }
     hide_single_taskbar_hwnd(hwnd, true);

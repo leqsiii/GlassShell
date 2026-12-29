@@ -182,6 +182,52 @@ unsafe extern "system" fn work_area_retry(_: HWND, _: u32, id: usize, _: u32) {
     }
 }
 
+/// Wait before the check that follows a correction.
+const SETTLE_CHECK_MS: u32 = 150;
+
+/// Id of the running settle timer, 0 when there is none.
+static SETTLE_TIMER: AtomicUsize = AtomicUsize::new(0);
+
+/// Looks at the taskbars and the work areas once more after `ms`. A change Explorer makes while
+/// ours is being applied, or while the taskbar throttle waits, is not reported a second time.
+/// UI thread only.
+pub(crate) fn schedule_settle_check(ms: u32) {
+    if SETTLE_TIMER.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    // SAFETY: a thread timer without a window; the callback is a plain function of this module.
+    let id = unsafe { SetTimer(None, 0, ms, Some(settle_check)) };
+    if id == 0 {
+        log_msg(
+            LogLevel::Warn,
+            "appbar",
+            &format!(
+                "No timer for the settle check: {}",
+                windows::core::Error::from_win32()
+            ),
+        );
+    }
+    SETTLE_TIMER.store(id, Ordering::Release);
+}
+
+unsafe extern "system" fn settle_check(_: HWND, _: u32, id: usize, _: u32) {
+    let done = std::panic::catch_unwind(|| {
+        if let Err(e) = KillTimer(None, id) {
+            log_msg(
+                LogLevel::Warn,
+                "appbar",
+                &format!("The settle timer was not stopped: {e}"),
+            );
+        }
+        SETTLE_TIMER.store(0, Ordering::Release);
+        crate::taskbar::enforce_taskbar_hidden();
+        correct_work_areas(false);
+    });
+    if done.is_err() {
+        log_msg(LogLevel::Error, "appbar", "The settle check failed");
+    }
+}
+
 fn snapshot_store() -> &'static Mutex<Vec<MonitorWorkAreaSnapshot>> {
     MONITOR_WORK_AREA_SNAPSHOTS.get_or_init(|| Mutex::new(Vec::new()))
 }
@@ -443,6 +489,7 @@ fn correct_work_areas(retry: bool) {
         }
     }
     announce_work_area();
+    schedule_settle_check(SETTLE_CHECK_MS);
 }
 
 /// Tells the other programs about the new work area, as `SPIF_SENDCHANGE` would, with two
@@ -867,6 +914,23 @@ mod tests {
         assert!(monitors[0].width() >= 320);
         assert!(monitors[0].height() >= 200);
         assert!(monitors[0].dpi >= 96);
+    }
+
+    #[test]
+    fn a_settle_check_runs_once_and_frees_its_timer() {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG};
+        schedule_settle_check(10);
+        let first = SETTLE_TIMER.load(Ordering::Acquire);
+        assert_ne!(first, 0);
+        schedule_settle_check(10);
+        assert_eq!(SETTLE_TIMER.load(Ordering::Acquire), first);
+        let mut msg = MSG::default();
+        // SAFETY: the timer above belongs to this thread and posts the message.
+        unsafe {
+            assert!(GetMessageW(&mut msg, None, 0, 0).as_bool());
+            DispatchMessageW(&msg);
+        }
+        assert_eq!(SETTLE_TIMER.load(Ordering::Acquire), 0);
     }
 
     /// Uses up the limit at one moment.

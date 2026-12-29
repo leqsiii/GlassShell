@@ -1,14 +1,12 @@
-use crate::backdrop::{os_backdrop_tier, GlassBackdropWindow, OsBackdropTier};
 use crate::components::{draw_button, ButtonVariant, ControlState};
-use crate::composition_blur::RoundedBlurBackdrop;
 use crate::monitor::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, monitor_from_cursor, PopupAlignX,
     PopupAlignY,
 };
 use crate::popover::{force_foreground_window, ActiveModalGuard};
 use crate::surface::{FontWeight, GfxSurface, TextAlign};
-use crate::theme::{color_with_alpha, draw_specular_rim, DesignTokens};
-use glass_core::{Spring, SurfaceRole, ThemeConfig};
+use crate::theme::{color_with_alpha, DesignTokens};
+use glass_core::{Spring, ThemeConfig};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -79,8 +77,6 @@ pub fn compute_confirm_dialog_height(title: &str, message: &str) -> f32 {
 
 struct ConfirmDialogState {
     hwnd: HWND,
-    _win11_blur: Option<RoundedBlurBackdrop>,
-    backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
     tokens: DesignTokens,
     title: String,
@@ -149,13 +145,6 @@ pub fn compute_confirm_button_rects(
     } else {
         (left_r, right_r)
     }
-}
-
-/// Single canonical outer corner radius for the confirmation sheet across init, render,
-/// Win10 backdrop, Win11 blur, and `WM_DPICHANGED`.
-#[inline]
-pub fn confirm_dialog_radius_dip(tokens: &DesignTokens) -> f32 {
-    crate::dialog_radius(tokens)
 }
 
 impl ConfirmDialogState {
@@ -245,30 +234,11 @@ impl ConfirmDialogState {
         let new_x_px = self.x_px + shake_x;
         let new_y_px = self.target_y_px + slide_y;
         let moved = new_x_px != self.last_win_x_px || new_y_px != self.last_win_y_px;
-        if self.closing && t <= 0.25 {
-            if let Some(ref bd) = self.backdrop {
-                bd.hide();
-            }
-            if moved {
-                self.last_win_x_px = new_x_px;
-                self.last_win_y_px = new_y_px;
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        new_x_px,
-                        new_y_px,
-                        self.w_px,
-                        self.h_px,
-                        SWP_NOACTIVATE,
-                    );
-                }
-            }
-        } else if moved {
+        if moved {
             self.last_win_x_px = new_x_px;
             self.last_win_y_px = new_y_px;
-            if let Some(ref bd) = self.backdrop {
-                bd.move_pair_behind(
+            unsafe {
+                let _ = SetWindowPos(
                     self.hwnd,
                     HWND_TOPMOST,
                     new_x_px,
@@ -277,18 +247,6 @@ impl ConfirmDialogState {
                     self.h_px,
                     SWP_NOACTIVATE,
                 );
-            } else {
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        new_x_px,
-                        new_y_px,
-                        self.w_px,
-                        self.h_px,
-                        SWP_NOACTIVATE,
-                    );
-                }
             }
         }
 
@@ -352,7 +310,6 @@ impl ConfirmDialogState {
             0.90 + 0.10 * a
         };
         let cy = self.height_dip * 0.5;
-        let radius = confirm_dialog_radius_dip(&self.tokens);
 
         let frame = self.surface.begin_frame_guard();
         unsafe {
@@ -410,13 +367,6 @@ impl ConfirmDialogState {
                 drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
-            };
-
-            let body_rect = D2D_RECT_F {
-                left: 1.0,
-                top: 1.0,
-                right: self.width_dip - 1.0,
-                bottom: self.height_dip - 1.0,
             };
 
             crate::draw_dialog_frame(&self.surface, self.width_dip, self.height_dip, t, 1.0);
@@ -493,9 +443,6 @@ impl ConfirmDialogState {
                 self.rtl,
             );
 
-            // Unified Liquid Glass specular border
-            draw_specular_rim(&self.surface, body_rect, radius, t, 0.85);
-
             drop(_opacity_layer);
             ctx.SetTransform(&Matrix3x2::identity());
         }
@@ -503,7 +450,7 @@ impl ConfirmDialogState {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     crate::popover::fade_dialog(hwnd, opening, |frame| {
         CONFIRM_DLG.with(|c| {
@@ -511,8 +458,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(crate::popover::DialogLayers {
                     surface: Some(&mut s.surface),
-                    blur: s._win11_blur.as_mut(),
-                    win10: s.backdrop.as_ref(),
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -645,31 +590,17 @@ unsafe fn confirm_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             st.last_win_x_px = suggested.left;
                             st.last_win_y_px = suggested.top;
                             let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
-                            let rad_px = (confirm_dialog_radius_dip(&st.tokens) * new_dpi / 96.0)
-                                .round() as i32;
-                            if let Some(ref bd) = st.backdrop {
-                                bd.sync_pair_rounded(
-                                    hwnd,
-                                    HWND_TOPMOST,
-                                    st.x_px,
-                                    st.target_y_px,
-                                    st.w_px,
-                                    st.h_px,
-                                    rad_px,
-                                    SWP_NOACTIVATE,
-                                    true,
-                                );
-                            } else {
-                                let _ = SetWindowPos(
-                                    hwnd,
-                                    HWND_TOPMOST,
-                                    st.x_px,
-                                    st.target_y_px,
-                                    st.w_px,
-                                    st.h_px,
-                                    SWP_NOACTIVATE,
-                                );
-                            }
+
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                st.x_px,
+                                st.target_y_px,
+                                st.w_px,
+                                st.h_px,
+                                SWP_NOACTIVATE,
+                            );
+
                             st.render();
                         }
                     }
@@ -812,7 +743,7 @@ unsafe fn confirm_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
     }
 }
 
-/// Shows an always-on-top, spring-animated macOS-style frosted glass confirmation dialog centered
+/// Shows an always-on-top, spring-animated confirmation dialog centered
 /// on the primary screen. Returns `true` if the user confirmed, `false` if cancelled/dismissed.
 pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
     if CONFIRM_OPEN.swap(true, Ordering::SeqCst) {
@@ -862,7 +793,7 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
             return false;
         };
 
-        let tokens = DesignTokens::from_theme(opts.theme);
+        let tokens = DesignTokens::solid_window(opts.theme);
         let height_dip = compute_confirm_dialog_height(opts.title, opts.message);
         let mon = monitor_from_cursor();
         let dpi = crate::fit_dpi(mon.dpi, DIALOG_WIDTH_DIP, height_dip, mon.work_rect);
@@ -881,31 +812,6 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
             PopupAlignY::UpperFraction(0.38),
         );
 
-        let mut win11_blur = None;
-        let mut backdrop = None;
-        if tokens.effects.blur_enabled {
-            match os_backdrop_tier() {
-                OsBackdropTier::Win11RoundedBlur => {
-                    if let Ok(mut b) =
-                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::ModalSheet.blur_dip())
-                    {
-                        b.set_dark(tokens.dark);
-                        b.update_pill(
-                            0.0,
-                            0.0,
-                            w_px as f32,
-                            h_px as f32,
-                            confirm_dialog_radius_dip(&tokens) * dpi / 96.0,
-                        );
-                        win11_blur = Some(b);
-                    }
-                }
-                OsBackdropTier::Win10ClippedGlass => {
-                    backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, true);
-                }
-                OsBackdropTier::BasicFallback => {}
-            }
-        }
         let slide_y0 = if tokens.motion.enabled {
             (-10.0 * dpi / 96.0).round() as i32
         } else {
@@ -923,10 +829,6 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
 
         crate::popover::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
-            if let Some(ref bd) = backdrop {
-                bd.hide();
-            }
-            drop(win11_blur);
             let _ = DestroyWindow(hwnd);
             return false;
         };
@@ -940,11 +842,8 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
         };
 
         let anim_on = tokens.motion.enabled;
-        let rad_px = (confirm_dialog_radius_dip(&tokens) * dpi / 96.0).round() as i32;
         let st = ConfirmDialogState {
             hwnd,
-            _win11_blur: win11_blur,
-            backdrop,
             surface,
             tokens,
             title: opts.title.to_string(),
@@ -985,33 +884,16 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
         let _modal_guard = ActiveModalGuard::register(hwnd);
 
         let _ = SetWindowTextW(hwnd, w!("GlassShell Confirm"));
-        CONFIRM_DLG.with(|c| {
-            if let Some(ref st_ref) = *c.borrow() {
-                if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_pair_rounded(
-                        hwnd,
-                        HWND_TOPMOST,
-                        x_px,
-                        target_y_px + slide_y0,
-                        w_px,
-                        h_px,
-                        rad_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        true,
-                    );
-                } else {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_TOPMOST,
-                        x_px,
-                        target_y_px + slide_y0,
-                        w_px,
-                        h_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
-            }
-        });
+
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x_px,
+            target_y_px + slide_y0,
+            w_px,
+            h_px,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
         fade(hwnd, true);

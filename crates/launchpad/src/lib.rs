@@ -59,9 +59,11 @@ type RawIconData = Option<(u32, u32, Arc<Vec<u8>>)>;
 
 /// Deliberate macOS Launchpad page-switch spring (`0.40–0.44s`, `ζ = 0.93`), silky & bounce-free.
 fn launchpad_page_spring_config(motion: glass_gfx::MotionTokens) -> glass_core::SpringConfig {
-    let response =
-        (LAUNCHPAD_PAGE_SPRING_RESPONSE / motion.intensity.clamp(0.95, 1.05)).clamp(0.40, 0.44);
-    glass_core::SpringConfig::from_response(response, LAUNCHPAD_PAGE_SPRING_DAMPING, 0.001)
+    motion.paced(glass_core::SpringConfig::from_response(
+        LAUNCHPAD_PAGE_SPRING_RESPONSE,
+        LAUNCHPAD_PAGE_SPRING_DAMPING,
+        0.001,
+    ))
 }
 
 /// Clamps outward swipe velocity when released past the first/last page boundary.
@@ -898,7 +900,7 @@ impl LaunchpadState {
         if (y - dy).abs() > 16.0 {
             return None;
         }
-        let spacing = 18.0_f32;
+        let spacing = glass_core::design::PAGE_MARK_STEP;
         let total_w = (pages.saturating_sub(1)) as f32 * spacing;
         let start_x = self.w_dip * 0.5 - total_w * 0.5;
         let rtl = self.lang.is_rtl();
@@ -918,7 +920,7 @@ impl LaunchpadState {
             return None;
         }
         let dy = self.dots_y();
-        let spacing = 18.0_f32;
+        let spacing = glass_core::design::PAGE_MARK_STEP;
         let total_w = (pages.saturating_sub(1)) as f32 * spacing;
         let start_x = self.w_dip * 0.5 - total_w * 0.5;
         let pill_pad_x = 16.0_f32;
@@ -1623,6 +1625,9 @@ impl LaunchpadState {
                 let text_brush: ID2D1Brush = text_b.cast().ok()?;
                 let label_shadow_brush: ID2D1Brush = label_shadow_b.cast().ok()?;
 
+                let page_blur = self
+                    .surface
+                    .push_motion_blur(-self.page_spring.velocity * page_stride_x, 0.0);
                 let plate_alpha = self.plate_alpha.value.clamp(0.0, 1.0);
                 if plate_alpha > 0.01 {
                     let [cx, top] = [self.plate[0].value, self.plate[1].value];
@@ -1895,10 +1900,12 @@ impl LaunchpadState {
                     }
                 }
 
+                drop(page_blur);
+
                 // Soft frosted pagination capsule + spring-interpolated pill dots at the bottom
                 if pages > 1 {
                     let dy = self.dots_y();
-                    let spacing = 18.0_f32;
+                    let spacing = glass_core::design::PAGE_MARK_STEP;
                     let total_w = (pages.saturating_sub(1)) as f32 * spacing;
                     let start_x = self.w_dip * 0.5 - total_w * 0.5;
                     let pill_pad_x = 13.0_f32;
@@ -1914,26 +1921,17 @@ impl LaunchpadState {
                     for p in 0..pages {
                         let draw_p = visual_dot_index(p, pages, rtl);
                         let cx = start_x + draw_p as f32 * spacing;
-                        let raw_focus = (1.0 - (p as f32 - page_pos).abs()).clamp(0.0, 1.0);
-                        // Smooth cubic smoothstep + subtle vertical settle on the active dot pill.
-                        let s = raw_focus * raw_focus * (3.0 - 2.0 * raw_focus);
-                        let half_w = 2.8 + s * 6.0;
-                        let half_h = 2.8 + s * 0.6;
-                        let dot_alpha = 0.34 + s * 0.60;
-                        let _op = GfxSurface::with_brush_opacity(&text_b, dot_alpha);
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: cx - half_w,
-                                    top: dy - half_h,
-                                    right: cx + half_w,
-                                    bottom: dy + half_h,
-                                },
-                                radiusX: half_h,
-                                radiusY: half_h,
-                            },
-                            &text_b,
-                        );
+                        let shown = (1.0 - (p as f32 - page_pos).abs()).max(0.0);
+                        let mark = glass_gfx::StateMark::page(shown, false);
+                        if let Err(e) =
+                            glass_gfx::draw_state_mark(&self.surface, cx, dy, mark, tokens, 1.0)
+                        {
+                            glass_core::logging::log_msg(
+                                glass_core::LogLevel::Warn,
+                                "launchpad",
+                                &format!("Cannot draw page dot: {e}"),
+                            );
+                        }
                     }
                 }
                 Some(())

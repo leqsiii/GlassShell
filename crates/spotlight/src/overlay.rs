@@ -1112,8 +1112,8 @@ impl SpotlightState {
                 }
             }
         }
-        self.render();
         self.animating = still || self.closing;
+        self.render();
     }
 
     fn render(&mut self) {
@@ -1122,23 +1122,26 @@ impl SpotlightState {
         let (slots, visible_h) = compute_row_slots(&self.results);
         let vis_h_px = (visible_h * self.dpi / 96.0).round() as i32;
         let rad_dip = spot_radius_dip(&self.tokens);
+        let rad_px = (rad_dip * self.dpi / 96.0).round() as i32;
+        // Every frame, not only on a new height: the glass has to fade together with the content.
+        if let Some(ref mut cb) = self.comp_blur {
+            if self.tokens.effects.blur_enabled {
+                cb.set_dark(self.tokens.dark);
+                cb.update_pill_opacity(
+                    0.0,
+                    0.0,
+                    self.w_px as f32,
+                    vis_h_px.max(20) as f32,
+                    rad_px as f32,
+                    a,
+                );
+            } else {
+                cb.set_visible(false);
+            }
+        }
         if vis_h_px != self.last_rgn_h_px {
             self.last_rgn_h_px = vis_h_px;
-            let rad_px = (rad_dip * self.dpi / 96.0).round() as i32;
-            if let Some(ref mut cb) = self.comp_blur {
-                if self.tokens.effects.blur_enabled {
-                    cb.set_dark(self.tokens.dark);
-                    cb.update_pill(
-                        0.0,
-                        0.0,
-                        self.w_px as f32,
-                        vis_h_px.max(20) as f32,
-                        rad_px as f32,
-                    );
-                } else {
-                    cb.set_visible(false);
-                }
-            } else if let Some(ref bd) = self.backdrop {
+            if let Some(ref bd) = self.backdrop {
                 let t = self.open_spring.value.clamp(0.0, 1.0);
                 let slide_y =
                     ((1.0 - self.tokens.motion.travel(t)) * -14.0 * self.dpi / 96.0).round() as i32;
@@ -1953,7 +1956,20 @@ impl SpotlightState {
                 }
             }
         }
-        let _ = frame.finish_immediate(&self.surface);
+        // Without an animation no later frame repairs a dropped one: the glass would already have
+        // the new height and the list would still be the old one.
+        let shown = if self.animating {
+            frame.finish_immediate(&self.surface)
+        } else {
+            frame.finish_always_shown(&self.surface)
+        };
+        if let Err(e) = shown {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Warn,
+                "spotlight",
+                &format!("frame not shown: {e}"),
+            );
+        }
     }
 }
 

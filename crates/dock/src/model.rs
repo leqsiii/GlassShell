@@ -62,6 +62,19 @@ impl DockItem {
         self.is_running() && self.windows.iter().all(|w| w.is_minimized)
     }
 
+    /// State the mark under the icon shows: 0 closed, 1 minimized, 2 open, 3 in front.
+    fn mark_level(&self) -> f32 {
+        if !self.is_running() || matches!(self.kind, DockItemKind::MinimizedWindow { .. }) {
+            0.0
+        } else if self.is_active() {
+            3.0
+        } else if self.is_minimized() {
+            1.0
+        } else {
+            2.0
+        }
+    }
+
     pub fn is_separator(&self) -> bool {
         matches!(
             self.kind,
@@ -125,6 +138,11 @@ pub struct DockModel {
     pub preview_visible: bool,
     pub tooltip_alpha: Spring,
     pub tooltip_index: Option<usize>,
+    /// Item id and level (`None`: no sound) shown in place of its tooltip while the pointer
+    /// stays on it.
+    pub volume_note: Option<(String, Option<f32>)>,
+    /// The bar of that read-out, gliding to the new level.
+    pub volume_fill: Spring,
     pub visible_slide: Spring,
     pub hover_envelope: Spring,
     pub cursor_prism: Spring,
@@ -135,6 +153,8 @@ pub struct DockModel {
     pub menu_locked: bool,
     pub is_fullscreen_hidden: bool,
     initial_sync_done: bool,
+    /// Animated `mark_level` by item id; an item that was never open has none.
+    marks: HashMap<String, Spring>,
 }
 
 fn normalize_full_path(path: &str) -> String {
@@ -750,6 +770,8 @@ impl DockModel {
             preview_visible: false,
             tooltip_alpha: Spring::new(0.0, glass_gfx::popover_spring(true)),
             tooltip_index: None,
+            volume_note: None,
+            volume_fill: Spring::new(0.0, glass_gfx::popover_spring(true)),
             visible_slide: Spring::new(0.0, slide_cfg),
             available_width: f32::INFINITY,
             hover_envelope: Spring::new(0.0, glass_gfx::snappy_spring(true)),
@@ -761,6 +783,7 @@ impl DockModel {
             menu_locked: false,
             is_fullscreen_hidden: false,
             initial_sync_done: false,
+            marks: HashMap::new(),
         };
         model.sync_windows(&[]);
         model.initial_sync_done = true;
@@ -1219,12 +1242,40 @@ impl DockModel {
             });
 
         self.items = new_items;
+        let marks_changed = self.sync_marks();
         if let Some(idx) = self.hovered_index {
             if idx >= self.items.len() {
                 self.hovered_index = None;
             }
         }
+        changed || marks_changed
+    }
+
+    /// Points every mark at its item's state. Returns `true` if one has to move.
+    fn sync_marks(&mut self) -> bool {
+        let mut old = std::mem::take(&mut self.marks);
+        let mut changed = false;
+        for item in &self.items {
+            let level = item.mark_level();
+            let mut mark = match old.remove(&item.id) {
+                Some(mark) => mark,
+                None if level == 0.0 => continue,
+                None => Spring::new(0.0, glass_gfx::morph_spring(true)),
+            };
+            if mark.target != level {
+                mark.config = glass_gfx::morph_spring(level > mark.target);
+                mark.set_target(level);
+                changed = true;
+            }
+            self.marks.insert(item.id.clone(), mark);
+        }
         changed
+    }
+
+    /// Mark to draw under `item` now, `None` when there is nothing to see.
+    pub fn mark(&self, item: &DockItem) -> Option<glass_gfx::StateMark> {
+        let level = self.marks.get(&item.id)?.value;
+        (level > 0.01).then(|| glass_gfx::StateMark::at_level(level))
     }
 
     fn make_separator(id: &str) -> DockItem {
@@ -1283,15 +1334,12 @@ impl DockModel {
             .position(|p| pinned_entries_match(p, &entry))
         {
             // Enrich legacy bare `.exe` pins in place when a shortcut supplies AUMID / custom icon.
-            let mut upgraded = false;
             if let Some(existing) = self.config.dock.pinned_apps.get_mut(existing_idx) {
                 if existing.aumid.is_none() && entry.aumid.is_some() {
                     existing.aumid = entry.aumid.clone();
-                    upgraded = true;
                 }
                 if existing.icon_path.is_none() && entry.icon_path.is_some() {
                     existing.icon_path = entry.icon_path.clone();
-                    upgraded = true;
                 }
             }
             if let Some(target_idx) = insert_at {
@@ -1299,14 +1347,8 @@ impl DockModel {
                 if clamped != existing_idx {
                     let moved = self.config.dock.pinned_apps.remove(existing_idx);
                     self.config.dock.pinned_apps.insert(clamped, moved);
-                    #[cfg(not(test))]
-                    let _ = self.config.save();
                     return Some(clamped);
                 }
-            }
-            if upgraded {
-                #[cfg(not(test))]
-                let _ = self.config.save();
             }
             return None;
         }
@@ -1314,8 +1356,6 @@ impl DockModel {
             .map(|i| i.min(self.config.dock.pinned_apps.len()))
             .unwrap_or(self.config.dock.pinned_apps.len());
         self.config.dock.pinned_apps.insert(idx, entry);
-        #[cfg(not(test))]
-        let _ = self.config.save();
         Some(idx)
     }
 
@@ -1344,16 +1384,12 @@ impl DockModel {
             .dock
             .pinned_apps
             .insert(idx, PinnedApp::separator());
-        #[cfg(not(test))]
-        let _ = self.config.save();
     }
 
     pub fn remove_separator(&mut self, pinned_idx: usize) {
         if let Some(p) = self.config.dock.pinned_apps.get(pinned_idx) {
             if p.is_separator() {
                 self.config.dock.pinned_apps.remove(pinned_idx);
-                #[cfg(not(test))]
-                let _ = self.config.save();
             }
         }
     }
@@ -1431,8 +1467,6 @@ impl DockModel {
             .dock
             .pinned_apps
             .retain(|p| p.is_separator() || !pinned_entries_match(p, &probe));
-        #[cfg(not(test))]
-        let _ = self.config.save();
     }
 
     pub fn pinned_index_for_item(&self, item_idx: usize) -> Option<usize> {
@@ -1553,10 +1587,9 @@ impl DockModel {
         let fit = self.fit();
         let base_size = fit.icon_size;
         let max_size = fit.max_icon_size;
-        let anim_cfg = &self.config.animations;
         let motion = glass_gfx::global_motion();
-        let anim_off = !anim_cfg.enabled || !motion.enabled;
-        let reduced = anim_cfg.reduced_motion || motion.reduced_motion;
+        let anim_off = !motion.enabled;
+        let reduced = motion.reduced_motion;
         let eff_max = if reduced {
             base_size + (max_size - base_size) * 0.28
         } else {
@@ -1659,6 +1692,7 @@ impl DockModel {
                     item.bounce_spring.snap(item.bounce_spring.target);
                 } else {
                     let before = item.size_spring.value;
+                    item.size_spring.config = motion.paced(SpringConfig::MACOS_MAGNIFY);
                     let moving = item.size_spring.step(dt);
                     if follow > 0.0 {
                         let size = &mut item.size_spring;
@@ -1675,6 +1709,13 @@ impl DockModel {
                         content_animating = true;
                     }
                 }
+            }
+        }
+        for mark in self.marks.values_mut() {
+            if anim_off || reduced {
+                mark.snap(mark.target);
+            } else if mark.step(dt) {
+                content_animating = true;
             }
         }
         let mut slide_moving = false;
@@ -1758,6 +1799,11 @@ impl DockModel {
         }
 
         self.hovered_index = new_hovered;
+        if self.volume_note.as_ref().is_some_and(|(id, _)| {
+            new_hovered.and_then(|i| self.items.get(i)).map(|i| &i.id) != Some(id)
+        }) {
+            self.volume_note = None;
+        }
         if let Some(idx) = new_hovered {
             if !self.menu_locked {
                 self.tooltip_index = Some(idx);
@@ -1770,6 +1816,11 @@ impl DockModel {
         } else {
             self.tooltip_alpha.config = glass_gfx::popover_spring(false);
             self.tooltip_alpha.set_target(0.0);
+        }
+        if anim_off {
+            self.volume_fill.snap(self.volume_fill.target);
+        } else if self.volume_fill.step(dt) {
+            content_animating = true;
         }
         if anim_off {
             self.tooltip_alpha.snap(self.tooltip_alpha.target);
@@ -3347,5 +3398,48 @@ mod tests {
             ),
             spring_before
         );
+    }
+
+    #[test]
+    fn mark_grows_with_the_window_state_and_shrinks_away_on_close() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "Alpha".into(),
+            path: r"C:\Apps\alpha.exe".into(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        }];
+        let mut model = DockModel::new(cfg);
+        fn settle(model: &mut DockModel) -> Option<glass_gfx::StateMark> {
+            for _ in 0..240 {
+                model.update_and_layout(1.0 / 120.0, 1200.0, 200.0);
+            }
+            let item = model.items.iter().find(|i| i.label == "Alpha").unwrap();
+            model.mark(item)
+        }
+        assert_eq!(settle(&mut model), None);
+
+        let front = test_window(1, "Alpha", r"C:\Apps\alpha.exe", true);
+        let mut open = front.clone();
+        open.is_active = false;
+        let mut minimized = open.clone();
+        minimized.is_minimized = true;
+
+        assert!(model.sync_windows(&[front]));
+        let front = settle(&mut model).unwrap();
+        assert!(model.sync_windows(std::slice::from_ref(&open)));
+        let dot = settle(&mut model).unwrap();
+        // A background window that gets minimized changes nothing but the mark.
+        assert!(model.sync_windows(std::slice::from_ref(&minimized)));
+        assert!(!model.sync_windows(&[minimized]));
+        let small = settle(&mut model).unwrap();
+
+        assert!(front.half_w > front.half_h && front.accent == 1.0);
+        assert!(dot.half_w == dot.half_h && dot.accent == 0.0);
+        assert!(small.half_w < dot.half_w && small.alpha < dot.alpha);
+
+        assert!(model.sync_windows(&[]));
+        assert_eq!(settle(&mut model), None);
     }
 }

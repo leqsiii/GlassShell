@@ -1,3 +1,4 @@
+pub mod atomic_file;
 pub mod backup;
 pub mod battery_history;
 pub mod cache;
@@ -41,8 +42,9 @@ pub use config::{
     resolve_dock_monitor_index, resolve_topbar_primary_index, topbar_effective_width,
     topbar_split_screens, topbar_usable_rect, topbar_uses_secondary_monitors, topbar_zone_mask,
     AnimationConfig, AppConfig, BackupConfig, BatteryConfig, BatteryDisplayMode, BeatRimIntensity,
-    ChromaticEdgeMode, ConfigChangeSet, ControlCenterAppTile, ControlCenterConfig, CornerPreset,
-    DockConfig, DockGlintStyle, DockMonitorMode, GeneralConfig, GlassIslandConfig, GlassIslandMode,
+    ChromaticEdgeMode, ClockDateStyle, ConfigChangeSet, ControlCenterAppTile, ControlCenterConfig,
+    CornerPreset, DockConfig, DockGlintStyle, DockMonitorMode, GeneralConfig, GlassIslandConfig,
+    GlassIslandMode,
     GlassPreset, IslandScreen, LogLevel, LyricsPrefs, MediaConfig, MemoryBudget, MigrationReport,
     NotificationBannerPosition, NotificationConfig, PerformanceConfig, PerformanceProfile,
     PinnedApp, PowerToolsConfig, PrivacyConfig, SavedWeatherCity, SplitCenter, StartMenuConfig,
@@ -55,17 +57,16 @@ pub use config::{
     TOPBAR_USABLE_WIDTH_MIN, WALLPAPER_SLIDESHOW_INTERVALS,
 };
 pub use design::{
-    adaptive_is_dark, adaptive_popover_alpha, classify_device, concentric_radius,
-    corner_preset_multiplier, icon_tile, modal_scrim_rgba, wcag_contrast_ratio,
-    wcag_relative_luminance, AccentPalette, BackdropLuma, DeviceClass, SemanticBadgeTone,
-    SolidWindowGreys, SurfaceRole, WindowLayer, CURSOR_LIGHT_ALPHA, CURSOR_LIGHT_REACH_DIP,
-    DARK_BASE_RGB, DOCK_CAPSULE_HALF_H, DOCK_CAPSULE_HALF_W, DOCK_DOT_R, DOCK_GLOW_DARK,
-    DOCK_GLOW_LIGHT, DOCK_MARK_ALPHA, DOCK_MARK_KEYLINE, DOCK_MARK_KEYLINE_ALPHA, DOCK_RING_STROKE,
-    DOCK_SEPARATOR_LIGHT_ALPHA, DOCK_SEPARATOR_SHADE_ALPHA, FLIPPED_DARK_ALPHA,
-    FLIP_TO_DARK_ZONE_BELOW, FROST_LIGHT_ALPHA, FROST_LIGHT_HOVER_ALPHA, HAIRLINE_DARK_ALPHA,
-    HAIRLINE_LIGHT_ALPHA, LIGHT_BASE_RGB, LIGHT_INK_RGB, PREVIEW_WALLPAPER_DARK,
-    PREVIEW_WALLPAPER_LIGHT, ROSE_PINK_RGB, R_CAPSULE, R_COMPACT, R_HERO, R_KEYCAP, R_POPOVER,
-    R_WIDGET, R_WINDOW, SOLID_WINDOW_DARK, SOLID_WINDOW_LIGHT, SPLIT_DARK_ALPHA, SPLIT_LIGHT_ALPHA,
+    adaptive_is_dark, adaptive_popover_alpha, concentric_radius, corner_preset_multiplier,
+    icon_tile, modal_scrim_rgba, wcag_contrast_ratio, wcag_relative_luminance, AccentPalette,
+    BackdropLuma, SemanticBadgeTone, SolidWindowGreys, SurfaceRole, CURSOR_LIGHT_ALPHA,
+    CURSOR_LIGHT_REACH_DIP, DARK_BASE_RGB, DOCK_SEPARATOR_LIGHT_ALPHA, DOCK_SEPARATOR_SHADE_ALPHA,
+    FLIPPED_DARK_ALPHA, FLIP_TO_DARK_ZONE_BELOW, FROST_LIGHT_ALPHA, FROST_LIGHT_HOVER_ALPHA,
+    HAIRLINE_DARK_ALPHA, HAIRLINE_LIGHT_ALPHA, LIGHT_BASE_RGB, LIGHT_INK_RGB,
+    PREVIEW_WALLPAPER_DARK, PREVIEW_WALLPAPER_LIGHT, ROSE_PINK_RGB, R_CAPSULE, R_COMPACT, R_HERO,
+    R_KEYCAP, R_POPOVER, R_WIDGET, R_WINDOW, SOLID_WINDOW_DARK, SOLID_WINDOW_LIGHT,
+    SPLIT_DARK_ALPHA, SPLIT_LIGHT_ALPHA, STATE_MARK_ALPHA, STATE_MARK_KEYLINE,
+    STATE_MARK_KEYLINE_ALPHA, STATE_MARK_MIN_ALPHA, STATE_MARK_MIN_R, STATE_MARK_SCALE,
     TOOLTIP_ALPHA_DARK, TOOLTIP_ALPHA_LIGHT, T_BODY, T_CAPTION, T_DISPLAY, T_PAGE, T_SECONDARY,
     T_TITLE,
 };
@@ -82,7 +83,10 @@ pub use meta::{
 };
 pub use pods::{low_battery_due, probe_cadence, ProbeCadence, ProbeContext, PODS_SCAN_WINDOW};
 pub use pods::{DeviceGlyph, PartBattery, PodsBattery, LOW_BATTERY_PCT};
-pub use preset::{apply_first_run_preset, DeviceKind, DevicePresetInput, FirstRunPresetSelection};
+pub use preset::{
+    apply_first_run_preset, new_user_config, new_user_modules, DeviceKind, DevicePresetInput,
+    FirstRunPresetSelection,
+};
 pub use semver::SemVer;
 pub use spaces::{
     default_space_templates, SpaceGridPreset, SpaceGridTemplate, SpaceProfile, SpaceWindowSlot,

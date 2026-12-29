@@ -1,7 +1,8 @@
 //! Time-synced song lyrics: the answer of lrclib.net and what of it is on screen at a moment.
 //!
 //! A song comes either with a time per line (`syncedLyrics`, the LRC format) or, for many, with
-//! a time per word too (`lyricsfile`, a small YAML document).
+//! a time per word too (`lyricsfile`, a small YAML document). lrcmux.dev, asked when lrclib.net
+//! has nothing, answers with a `lyricsfile` alone.
 
 use crate::json::{parse_json, JsonValue};
 
@@ -143,6 +144,8 @@ pub fn parse_lyricsfile(source: &str) -> Vec<LyricLine> {
     let mut raw: Vec<RawLine> = Vec::new();
     let mut inside = false;
     let mut words_full = false;
+    // How far the list of lines is indented: 0 at lrclib.net, 4 at lrcmux.dev.
+    let mut list_indent = None;
     for row in source.lines() {
         let body = row.trim_start();
         if body.is_empty() {
@@ -157,6 +160,7 @@ pub fn parse_lyricsfile(source: &str) -> Vec<LyricLine> {
             continue;
         }
         let item = body.strip_prefix("- ");
+        let indent = indent.saturating_sub(*list_indent.get_or_insert(indent));
         let Some((key, value)) = item.unwrap_or(body).split_once(':') else {
             continue;
         };
@@ -237,6 +241,23 @@ pub fn has_word_times(lines: &[LyricLine]) -> bool {
 /// The lyrics of one `/api/get` answer; empty when the song has only plain text or none.
 pub fn synced_lyrics_of(json: &str) -> Result<Vec<LyricLine>, String> {
     Ok(lyrics_of(&parse_json(json)?))
+}
+
+/// The lyrics of a bare `lyricsfile` when it is of a song this long. The server also answers with
+/// another version of the song, whose lines come at other times.
+pub fn lyricsfile_for(source: &str, duration_secs: u32) -> Vec<LyricLine> {
+    let length = source
+        .lines()
+        .take_while(|row| row.trim_end() != "lines:")
+        .find_map(|row| row.trim().strip_prefix("duration_ms:"))
+        .and_then(|ms| ms.trim().parse::<f64>().ok());
+    let fits = length
+        .is_some_and(|ms| (ms / 1000.0 - f64::from(duration_secs)).abs() <= DURATION_SLACK_SECS);
+    if fits {
+        parse_lyricsfile(source)
+    } else {
+        Vec::new()
+    }
 }
 
 /// Whether `other` times the same recording as `trusted`: nearly every line starts with it.
@@ -428,6 +449,24 @@ mod tests {
             ]
         );
         assert_eq!((lines[1].ms, lines[2].ms), (2000, 9000));
+    }
+
+    #[test]
+    fn an_indented_lyricsfile_reads_the_same_and_only_for_its_own_length() {
+        let mut nested = String::from("metadata:\n    duration_ms: 179000\n");
+        let lines = FILE.split_once("lines:\n").unwrap().1;
+        let lines = lines.split_once("plain:").unwrap().0;
+        nested += "lines:\n";
+        for row in lines.lines() {
+            // Lines 4 deep, their keys 6, words 8 and the keys of a word 10.
+            let indent = row.len() - row.trim_start().len();
+            let word = indent == 4 || row.starts_with("  - ");
+            let pad = if word { 6 } else { 4 };
+            nested += &format!("{}{row}\n", " ".repeat(pad));
+        }
+        assert_eq!(lyricsfile_for(&nested, 180), parse_lyricsfile(FILE));
+        assert!(lyricsfile_for(&nested, 240).is_empty());
+        assert!(lyricsfile_for(FILE, 180).is_empty(), "no length to compare");
     }
 
     #[test]

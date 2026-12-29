@@ -1,13 +1,11 @@
 use glass_core::diagnostics::export_diagnostics_zip;
 use glass_core::meta::{build_bug_report_url, GITHUB_DISCUSSIONS_URL, GITHUB_FEATURE_REQUEST_URL};
-use glass_core::{paths, AppConfig, SurfaceRole, ThemeConfig, UiLang, R_WINDOW};
+use glass_core::{paths, AppConfig, ThemeConfig, UiLang};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_from_rgba, color_with_alpha, dpi_from_wm_dpichanged,
-    draw_button, draw_specular_rim, draw_traffic_lights, draw_vec_desktop, draw_vec_laptop,
-    force_foreground_window, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard,
-    ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign, TrafficLightKind,
-    HAIRLINE_DARK, HAIRLINE_LIGHT,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_button,
+    draw_dialog_frame, draw_traffic_lights, draw_vec_desktop, draw_vec_laptop,
+    force_foreground_window, monitor_from_cursor, ActiveModalGuard, ButtonVariant, ControlState,
+    DesignTokens, FontWeight, GfxSurface, PopupAlignX, PopupAlignY, TextAlign, TrafficLightKind,
 };
 use glass_win_shell::{
     copy_text_to_clipboard, get_detailed_spec_report, get_system_specs, is_autostart_enabled,
@@ -17,7 +15,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
@@ -29,12 +27,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos,
-    ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN,
-    WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, LoadIconW, RegisterClassExW,
+    SendMessageW, SetWindowPos, ShowWindow, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_NCLBUTTONDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
 
@@ -58,8 +55,6 @@ struct MeasuredRow {
 }
 
 struct AboutState {
-    win11_blur: Option<RoundedBlurBackdrop>,
-    backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
     specs: SystemSpecs,
     rows: Vec<MeasuredRow>,
@@ -323,10 +318,7 @@ impl AboutState {
         let w = self.w;
         let h = self.h;
 
-        let density = ((tokens.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
-        let pane_rgba = SurfaceRole::ReadingPane.base_rgba(d, tokens.glass_preset, density);
-        let bg_c = color_from_rgba(pane_rgba, Some(pane_rgba[3]));
-        let hair_c = if d { HAIRLINE_DARK } else { HAIRLINE_LIGHT };
+        let hair_c = tokens.hairline_divider;
         let title_c = tokens.text;
         let muted_c = tokens.muted;
         let label_c = tokens.text_secondary;
@@ -338,7 +330,6 @@ impl AboutState {
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
             if let (
-                Ok(bg_b),
                 Ok(sep_b),
                 Ok(title_b),
                 Ok(muted_b),
@@ -350,7 +341,6 @@ impl AboutState {
                 Ok(val_font),
                 Ok(sub_val_font),
             ) = (
-                self.surface.get_or_create_brush(bg_c),
                 self.surface.get_or_create_brush(hair_c),
                 self.surface.get_or_create_brush(title_c),
                 self.surface.get_or_create_brush(muted_c),
@@ -387,20 +377,7 @@ impl AboutState {
                     rtl,
                 ),
             ) {
-                let outer_r = D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: w - 0.5,
-                    bottom: h - 0.5,
-                };
-                let win_r = tokens.radii.window.clamp(6.0, R_WINDOW + 8.0);
-                let outer = D2D1_ROUNDED_RECT {
-                    rect: outer_r,
-                    radiusX: win_r,
-                    radiusY: win_r,
-                };
-                ctx.FillRoundedRectangle(&outer, &bg_b);
-                draw_specular_rim(&self.surface, outer_r, win_r, tokens, 0.92);
+                draw_dialog_frame(&self.surface, w, h, tokens, 1.0);
 
                 // Fixed-Utility macOS traffic lights (1 red + 2 dimmed glass dots)
                 let tl_origin = if rtl {
@@ -867,7 +844,7 @@ impl AboutState {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         ABOUT_ST.with(|c| {
@@ -875,8 +852,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(glass_gfx::DialogLayers {
                     surface: Some(&mut s.surface),
-                    blur: s.win11_blur.as_mut(),
-                    win10: s.backdrop.as_ref(),
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -1028,41 +1003,17 @@ unsafe fn about_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                             st.dpi = new_dpi;
                             let w_px = (st.w * new_dpi / 96.0).round().max(1.0) as i32;
                             let h_px = (st.h * new_dpi / 96.0).round().max(1.0) as i32;
-                            let rad_px = (st.tokens.radius_window * new_dpi / 96.0).round() as i32;
-                            if let Some(ref bd) = st.backdrop {
-                                bd.sync_pair_rounded(
-                                    hwnd,
-                                    HWND_TOPMOST,
-                                    r.left,
-                                    r.top,
-                                    w_px,
-                                    h_px,
-                                    rad_px,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                    st.tokens.effects.blur_enabled,
-                                );
-                            } else {
-                                let _ = SetWindowPos(
-                                    hwnd,
-                                    HWND::default(),
-                                    r.left,
-                                    r.top,
-                                    w_px,
-                                    h_px,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                );
-                            }
-                            if let Some(ref mut cb) = st.win11_blur {
-                                let win_r = st.tokens.radii.window.clamp(6.0, R_WINDOW + 8.0);
-                                cb.set_window_dark(st.tokens.dark);
-                                cb.update_pill(
-                                    0.0,
-                                    0.0,
-                                    w_px as f32,
-                                    h_px as f32,
-                                    win_r * new_dpi / 96.0,
-                                );
-                            }
+
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND::default(),
+                                r.left,
+                                r.top,
+                                w_px,
+                                h_px,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+
                             let _ = st.surface.resize(w_px as u32, h_px as u32, new_dpi);
                             st.render();
                         }
@@ -1183,27 +1134,6 @@ unsafe fn about_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             }
             LRESULT(0)
         }
-        WM_WINDOWPOSCHANGED => {
-            ABOUT_ST.with(|cell| {
-                if let Ok(guard) = cell.try_borrow() {
-                    if let Some(st) = guard.as_ref() {
-                        if let Some(ref bd) = st.backdrop {
-                            let mut rc = RECT::default();
-                            if GetWindowRect(hwnd, &mut rc).is_ok() {
-                                bd.move_behind(
-                                    hwnd,
-                                    rc.left,
-                                    rc.top,
-                                    rc.right - rc.left,
-                                    rc.bottom - rc.top,
-                                );
-                            }
-                        }
-                    }
-                }
-            });
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
         WM_CLOSE | WM_DESTROY => {
             ABOUT_ST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -1229,8 +1159,7 @@ pub fn show_about_window(dark_mode: bool, lang: UiLang) {
 
 /// Shows the native "About This PC" modal card styled with [`ThemeConfig`] design tokens.
 pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
-    let tokens = DesignTokens::from_theme(theme);
-    let dark_mode = tokens.dark;
+    let tokens = DesignTokens::solid_window(theme);
     if ABOUT_OPEN.swap(true, Ordering::SeqCst) {
         let existing = ABOUT_HWND.load(Ordering::SeqCst);
         if existing != 0 {
@@ -1293,26 +1222,6 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         let mon = monitor_from_cursor();
         let dpi = glass_gfx::fit_dpi(mon.dpi, w_dip, 520.0, mon.work_rect);
         let w_px = (w_dip * dpi / 96.0).round() as i32;
-        let mut win11_blur = None;
-        let mut backdrop = None;
-        if tokens.effects.blur_enabled {
-            match os_backdrop_tier() {
-                OsBackdropTier::Win11RoundedBlur => {
-                    if let Ok(mut b) =
-                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::ReadingPane.blur_dip())
-                    {
-                        let win_r = tokens.radii.window.clamp(6.0, R_WINDOW + 8.0);
-                        b.set_window_dark(tokens.dark);
-                        b.update_pill(0.0, 0.0, w_px as f32, 520.0, win_r * dpi / 96.0);
-                        win11_blur = Some(b);
-                    }
-                }
-                OsBackdropTier::Win10ClippedGlass => {
-                    backdrop = GlassBackdropWindow::new_with_blur(dark_mode, true);
-                }
-                OsBackdropTier::BasicFallback => {}
-            }
-        }
 
         glass_gfx::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, 520, dpi) else {
@@ -1322,8 +1231,6 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         };
 
         let mut st = AboutState {
-            win11_blur,
-            backdrop,
             surface,
             specs,
             rows: Vec::new(),
@@ -1370,27 +1277,8 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
             PopupAlignY::UpperFraction(0.42),
         );
 
-        let win_r = st.tokens.radii.window.clamp(6.0, R_WINDOW + 8.0);
-        let rad_px = (win_r * dpi / 96.0).round() as i32;
-        if let Some(ref mut cb) = st.win11_blur {
-            cb.set_window_dark(st.tokens.dark);
-            cb.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px as f32);
-        }
-        if let Some(ref bd) = st.backdrop {
-            bd.sync_pair_rounded(
-                hwnd,
-                HWND_TOPMOST,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
-                rad_px,
-                SWP_SHOWWINDOW,
-                st.tokens.effects.blur_enabled,
-            );
-        } else {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
-        }
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+
         st.render();
         ABOUT_ST.with(|c| *c.borrow_mut() = Some(st));
 
@@ -1399,28 +1287,19 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         force_foreground_window(hwnd);
         fade(hwnd, true);
 
-        let mut msg = MSG::default();
-        loop {
-            let closed = ABOUT_ST.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.closed))
-                    .unwrap_or(true)
-            });
-            if closed {
-                break;
-            }
-            let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 == 0 {
-                PostQuitMessage(msg.wParam.0 as i32);
-                break;
-            }
-            if ret.0 < 0 {
-                break;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        // The Dock and the bar go on moving behind this window.
+        glass_gfx::run_modal_frame_loop(
+            || {
+                let closed = ABOUT_ST.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| s.closed))
+                        .unwrap_or(true)
+                });
+                (closed, false)
+            },
+            || false,
+        );
 
         fade(hwnd, false);
         ABOUT_ST.with(|c| {

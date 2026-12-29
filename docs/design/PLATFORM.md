@@ -12,7 +12,7 @@ Single process-wide `ID3D11Device` + `ID2D1Device` + `IDCompositionDevice` share
 |---|---|---|---|
 | **Tier 1 · Windows 11 23H2/24H2+** | `build >= 22631` (incl. `25H2`/`26H2`+) | **`RoundedBlurBackdrop`** via `DirectComposition` (hardware blur clipped cleanly to concentric rounded geometry, zero jagged corners/halos) | Full `Off / Subtle / Prism` (D3D11 HLSL edge shader: `Planned`, not implemented), `60-360 Hz` VSync springs |
 | **Tier 2 · Windows 10 1809+ (→ Win11 22H2)** | `build >= 17763 && < 22631` | **Clipped Glass Fallback**: rounded geometry clip + safe composition blur/acrylic where stable or high-craft translucent `#1A1A1C`/`#F5F6F8` frost (zero opaque black corner artifacts!) | Full D2D `Off / Subtle / Prism` rim, `60-360 Hz` VSync springs |
-| **Tier 3 · WARP / Battery Saver / High Contrast** | `Reduce Blur on Battery Saver` / WARP / `SPI_GETHIGHCONTRAST` | Lightweight frosted/solid surface honoring Windows High Contrast palette | Degrades `Prism` HLSL → D2D `Subtle` or `Off`; smooth non-stuttering motion |
+| **Tier 3 · WARP / Battery Saver / High Contrast** | Energy saver of Windows / WARP / `SPI_GETHIGHCONTRAST` | Lightweight frosted/solid surface honoring Windows High Contrast palette | Degrades `Prism` HLSL → D2D `Subtle` or `Off`; smooth non-stuttering motion |
 
 ---
 
@@ -22,9 +22,9 @@ Evaluated once on startup and updated strictly on `WM_DEVICECHANGE`, `WM_DISPLAY
 | Device Class | Detection Rule | Automatic UX / Default Adaptation |
 |---|---|---|
 | **Desktop PC** | No system battery (`BatteryFlag & 128 != 0`) | Hide `Battery Indicator` in `Welcome` & `Top Bar`; hide `[🔋]` in `Control Center` footer; hide battery-only sliders in `Battery & Power` (show `Power Mode` + `Keep Awake` only) |
-| **Laptop** | Battery present, display `> 9"` | Show `Battery`, `Wi-Fi`, `Bluetooth`; enable `Reduce Blur on Battery Saver`; expose `Touchpad haptics` **only** if Precision Haptic Touchpad detected |
+| **Laptop** | Battery present, display `> 9"` | Show `Battery`, `Wi-Fi`, `Bluetooth`; blur goes off by itself with the energy saver; expose `Touchpad haptics` **only** if Precision Haptic Touchpad detected |
 | **Handheld / Touch (`≤ 9"`)** | Battery + compact screen `<= 9"` + touch digitizer | Default `UI Density = Spacious` (`>= 40 DIP` hit targets), wider Dock spacing (`12 DIP`), quick `On-screen keyboard` access in Accessibility |
-| **Low-End / Legacy** | `< 8 GB RAM`, `<= 4` logical threads, or WARP | Default `Low Resource` profile (`Chromatic Edge = Off`, lighter blur, cache `<= 8 MB`, target `< 25 MB` idle RAM) |
+| **Low-End / Legacy** | `<= 6 GB RAM`, `<= 2` logical threads, or WARP | `PerformanceProfile::LowResource`, picked at startup (blur off until it is turned on in Settings, no live previews, `Chromatic Edge = Off`, lighter blur, cache `<= 8 MB`, target `< 25 MB` idle RAM) |
 | **Ethernet-Only / No BT** | Missing Wi-Fi or Bluetooth adapter | Swap `Wi-Fi` tile/indicator dynamically to **`Ethernet / Network`** (`Connected · 1 Gbps`); cleanly hide `Bluetooth` tile/indicator instead of showing a dead toggle |
 | **Multi-Monitor** | `count(HMONITOR) > 1` | `Per-Monitor DPI v2` (`100-200%`), independent per-monitor `Chameleon Top Bar`, per-monitor `Game Silence` (secondary stays live!), multi-display `Brightness [🖥 >]` (internal + DDC/CI externals), `L4` overlays open on cursor's active monitor |
 
@@ -59,7 +59,7 @@ Measured numbers and limits: [`../PROJECT_CANON.md`](../PROJECT_CANON.md) sectio
 | **Always-Resident (L1 + L2)** | `~10-14 MB` | Only `Top Bar`, `Dock`, active `Island`, visible `Widgets` |
 | **Lazy Eviction (L3 / L4 / L5)** | **`0 MB` idle** | The window, its swap chain and thumbnails exist only while it is open |
 | **Shared Brushes, Fonts & Shaders** | `~2-3 MB` | Cached `IDWriteTextFormat`, stop collections, `< 64 KB` Color Editor S/V bitmap, `< 4 KB` HLSL bevel |
-| **Bounded Icon / Art Caches** | `<= 4-16 MB` (`Balanced`) | LRU icons (`32-64px`) + single `128×128px` album art (`64 KB`); `High Quality` allows up to `64 MB` |
+| **Bounded Icon / Art Caches** | `<= 4-16 MB` (`Balanced`) | LRU icons (`32-64px`) + single `128×128px` album art (`64 KB`); `HighQuality` (picked at `>= 8` threads and 16 GB RAM) allows up to `64 MB` |
 | **Rust Runtime & Event Loops** | `~4-6 MB` | Zero Electron/WebView2, zero polling threads |
 | **TOTAL IDLE WORKING SET** | **target `40-60 MB`, hard cap `<= 100 MB`** | **Strict `0% idle CPU`** |
 ---

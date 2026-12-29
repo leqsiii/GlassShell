@@ -9,7 +9,7 @@ use windows::Media::Audio::{
     SetDefaultSpatialAudioFormatStatus, SpatialAudioDeviceConfiguration, SpatialAudioFormatSubtype,
 };
 use windows::Media::Devices::{AudioDeviceRole, MediaDevice};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
@@ -30,6 +30,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppAudioSession {
@@ -675,6 +676,40 @@ pub fn set_app_audio_volume(app_key: &str, volume: f32) {
             let _ = vol_iface.SetMute(false, std::ptr::null());
         }
     });
+}
+
+/// Whether the mixer entry belongs to the app that owns these processes or executables.
+fn session_belongs_to(session: &AppAudioSession, pids: &[u32], exe_paths: &[String]) -> bool {
+    !session.is_system_sounds
+        && (session.pids.iter().any(|pid| pids.contains(pid))
+            || exe_paths
+                .iter()
+                .any(|path| path.eq_ignore_ascii_case(&session.exe_path)))
+}
+
+/// Moves the volume of one app by `delta` and returns the new level, `None` if it has no audio
+/// session. Enumerates every session: call it off the UI thread.
+pub fn step_app_audio_volume(hwnds: &[isize], exe_paths: &[String], delta: f32) -> Option<f32> {
+    let pids: Vec<u32> = hwnds
+        .iter()
+        .filter_map(|&hwnd| {
+            let mut pid = 0;
+            // SAFETY: a stale handle only leaves `pid` at zero.
+            unsafe {
+                GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid));
+            }
+            (pid != 0).then_some(pid)
+        })
+        .collect();
+    let matched: Vec<AppAudioSession> = list_app_audio_sessions()
+        .into_iter()
+        .filter(|s| session_belongs_to(s, &pids, exe_paths))
+        .collect();
+    let level = (matched.first()?.volume + delta).clamp(0.0, 1.0);
+    for session in &matched {
+        set_app_audio_volume(&session.key, level);
+    }
+    Some(level)
 }
 
 /// Toggles/sets mute state on all Core Audio sessions matching `app_key`.
@@ -2152,5 +2187,35 @@ mod tests {
         // Non-mutating live COM/WinRT factory probe on this host must never panic, leak, or AV.
         let _supported = is_per_app_audio_routing_supported();
         let _cur = get_pid_audio_output_device(std::process::id());
+    }
+}
+
+#[cfg(test)]
+mod belongs_tests {
+    use super::*;
+
+    #[test]
+    fn a_session_belongs_to_its_app_by_process_or_path() {
+        let session = AppAudioSession {
+            key: "k".into(),
+            name: "Player".into(),
+            exe_path: r"C:\Apps\Player.exe".into(),
+            volume: 0.5,
+            muted: false,
+            is_active: true,
+            peak: 0.0,
+            is_system_sounds: false,
+            pids: vec![7],
+            routed_device_id: None,
+        };
+        let path = [r"c:\apps\player.EXE".to_string()];
+        assert!(session_belongs_to(&session, &[7], &[]));
+        assert!(session_belongs_to(&session, &[], &path));
+        assert!(!session_belongs_to(&session, &[8], &[]));
+        let system = AppAudioSession {
+            is_system_sounds: true,
+            ..session
+        };
+        assert!(!session_belongs_to(&system, &[7], &path));
     }
 }

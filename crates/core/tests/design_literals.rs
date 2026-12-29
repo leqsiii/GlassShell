@@ -22,12 +22,12 @@ const CEILINGS: &[(&str, [usize; 5])] = &[
     ("app", [0, 0, 0, 0, 0]),
     ("core", [0, 0, 0, 0, 0]),
     ("dock", [7, 0, 8, 0, 0]),
-    ("gfx", [127, 0, 42, 3, 0]),
+    ("gfx", [120, 0, 42, 0, 0]),
     ("launchpad", [5, 0, 1, 0, 0]),
-    ("powertools", [25, 0, 8, 0, 0]),
+    ("powertools", [24, 0, 8, 0, 0]),
     ("settings_ui", [9, 0, 11, 0, 0]),
     ("spotlight", [3, 0, 0, 0, 0]),
-    ("topbar", [172, 0, 98, 0, 0]),
+    ("topbar", [152, 0, 94, 0, 0]),
     ("widgets", [71, 0, 19, 2, 0]),
     ("win_shell", [0, 0, 0, 0, 0]),
 ];
@@ -83,8 +83,8 @@ fn measure(name: &str) -> [usize; 5] {
         }
         let src = read(&file);
         let code = without_tests(&src);
-        found[0] += count_literals(&src, "D2D1_COLOR_F", "r:");
-        found[1] += count_literals(&src, "SpringConfig", "stiffness:");
+        found[0] += count_literals(code, "D2D1_COLOR_F", "r:");
+        found[1] += count_literals(code, "SpringConfig", "stiffness:");
         found[2] += count_numbers(code, "radiusX:");
         found[3] += count_numbers(code, "create_font(") + count_numbers(code, "create_font_ex(");
         found[4] += count_double_alpha(code);

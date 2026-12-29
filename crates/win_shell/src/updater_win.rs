@@ -12,13 +12,14 @@ use glass_core::updater::{
     constant_time_hex_eq, decode_base64_strict, is_official_repo, latest_manifest_url,
     parse_github_releases_json, parse_release_manifest, parse_sha256sums, record_update_history,
     record_update_history_at, release_from_manifest, releases_api_url, select_best_release,
-    validate_asset_filename, verify_manifest_for_asset, ReleaseAsset, ReleaseInfo,
-    UpdateCheckResult,
+    validate_asset_filename, verify_manifest_for_asset, ReleaseAsset, ReleaseInfo, ReleaseManifest,
+    UpdateCheckResult, UPDATE_FAILED, UPDATE_PENDING,
 };
 use glass_core::zip_store::{read_zip_archive, validate_zip_archive_for_extraction};
 use glass_core::{AppConfig, LogLevel, UpdateChannel, UpdateConfig};
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -40,6 +41,7 @@ use windows::Win32::Security::Cryptography::{
     BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_FLAGS, BCRYPT_HASH_HANDLE, BCRYPT_KEY_HANDLE,
     BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM,
 };
+use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::Win32::System::Threading::{
     OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_SYNCHRONIZE,
 };
@@ -710,6 +712,8 @@ pub struct StagedUpdate {
     pub rollback_dir: PathBuf,
     pub sha256_verified: bool,
     pub manifest_signature_verified: bool,
+    /// What the executable of the package must be, from the manifest that vouches for the package.
+    pub exe_sha256: String,
 }
 
 /// Extracts a ZIP archive into `dest_dir` with 3-tier fallback:
@@ -793,6 +797,50 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<&'static s
     Err("Failed to extract portable update archive using tar.exe, PowerShell Expand-Archive, or internal reader".to_string())
 }
 
+/// SHA-256 of the executable inside the package, as the manifest lists it.
+fn manifest_exe_hash(manifest: &ReleaseManifest) -> Option<String> {
+    manifest
+        .assets
+        .iter()
+        .find(|a| {
+            a.name.eq_ignore_ascii_case(APP_EXE_NAME)
+                && a.architecture.eq_ignore_ascii_case(PORTABLE_ARCH)
+        })
+        .map(|a| a.sha256.clone())
+}
+
+/// An empty folder. What an earlier update has left there must not get into this one.
+fn create_empty_dir(dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("Cannot clear {}: {e}", dir.display()));
+        }
+        _ => {}
+    }
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))
+}
+
+/// Runs `start` only if `exe` is the expected file. Nobody can change or replace it in between.
+fn with_verified_exe<T>(
+    exe: &Path,
+    expected_hash: &str,
+    start: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(exe)
+        .map_err(|e| format!("Cannot open {}: {e}", exe.display()))?;
+    if !constant_time_hex_eq(&sha256_file(exe)?, expected_hash) {
+        return Err(format!("Staged {APP_EXE_NAME} is not the released file"));
+    }
+    start()
+}
+
+/// `(hash checked, signature checked, hash of the executable)`.
 fn verify_staged_package_integrity(
     zip_path: &Path,
     release: &ReleaseInfo,
@@ -800,7 +848,7 @@ fn verify_staged_package_integrity(
     cfg: &UpdateConfig,
     pubkey_b64: &str,
     fetch_text: &mut impl FnMut(&str) -> Result<String, String>,
-) -> Result<(bool, bool), String> {
+) -> Result<(bool, bool, Option<String>), String> {
     let actual_size = fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
     let trimmed_key = pubkey_b64.trim();
 
@@ -828,7 +876,9 @@ fn verify_staged_package_integrity(
         if !constant_time_hex_eq(&actual_hash, &expected_hash) {
             return Err("Signed manifest SHA-256 mismatch; download rejected.".to_string());
         }
-        return Ok((true, true));
+        let exe_hash = manifest_exe_hash(&manifest)
+            .ok_or_else(|| format!("Signed manifest does not list {APP_EXE_NAME}"))?;
+        return Ok((true, true, Some(exe_hash)));
     }
 
     if let Some(m_asset) = &release.manifest_asset {
@@ -845,7 +895,7 @@ fn verify_staged_package_integrity(
         if !constant_time_hex_eq(&actual_hash, &expected_hash) {
             return Err("Manifest SHA-256 verification failed; download rejected.".to_string());
         }
-        return Ok((true, false));
+        return Ok((true, false, manifest_exe_hash(&manifest)));
     }
 
     if let Some(sum_asset) = &release.checksums_asset {
@@ -856,7 +906,7 @@ fn verify_staged_package_integrity(
         if !constant_time_hex_eq(&actual_hash, &expected_hash) {
             return Err("SHA-256 checksum verification failed; download rejected.".to_string());
         }
-        return Ok((true, false));
+        return Ok((true, false, parse_sha256sums(&sums_txt, APP_EXE_NAME)));
     }
 
     if is_official_repo(cfg) {
@@ -866,7 +916,7 @@ fn verify_staged_package_integrity(
         );
     }
 
-    Ok((false, false))
+    Ok((false, false, None))
 }
 
 pub fn stage_portable_update(
@@ -880,7 +930,7 @@ pub fn stage_portable_update(
     let asset = release
         .portable_asset
         .as_ref()
-        .ok_or_else(|| "Release contains no compatible Windows-x64 Portable ZIP".to_string())?;
+        .ok_or_else(|| format!("Release contains no compatible {PORTABLE_ARCH} Portable ZIP"))?;
     let safe_asset_name = validate_asset_filename(&asset.name)?;
 
     let exe_dir = paths::current_paths().exe_dir;
@@ -894,8 +944,7 @@ pub fn stage_portable_update(
     let updates_root = paths::updates_dir();
     let staged_dir = updates_root.join("staging");
     let rollback_dir = updates_root.join("rollback");
-    let _ = fs::remove_dir_all(&staged_dir);
-    fs::create_dir_all(&staged_dir).map_err(|e| e.to_string())?;
+    create_empty_dir(&staged_dir)?;
 
     let zip_path = updates_root.join(safe_asset_name);
     download_file_https(
@@ -906,29 +955,26 @@ pub fn stage_portable_update(
         &mut on_progress,
     )?;
 
-    let (sha256_verified, manifest_signature_verified) = match verify_staged_package_integrity(
-        &zip_path,
-        release,
-        asset,
-        &cfg.updates,
-        RELEASE_SIGNING_PUBLIC_KEY_B64,
-        &mut |u| fetch_text_https(u, &cfg.updates),
-    ) {
-        Ok(flags) => flags,
-        Err(e) => {
-            let _ = fs::remove_file(&zip_path);
-            return Err(e);
-        }
-    };
+    let (sha256_verified, manifest_signature_verified, exe_hash) =
+        match verify_staged_package_integrity(
+            &zip_path,
+            release,
+            asset,
+            &cfg.updates,
+            RELEASE_SIGNING_PUBLIC_KEY_B64,
+            &mut |u| fetch_text_https(u, &cfg.updates),
+        ) {
+            Ok(flags) => flags,
+            Err(e) => {
+                let _ = fs::remove_file(&zip_path);
+                return Err(e);
+            }
+        };
 
     if cfg.backup.auto_backup_before_update || cfg.updates.auto_backup_before_update {
-        if let Err(e) = create_auto_backup(cfg, &format!("pre-update-v{}", release.version)) {
-            log_msg(
-                LogLevel::Warn,
-                "updater",
-                &format!("Settings backup before update failed: {e}"),
-            );
-        }
+        // The user asked for this copy, so there is no update without it.
+        create_auto_backup(cfg, &format!("pre-update-v{}", release.version))
+            .map_err(|e| format!("Settings backup before update failed: {e}"))?;
     }
 
     extract_zip_to_dir(&zip_path, &staged_dir)?;
@@ -936,6 +982,13 @@ pub fn stage_portable_update(
     // Support archives with either root glass_shell.exe or one top-level folder
     let extracted_root = locate_extracted_root(&staged_dir)
         .ok_or_else(|| format!("Extracted update does not contain {APP_EXE_NAME}"))?;
+    let staged_exe = extracted_root.join(APP_EXE_NAME);
+    let exe_sha256 = match exe_hash {
+        Some(hash) => hash,
+        // Only a custom source may come without a list of hashes.
+        None => sha256_file(&staged_exe)?,
+    };
+    with_verified_exe(&staged_exe, &exe_sha256, || Ok(()))?;
 
     Ok(StagedUpdate {
         version: release.version.to_string(),
@@ -944,6 +997,7 @@ pub fn stage_portable_update(
         rollback_dir,
         sha256_verified,
         manifest_signature_verified,
+        exe_sha256,
     })
 }
 
@@ -1015,26 +1069,37 @@ fn apply_with_recovery(
     result
 }
 
+/// Tells the helper what the executable must be. Versions before 1.2.0 do not pass it.
+pub const UPDATE_HASH_ARG: &str = "--exe-sha256";
+/// The version that is replaced: the helper itself is already the new one.
+pub const UPDATE_FROM_ARG: &str = "--from-version";
+
 pub fn launch_staged_updater(staged: &StagedUpdate) -> Result<(), String> {
     let current = paths::current_paths();
     let target_dir = &current.exe_dir;
     let helper_exe = staged.staged_dir.join(APP_EXE_NAME);
     let pid = std::process::id().to_string();
 
-    Command::new(&helper_exe)
-        .args([
-            "--apply-update",
-            &pid,
-            &target_dir.to_string_lossy(),
-            &staged.staged_dir.to_string_lossy(),
-            &staged.rollback_dir.to_string_lossy(),
-            &staged.version,
-        ])
-        .args(current.storage_args())
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .spawn()
-        .map_err(|e| format!("Failed to spawn staged updater: {e}"))?;
-    Ok(())
+    with_verified_exe(&helper_exe, &staged.exe_sha256, || {
+        Command::new(&helper_exe)
+            .args([
+                "--apply-update",
+                &pid,
+                &target_dir.to_string_lossy(),
+                &staged.staged_dir.to_string_lossy(),
+                &staged.rollback_dir.to_string_lossy(),
+                &staged.version,
+                UPDATE_HASH_ARG,
+                &staged.exe_sha256,
+                UPDATE_FROM_ARG,
+                APP_VERSION,
+            ])
+            .args(current.storage_args())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("Failed to spawn staged updater: {e}"))
+    })
 }
 
 fn record_target_update_history(
@@ -1060,22 +1125,32 @@ fn record_target_update_history(
     }
 }
 
-/// Executed inside the staged new binary (`--apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <new_ver> [storage flags]`).
+/// Executed inside the staged new binary (`--apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <new_ver> [--exe-sha256 <hash>] [--from-version <ver>] [storage flags]`).
 /// Preserves `Data/` and `portable.mode`, keeps a rollback copy, verifies SHA-256, and leaves the
 /// current executable in place on failure.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_staged_update_cli_with_options(
     parent_pid: u32,
     target_dir: &Path,
     staged_dir: &Path,
     rollback_dir: &Path,
+    from_version: Option<&str>,
     new_version: &str,
+    expected_hash: Option<&str>,
     relaunch: bool,
     storage_args: &[String],
 ) -> Result<(), String> {
     apply_with_recovery(
         |timeout_ms| wait_for_exit(parent_pid, timeout_ms),
         || {
-            apply_staged_update_core(target_dir, staged_dir, rollback_dir, new_version, None)?;
+            apply_staged_update_core(
+                target_dir,
+                staged_dir,
+                rollback_dir,
+                from_version,
+                new_version,
+                expected_hash,
+            )?;
             if relaunch {
                 spawn_relaunch(
                     &target_dir.join(APP_EXE_NAME),
@@ -1164,9 +1239,28 @@ fn apply_staged_update_core(
     target_dir: &Path,
     staged_dir: &Path,
     rollback_dir: &Path,
+    from_version: Option<&str>,
     new_version: &str,
-    expected_hash_override: Option<&str>,
+    expected_hash: Option<&str>,
 ) -> Result<(), String> {
+    let result = replace_app_files(target_dir, staged_dir, rollback_dir, expected_hash);
+    let (status, notes) = match &result {
+        Ok(notes) => (UPDATE_PENDING, notes),
+        Err(e) => (UPDATE_FAILED, e),
+    };
+    // Versions before 1.2.0 do not tell their number.
+    let from = from_version.unwrap_or("?");
+    record_target_update_history(target_dir, from, new_version, status, notes);
+    result.map(drop)
+}
+
+/// Returns a note for the update history. After an error the old executable is still in place.
+fn replace_app_files(
+    target_dir: &Path,
+    staged_dir: &Path,
+    rollback_dir: &Path,
+    expected_hash_override: Option<&str>,
+) -> Result<String, String> {
     let current_exe = target_dir.join(APP_EXE_NAME);
     let new_exe = staged_dir.join(APP_EXE_NAME);
     if !new_exe.exists() {
@@ -1185,13 +1279,10 @@ fn apply_staged_update_core(
             .map_err(|e| format!("Failed to create rollback backup: {e}"))?;
     }
 
-    if let Err(err) = swap_executable(&new_exe, &current_exe, &expected_hash) {
-        record_target_update_history(target_dir, APP_VERSION, new_version, "RolledBack", &err);
-        return Err(err);
-    }
+    swap_executable(&new_exe, &current_exe, &expected_hash)?;
 
     let failures = copy_companion_files(staged_dir, target_dir);
-    let notes = if failures.is_empty() {
+    Ok(if failures.is_empty() {
         "Portable self-update applied and verified".to_string()
     } else {
         let list = failures.join("; ");
@@ -1204,9 +1295,7 @@ fn apply_staged_update_core(
             "Update applied; {} additional file(s) were not copied",
             failures.len()
         )
-    };
-    record_target_update_history(target_dir, APP_VERSION, new_version, "Installed", &notes);
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -1330,6 +1419,40 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_staged_file_is_never_started() {
+        let root = std::env::temp_dir().join(format!("glass_upd_start_{}", std::process::id()));
+        create_empty_dir(&root).unwrap();
+        let exe = root.join(APP_EXE_NAME);
+        fs::write(&exe, b"RELEASED").unwrap();
+        let hash = sha256_bytes(b"RELEASED").unwrap();
+
+        with_verified_exe(&exe, &hash, || {
+            assert!(fs::write(&exe, b"OTHER").is_err(), "held until the start");
+            assert!(fs::remove_file(&exe).is_err());
+            Ok(())
+        })
+        .unwrap();
+
+        fs::write(&exe, b"OTHER").unwrap();
+        let started = with_verified_exe(&exe, &hash, || -> Result<(), String> {
+            panic!("a foreign file was started")
+        });
+        assert!(started.is_err());
+
+        // Nothing of an earlier update stays, and a folder that cannot be cleared stops this one.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&exe)
+            .unwrap();
+        assert!(create_empty_dir(&root).is_err());
+        drop(held);
+        create_empty_dir(&root).unwrap();
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn extract_zip_handles_spaces_and_unicode_paths() {
         let root = std::env::temp_dir().join(format!("GlassShell Тест Zip {}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1389,7 +1512,8 @@ mod tests {
         // Even if staged has default Data/ or portable.mode, target's must NOT be overwritten
         fs::write(staged.join("portable.mode"), b"OVERWRITE_ATTEMPT").unwrap();
 
-        apply_staged_update_core(&target, &staged, &rollback, "1.0.1", None).unwrap();
+        apply_staged_update_core(&target, &staged, &rollback, Some("1.0.0"), "1.0.1", None)
+            .unwrap();
 
         assert_eq!(
             fs::read(target.join("glass_shell.exe")).unwrap(),
@@ -1427,8 +1551,9 @@ mod tests {
                 .join("update_history.toml"),
         )
         .unwrap();
-        assert!(hist.contains("Installed"));
-        assert!(hist.contains("1.0.1"));
+        assert!(hist.contains("status = \"Pending\""), "{hist}");
+        assert!(hist.contains("from_version = \"1.0.0\""), "{hist}");
+        assert!(hist.contains("to_version = \"1.0.1\""), "{hist}");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1468,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_staged_update_rolls_back_on_swap_failure() {
+    fn a_failed_swap_leaves_the_old_version_and_says_so() {
         let root = std::env::temp_dir().join(format!("glass_upd_rb_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let target = root.join("app");
@@ -1489,13 +1614,14 @@ mod tests {
             &target,
             &staged,
             &rollback,
+            None,
             "1.0.1",
             Some("0000000000000000000000000000000000000000000000000000000000000000"),
         )
         .unwrap_err();
         assert!(err.contains("hash verification failed"));
 
-        // Verify original binary restored byte-for-byte & user data intact & RolledBack recorded
+        // The original binary and the user data were not touched, and the history says so.
         assert_eq!(
             fs::read(target.join("glass_shell.exe")).unwrap(),
             b"ORIGINAL_V100_GOOD"
@@ -1511,7 +1637,7 @@ mod tests {
                 .join("update_history.toml"),
         )
         .unwrap();
-        assert!(hist.contains("RolledBack"));
+        assert!(hist.contains("status = \"Failed\""), "{hist}");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1700,14 +1826,15 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
 
-        let zip_name = "GlassShell-v1.0.1-Windows-x64-Portable.zip";
-        let zip_path = root.join(zip_name);
+        let zip_name = format!("GlassShell-v1.0.1-{PORTABLE_ARCH}-Portable.zip");
+        let zip_path = root.join(&zip_name);
         let zip_bytes = b"SIGNED_PACKAGE_BYTES";
         fs::write(&zip_path, zip_bytes).unwrap();
         let zip_sha = sha256_bytes(zip_bytes).unwrap();
+        let exe_sha = sha256_bytes(b"EXE").unwrap();
 
         let manifest_txt = format!(
-            "schema_version = 1\napp_name = \"GlassShell\"\nversion = \"1.0.1\"\ntag = \"v1.0.1\"\nprerelease = false\n\n[[assets]]\nname = \"{zip_name}\"\narchitecture = \"Windows-x64\"\nsize = {}\nsha256 = \"{zip_sha}\"\n",
+            "schema_version = 1\napp_name = \"GlassShell\"\nversion = \"1.0.1\"\ntag = \"v1.0.1\"\nprerelease = false\n\n[[assets]]\nname = \"{zip_name}\"\narchitecture = \"{PORTABLE_ARCH}\"\nsize = {}\nsha256 = \"{zip_sha}\"\n\n[[assets]]\nname = \"glass_shell.exe\"\narchitecture = \"{PORTABLE_ARCH}\"\nsize = 3\nsha256 = \"{exe_sha}\"\n",
             zip_bytes.len()
         );
         let (pub_blob, sig_bytes) = sign_ecdsa_p256_for_test(manifest_txt.as_bytes());
@@ -1715,7 +1842,7 @@ mod tests {
         let sig_b64 = encode_base64_for_test(&sig_bytes);
 
         let asset = ReleaseAsset {
-            name: zip_name.to_string(),
+            name: zip_name.clone(),
             size: zip_bytes.len() as u64,
             download_url: "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/pkg.zip"
                 .to_string(),
@@ -1810,7 +1937,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(res, (true, true));
+        assert_eq!(res, (true, true, Some(exe_sha)));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -43,6 +43,12 @@ pub const WINDOW_ENTER_SCALE: f32 = 0.96;
 pub const POPOVER_ENTER_SCALE: f32 = 0.92;
 /// Delay between neighbouring rows of an entrance cascade.
 pub const STAGGER_MS: f32 = 30.0;
+/// How long the shutter of the motion blur stays open: half a frame of a 60 Hz film camera.
+pub const MOTION_BLUR_SHUTTER_SECS: f32 = 1.0 / 120.0;
+/// Strongest motion blur (standard deviation, DIP). More hides what is moving.
+pub const MOTION_BLUR_MAX_DIP: f32 = 6.0;
+/// Below this the blur is not visible, only soft text (DIP).
+pub const MOTION_BLUR_MIN_DIP: f32 = 0.5;
 /// Velocity given to a list per DIP pushed past its end.
 pub const SCROLL_BOUNCE: f32 = 6.0;
 /// Subtle starting/ending scale for floating cards and banners (`0.94 -> 1.0`).
@@ -130,30 +136,36 @@ impl MotionTokens {
     pub fn from_config(anim: &AnimationConfig, os_reduced_motion: bool) -> Self {
         let enabled = anim.effective_enabled(os_reduced_motion);
         let intensity = anim.effective_intensity();
+        let base = Self {
+            enabled: false,
+            reduced_motion: true,
+            intensity,
+            press_scale: 1.0,
+            recede_scale: 1.0,
+            lift_scale: 1.0,
+            hover_in_ms: 0.0,
+            hover_out_ms: 0.0,
+            fast_ms: 0.0,
+            normal_ms: 0.0,
+            emphasized_ms: 0.0,
+            open_spring: SpringConfig::SPRING_SPACE,
+            close_spring: SpringConfig::SPRING_SPACE_CLOSE,
+            snappy_spring: SpringConfig::SPRING_SNAPPY,
+            toggle_spring: SpringConfig::SPRING_SNAPPY,
+            // These two move in DIP, so they rest earlier.
+            layout_spring: SpringConfig {
+                epsilon: 0.25,
+                ..SpringConfig::SPRING_SPACE
+            },
+            tab_spring: SpringConfig::SPRING_MORPH,
+            // The pill travels together with the page it belongs to.
+            pill_spring: SpringConfig {
+                epsilon: 0.15,
+                ..SpringConfig::SPRING_MORPH
+            },
+        };
         if !enabled {
-            return Self {
-                enabled: false,
-                reduced_motion: true,
-                intensity,
-                press_scale: 1.0,
-                recede_scale: 1.0,
-                lift_scale: 1.0,
-                hover_in_ms: 0.0,
-                hover_out_ms: 0.0,
-                fast_ms: 0.0,
-                normal_ms: 0.0,
-                emphasized_ms: 0.0,
-                open_spring: SpringConfig::NORMALIZED_SMOOTH,
-                close_spring: SpringConfig::NORMALIZED_CLOSE,
-                snappy_spring: SpringConfig::NORMALIZED_SNAPPY,
-                toggle_spring: SpringConfig::NORMALIZED_SNAPPY,
-                layout_spring: SpringConfig {
-                    epsilon: 0.25,
-                    ..SpringConfig::MACOS_SLIDE
-                },
-                tab_spring: SpringConfig::MACOS_TAB_SPRING,
-                pill_spring: SpringConfig::MACOS_PILL_GLIDE,
-            };
+            return base;
         }
 
         let inv_speed = 1.0 / intensity;
@@ -169,19 +181,13 @@ impl MotionTokens {
             fast_ms: (120.0 * inv_speed).clamp(60.0, 320.0),
             normal_ms: (180.0 * inv_speed).clamp(90.0, 480.0),
             emphasized_ms: (240.0 * inv_speed).clamp(120.0, 640.0),
-            open_spring: scale_spring(SpringConfig::NORMALIZED_SMOOTH, intensity),
-            close_spring: scale_spring(SpringConfig::NORMALIZED_CLOSE, intensity),
-            snappy_spring: scale_spring(SpringConfig::NORMALIZED_SNAPPY, intensity),
-            toggle_spring: scale_spring(SpringConfig::TOGGLE_GLIDE, intensity),
-            layout_spring: scale_spring(
-                SpringConfig {
-                    epsilon: 0.25,
-                    ..SpringConfig::MACOS_SLIDE
-                },
-                intensity,
-            ),
-            tab_spring: scale_spring(SpringConfig::MACOS_TAB_SPRING, intensity),
-            pill_spring: scale_spring(SpringConfig::MACOS_PILL_GLIDE, intensity),
+            open_spring: scale_spring(base.open_spring, intensity),
+            close_spring: scale_spring(base.close_spring, intensity),
+            snappy_spring: scale_spring(base.snappy_spring, intensity),
+            toggle_spring: scale_spring(base.toggle_spring, intensity),
+            layout_spring: scale_spring(base.layout_spring, intensity),
+            tab_spring: scale_spring(base.tab_spring, intensity),
+            pill_spring: scale_spring(base.pill_spring, intensity),
         }
     }
 
@@ -234,6 +240,19 @@ impl MotionTokens {
     /// Zoom at this `presence` for something that grows from `from` to its full size.
     pub fn enter_scale(&self, from: f32, presence: f32) -> f32 {
         from + (1.0 - from) * self.travel(presence)
+    }
+
+    /// Motion blur of content that moves at `(vx, vy)` DIP per second: standard deviation in DIP and
+    /// direction in degrees. `None` when it is too slow to see, and with Reduced Motion.
+    pub fn motion_blur(&self, vx: f32, vy: f32) -> Option<(f32, f32)> {
+        // A streak of even brightness of length L has a deviation of L / sqrt(12).
+        let deviation = vx.hypot(vy) * MOTION_BLUR_SHUTTER_SECS / 12.0_f32.sqrt();
+        if !self.enabled || !deviation.is_finite() || deviation < MOTION_BLUR_MIN_DIP {
+            return None;
+        }
+        // D2D counts the angle counter-clockwise, the screen has y pointing down.
+        let angle = (-vy).atan2(vx).to_degrees();
+        Some((deviation.min(MOTION_BLUR_MAX_DIP), angle))
     }
 
     /// Color or opacity change in place. Unlike [`Self::approach`] it stays with Reduced Motion, as
@@ -1523,6 +1542,21 @@ mod tests {
         let (v, anim) = m.approach(0.2, 0.95, 1.0 / 60.0, 180.0);
         assert!(!anim);
         assert_eq!(v, 0.95);
+    }
+
+    #[test]
+    fn motion_blur_grows_with_speed_and_never_softens_slow_content() {
+        let m = MotionTokens::default();
+        assert_eq!(m.motion_blur(0.0, 0.0), None);
+        assert_eq!(m.motion_blur(100.0, 0.0), None);
+        assert_eq!(m.motion_blur(f32::NAN, 0.0), None);
+        assert_eq!(reduced().motion_blur(5_000.0, 0.0), None);
+        let (slow, angle) = m.motion_blur(600.0, 0.0).unwrap();
+        let (fast, _) = m.motion_blur(-1_200.0, 0.0).unwrap();
+        assert!(slow < fast && fast < MOTION_BLUR_MAX_DIP);
+        assert_eq!(angle, 0.0);
+        assert_eq!(m.motion_blur(1e6, 0.0).unwrap().0, MOTION_BLUR_MAX_DIP);
+        assert_eq!(m.motion_blur(0.0, 900.0).unwrap().1, -90.0);
     }
 
     #[test]

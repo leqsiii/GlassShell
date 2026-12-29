@@ -20,18 +20,12 @@ use windows::Media::Control::{
 use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnLoad,
-};
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioSessionControl, IAudioSessionManager2, IAudioSessionNotification,
     IAudioSessionNotification_Impl, IMMDeviceEnumerator, MMDeviceEnumerator,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -983,55 +977,14 @@ fn decode_smtc_thumbnail(
     let mut raw_bytes = vec![0u8; loaded];
     reader.ReadBytes(&mut raw_bytes).ok()?;
 
-    unsafe {
-        let mem_stream = SHCreateMemStream(Some(&raw_bytes))?;
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&mem_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-
-        let mut src_w = 0u32;
-        let mut src_h = 0u32;
-        frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        if !validate_thumbnail_dimensions(src_w, src_h) {
-            return None;
-        }
-
-        // Preserve aspect ratio while capping max dimension at `max_dim`
-        let scale = (max_dim as f32 / src_w.max(src_h) as f32).min(1.0);
-        let dst_w = ((src_w as f32 * scale).round() as u32).max(16);
-        let dst_h = ((src_h as f32 * scale).round() as u32).max(16);
-
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
-            .ok()?;
-
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &scaler,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-
-        let stride = dst_w * 4;
-        let mut pixels = vec![0u8; (stride * dst_h) as usize];
-        converter
-            .CopyPixels(std::ptr::null(), stride, &mut pixels)
-            .ok()?;
-        let any_opaque = pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8);
-        if !any_opaque {
-            return None;
-        }
-        Some((dst_w, dst_h, pixels))
-    }
+    let (w, h, pixels) = crate::wic_decode::decode_bytes_fit(
+        &raw_bytes,
+        max_dim,
+        16,
+        validate_thumbnail_dimensions,
+    )?;
+    let any_opaque = pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8);
+    any_opaque.then_some((w, h, pixels))
 }
 
 fn resolve_media_fallback_window<'a>(
@@ -1605,6 +1558,28 @@ pub fn pick_next_media_source(current: &str) {
     }
     drop(seen);
     poke_active_media_session_monitor();
+}
+
+/// How long the last track stays while the players report none.
+const TRACK_GAP: Duration = Duration::from_millis(1500);
+
+/// Players report no track for a moment between two songs. Returns how much longer the last one is
+/// to be kept, `None` when what the players say now counts.
+fn track_gap_left(
+    last: &Option<MediaTrackInfo>,
+    next: &Option<MediaTrackInfo>,
+    since: &mut Option<Instant>,
+    now: Instant,
+) -> Option<Duration> {
+    let has_track = |t: &Option<MediaTrackInfo>| t.as_ref().is_some_and(MediaTrackInfo::has_track);
+    if has_track(next) || !has_track(last) {
+        *since = None;
+        return None;
+    }
+    let started = *since.get_or_insert(now);
+    TRACK_GAP
+        .checked_sub(now.saturating_duration_since(started))
+        .filter(|left| !left.is_zero())
 }
 
 fn query_smtc_current(
@@ -2564,6 +2539,7 @@ impl MediaSessionService {
 
                         let mut tracked: Vec<TrackedSessionSub> = Vec::new();
                         let mut last: Option<MediaTrackInfo> = None;
+                        let mut gap_since: Option<Instant> = None;
                         let mut last_sources: Vec<String> = Vec::new();
                         let mut sessions_listed = false;
 
@@ -2624,6 +2600,13 @@ impl MediaSessionService {
                             }
 
                             let next = query_smtc_current(&mgr);
+                            let gap_left =
+                                track_gap_left(&last, &next, &mut gap_since, Instant::now());
+                            let next = if gap_left.is_some() {
+                                last.clone()
+                            } else {
+                                next
+                            };
 
                             // The newest position is always kept; the UI is woken only for
                             // what it cannot work out by itself.
@@ -2644,8 +2627,11 @@ impl MediaSessionService {
                             {
                                 last = next.clone();
                             }
-                            if let Ok(mut guard) = cur_bg.lock() {
-                                *guard = next;
+                            // In a gap the track there is newer than `last`.
+                            if gap_left.is_none() {
+                                if let Ok(mut guard) = cur_bg.lock() {
+                                    *guard = next;
+                                }
                             }
                             if wake_ui && notify_hwnd != 0 {
                                 unsafe {
@@ -2673,7 +2659,12 @@ impl MediaSessionService {
                             if guard.dirty {
                                 continue;
                             }
-                            if fully_event_driven {
+                            if let Some(left) = gap_left {
+                                // Another look when the gap is over, or sooner if a player calls.
+                                drop(wake_bg.1.wait_timeout_while(guard, left, |st| {
+                                    !st.stopped && !st.dirty
+                                }));
+                            } else if fully_event_driven {
                                 drop(wake_bg.1.wait_while(guard, |st| !st.stopped && !st.dirty));
                             } else {
                                 let waited = wake_bg.1.wait_timeout_while(
@@ -2750,6 +2741,32 @@ impl Drop for MediaSessionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_track_is_kept_only_over_a_short_gap() {
+        let song = Some(MediaTrackInfo {
+            title: "Song".into(),
+            ..Default::default()
+        });
+        let untitled = Some(MediaTrackInfo::default());
+        let now = Instant::now();
+        let mut since = None;
+        assert_eq!(
+            track_gap_left(&song, &None, &mut since, now),
+            Some(TRACK_GAP)
+        );
+        let later = now + TRACK_GAP / 2;
+        let left = track_gap_left(&song, &untitled, &mut since, later);
+        assert_eq!(left, Some(TRACK_GAP / 2), "the gap does not start anew");
+        assert_eq!(
+            track_gap_left(&song, &None, &mut since, now + TRACK_GAP),
+            None
+        );
+        // The next song ends the gap, and without a last track there is nothing to keep.
+        assert_eq!(track_gap_left(&song, &song, &mut since, later), None);
+        assert!(since.is_none());
+        assert_eq!(track_gap_left(&None, &None, &mut since, now), None);
+    }
 
     #[test]
     fn one_missing_event_keeps_the_fallback_check() {

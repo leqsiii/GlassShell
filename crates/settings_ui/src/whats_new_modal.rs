@@ -4,16 +4,12 @@
 //! update one table + i18n strings. Click any feature row to jump straight to its Settings tab.
 
 use crate::model::SettingsTab;
-use glass_core::{
-    meta::APP_VERSION, SemanticBadgeTone, SurfaceRole, ThemeConfig, UiLang, CURRENT_HIGHLIGHTS,
-};
+use glass_core::{meta::APP_VERSION, SemanticBadgeTone, ThemeConfig, UiLang, CURRENT_HIGHLIGHTS};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_file_doc, draw_vec_gamepad,
-    draw_vec_music_note, draw_vec_speaker, draw_vec_timer, draw_vec_widgets_grid,
-    is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier,
-    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_music_note,
+    draw_vec_widgets_grid, is_device_loss_hr, monitor_from_cursor, ActiveModalGuard, ButtonVariant,
+    ControlState, DesignTokens, FontWeight, GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -27,12 +23,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, LoadCursorW, RegisterClassExW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const MODAL_W: f32 = 520.0;
@@ -81,9 +76,6 @@ enum WnHit {
 struct WnState {
     hwnd: HWND,
     surface: Option<GfxSurface>,
-    win11_blur: Option<RoundedBlurBackdrop>,
-    win10_backdrop: Option<GlassBackdropWindow>,
-    blur_enabled: bool,
     dpi: f32,
     width_dip: f32,
     height_dip: f32,
@@ -286,14 +278,14 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             let icon_c = t.accent;
             let _ = match item.id {
                 "lyrics" => draw_vec_music_note(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "app_volume" => draw_vec_speaker(surface, icon_cx, icon_cy, 24.0, icon_c, false),
-                "focus_timer" => draw_vec_timer(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "start_menu" => {
-                    glass_gfx::draw_vec_start_menu(surface, icon_cx, icon_cy, 24.0, icon_c)
+                "island_menu" => {
+                    glass_gfx::draw_vec_island(surface, icon_cx, icon_cy, 24.0, icon_c)
                 }
-                "recent_files" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
-                "devices" => draw_vec_gamepad(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "since_1_1" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "dock_volume" => {
+                    glass_gfx::draw_vec_speaker(surface, icon_cx, icon_cy, 24.0, icon_c, false)
+                }
+                "arm64" => glass_gfx::draw_vec_gauge(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "since_1_2" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
                 _ => draw_vec_check(surface, icon_cx, icon_cy, 24.0, icon_c),
             };
 
@@ -484,7 +476,7 @@ fn render_wn(st: &mut WnState) {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         WN_STATE.with(|c| {
@@ -492,8 +484,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(glass_gfx::DialogLayers {
                     surface: s.surface.as_mut(),
-                    blur: s.win11_blur.as_mut(),
-                    win10: s.win10_backdrop.as_ref(),
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -557,36 +547,19 @@ unsafe extern "system" fn wn_wnd_proc(
                                 let h_px = (r.bottom - r.top).max(1);
                                 st.width_dip = (w_px as f32 / scale).max(320.0);
                                 st.height_dip = (h_px as f32 / scale).max(240.0);
-                                let rad_px = glass_gfx::dialog_radius(&st.tokens) * scale;
-                                if let Some(ref bd) = st.win10_backdrop {
-                                    bd.sync_pair_rounded(
-                                        hwnd,
-                                        HWND_TOPMOST,
-                                        x,
-                                        y,
-                                        w_px,
-                                        h_px,
-                                        rad_px.round() as i32,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                        st.blur_enabled,
-                                    );
-                                } else {
-                                    let _ = SetWindowPos(
-                                        hwnd,
-                                        None,
-                                        x,
-                                        y,
-                                        w_px,
-                                        h_px,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                    );
-                                }
+
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    None,
+                                    x,
+                                    y,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOACTIVATE | SWP_NOZORDER,
+                                );
+
                                 if let Some(ref mut surf) = st.surface {
                                     let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
-                                }
-                                if let Some(ref mut blur) = st.win11_blur {
-                                    blur.set_window_dark(st.tokens.dark);
-                                    blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
                                 }
                                 render_wn(st);
                             }
@@ -847,35 +820,11 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
             return None;
         };
 
-        let tokens = DesignTokens::from_theme(theme);
-        let blur_on = tokens.effects.blur_enabled;
-        let rad_px = glass_gfx::dialog_radius(&tokens) * scale;
-        let mut win11_blur = None;
-        let mut win10_backdrop = None;
-        if blur_on {
-            match os_backdrop_tier() {
-                OsBackdropTier::Win11RoundedBlur => {
-                    if let Ok(mut b) =
-                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::ModalSheet.blur_dip())
-                    {
-                        b.set_window_dark(tokens.dark);
-                        b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
-                        win11_blur = Some(b);
-                    }
-                }
-                OsBackdropTier::Win10ClippedGlass => {
-                    win10_backdrop = GlassBackdropWindow::new_with_blur(theme.dark_mode, true);
-                }
-                OsBackdropTier::BasicFallback => {}
-            }
-        }
+        let tokens = DesignTokens::solid_window(theme);
 
         let mut st = WnState {
             hwnd,
             surface: Some(surface),
-            win11_blur,
-            win10_backdrop,
-            blur_enabled: blur_on,
             dpi,
             width_dip,
             height_dip,
@@ -892,21 +841,6 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
         };
         render_wn(&mut st);
 
-        let has_win10_bd = st.win10_backdrop.is_some();
-        if let Some(ref bd) = st.win10_backdrop {
-            bd.sync_pair_rounded(
-                hwnd,
-                HWND_TOPMOST,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
-                rad_px.round() as i32,
-                SWP_SHOWWINDOW,
-                blur_on,
-            );
-        }
-
         let stored = WN_STATE.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = Some(st);
@@ -921,34 +855,24 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
         }
 
         let _modal = ActiveModalGuard::register(hwnd);
-        if !has_win10_bd {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
-        }
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
         fade(hwnd, true);
         let _ = SetForegroundWindow(hwnd);
 
-        let mut msg = MSG::default();
-        loop {
-            let done = WN_STATE.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.closed))
-                    .unwrap_or(true)
-            });
-            if done {
-                break;
-            }
-            let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 <= 0 {
-                if msg.message == WM_QUIT {
-                    PostQuitMessage(msg.wParam.0 as i32);
-                }
-                break;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        // The Dock and the bar go on moving behind this window.
+        glass_gfx::run_modal_frame_loop(
+            || {
+                let closed = WN_STATE.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| s.closed))
+                        .unwrap_or(true)
+                });
+                (closed, false)
+            },
+            || false,
+        );
 
         fade(hwnd, false);
         let jump = WN_STATE.with(|c| {
@@ -956,8 +880,6 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
                 .ok()
                 .and_then(|mut g| g.take())
                 .and_then(|mut s| {
-                    s.win11_blur = None;
-                    s.win10_backdrop = None;
                     s.surface = None;
                     s.jump_tab
                 })

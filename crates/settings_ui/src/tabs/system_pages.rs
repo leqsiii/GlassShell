@@ -235,23 +235,6 @@ pub(super) fn render_performance(
     let t = |key: &'static str| lang.t(key);
     let cfg = &p.st.config;
     let th = toggle_row_h(p.tokens);
-    let profile = cfg.performance.profile;
-    let summary = match profile {
-        PerformanceProfile::LowResource => t("perf.low_summary"),
-        PerformanceProfile::Balanced => t("perf.balanced_summary"),
-        PerformanceProfile::HighQuality => t("perf.high_summary"),
-    };
-    let mut g = InsetGroup::begin(p, *y, tiles_row_h() + info_row_h(p.tokens));
-    let items = [
-        (t("perf.low"), PerformanceProfile::LowResource),
-        (t("perf.balanced"), PerformanceProfile::Balanced),
-        (t("perf.high"), PerformanceProfile::HighQuality),
-    ]
-    .map(|(label, v)| (label, profile == v, ControlAction::SetPerfProfile(v)));
-    group_tiles_row(&mut g, p, y, "perf.profile", &items, controls, profile_tile);
-    group_info_row(&mut g, p, y, None, summary, "", false);
-    g.end(p, y);
-
     section_heading(p, y, t("set.sec_hardware"));
     let hw = &p.st.hardware;
     let mut g = InsetGroup::begin(p, *y, th * 2.0 + info_row_h(p.tokens));
@@ -401,7 +384,7 @@ pub(super) fn render_battery(
     g.end(p, y);
 
     section_heading(p, y, t("bat.sec_saver"));
-    let mut g = InsetGroup::begin(p, *y, th * 3.0);
+    let mut g = InsetGroup::begin(p, *y, th * 2.0);
     let kind = SliderKind::BatterySaverThreshold;
     group_slider_row(
         &mut g,
@@ -414,17 +397,6 @@ pub(super) fn render_battery(
         cfg,
         bat,
         sliders,
-    );
-    group_toggle_row(
-        &mut g,
-        p,
-        y,
-        "bat.reduce_blur",
-        t("bat.reduce_blur"),
-        "",
-        cfg.battery.reduce_effects_on_battery_saver,
-        ControlAction::ToggleBatReduceEffects,
-        controls,
     );
     let kind = SliderKind::LowBatteryAlertPct;
     group_slider_row(

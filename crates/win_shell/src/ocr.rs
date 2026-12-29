@@ -12,13 +12,6 @@ use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnDemand,
-};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STGM_READ};
-use windows::Win32::UI::Shell::SHCreateStreamOnFileW;
 
 /// Maximum pixel count permitted for WIC decode / OCR input (16 MP).
 pub const MAX_OCR_IMAGE_PIXELS: u64 = 16_000_000;
@@ -109,62 +102,9 @@ pub fn decode_image_file_bgra_bounded(path: &Path, max_dim: u32) -> Option<(u32,
     if !is_safe_local_preview_path(path) || !path.is_file() {
         return None;
     }
-    let _com = ComApartmentGuard::ensure_any().ok()?;
-    let max_d = max_dim.clamp(64, MAX_OCR_LONG_EDGE);
-    let path_h = HSTRING::from(path.as_os_str());
-    // SAFETY: COM apartment is initialized by `_com`; all WIC interfaces are owned RAII COM
-    // pointers, dimensions are validated before allocating, and `CopyPixels` writes into a
-    // checked `stride * dst_h` buffer.
-    unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = SHCreateStreamOnFileW(&path_h, STGM_READ.0).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let mut src_w = 0u32;
-        let mut src_h = 0u32;
-        frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        if src_w == 0
-            || src_h == 0
-            || src_w.max(src_h) > MAX_WIC_SOURCE_EDGE
-            || (src_w as u64).checked_mul(src_h as u64)? > MAX_OCR_IMAGE_PIXELS
-        {
-            return None;
-        }
-        let (dst_w, dst_h) = if src_w.max(src_h) > max_d {
-            let scale = max_d as f64 / src_w.max(src_h) as f64;
-            (
-                (src_w as f64 * scale).round().max(1.0) as u32,
-                (src_h as f64 * scale).round().max(1.0) as u32,
-            )
-        } else {
-            (src_w, src_h)
-        };
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
-            .ok()?;
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &scaler,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        let stride = dst_w.checked_mul(4)?;
-        let total_bytes = (stride as usize).checked_mul(dst_h as usize)?;
-        let mut buf = vec![0u8; total_bytes];
-        converter
-            .CopyPixels(std::ptr::null(), stride, &mut buf)
-            .ok()?;
-        Some((dst_w, dst_h, buf))
-    }
+    crate::wic_decode::decode_file_fit(path, max_dim.clamp(64, MAX_OCR_LONG_EDGE), |w, h| {
+        w.max(h) <= MAX_WIC_SOURCE_EDGE && w as u64 * h as u64 <= MAX_OCR_IMAGE_PIXELS
+    })
 }
 
 fn create_ocr_engine() -> Result<OcrEngine, OcrError> {

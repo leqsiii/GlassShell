@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn a_new_control_rests_and_a_changed_one_moves() {
-        let config = SpringConfig::NORMALIZED_SNAPPY;
+        let config = SpringConfig::SPRING_SNAPPY;
         let mut anims = ControlAnims::default();
         assert_eq!(anims.value(1, 1.0, config), 1.0);
         assert!(!anims.is_moving());

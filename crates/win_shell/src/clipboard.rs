@@ -8,6 +8,7 @@
 //! - Bounds every clipboard read by `GlobalSize`, checks image pixel/byte math against hard
 //!   limits (`<= 8 MP`, `<= 30` images, `<= 200,000` chars), and holds `0` threads/hooks when OFF.
 
+use glass_core::atomic_file::read_limited;
 use glass_core::json::{parse_json, to_json_string_pretty, JsonValue};
 use glass_core::logging::log_msg;
 use glass_core::{paths, LogLevel};
@@ -22,15 +23,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GlobalFree, LocalFree, HANDLE, HGLOBAL, HLOCAL, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnLoad,
-};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
@@ -40,7 +35,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
     PostMessageW, PostQuitMessage, RegisterClassExW, TranslateMessage, HMENU, HWND_MESSAGE, MSG,
@@ -56,6 +50,9 @@ pub const MAX_CLIP_TEXT_CHARS: usize = 200_000;
 pub const MAX_CLIP_TEXT_BYTES: usize = 512 * 1024;
 pub const MAX_CLIP_UNPINNED_ENTRIES: usize = 120;
 pub const MAX_CLIP_PINNED_ENTRIES: usize = 20;
+/// Every entry at its largest, with room for the escapes of JSON.
+const MAX_HISTORY_FILE_BYTES: u64 =
+    ((MAX_CLIP_UNPINNED_ENTRIES + MAX_CLIP_PINNED_ENTRIES) * MAX_CLIP_TEXT_BYTES * 2) as u64;
 pub const MAX_CLIP_PINNED_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_CLIP_IMAGES: usize = 30;
 pub const MAX_CLIP_IMAGE_PIXELS: u64 = 8_000_000;
@@ -797,16 +794,17 @@ impl ClipboardHistoryStore {
         let Ok(enc) = protected else {
             return false;
         };
-        let tmp = self.data_file.with_extension("dat.tmp");
-        if fs::write(&tmp, &enc).is_err() {
-            return false;
+        match glass_core::atomic_file::replace_file(&self.data_file, &enc) {
+            Ok(()) => true,
+            Err(e) => {
+                log_msg(
+                    LogLevel::Warn,
+                    "clipboard",
+                    &format!("History was not saved: {e}"),
+                );
+                false
+            }
         }
-        if fs::rename(&tmp, &self.data_file).is_err() {
-            let ok = fs::write(&self.data_file, &enc).is_ok();
-            let _ = fs::remove_file(&tmp);
-            return ok;
-        }
-        true
     }
 
     pub fn load_from_disk(&mut self) -> bool {
@@ -821,7 +819,7 @@ impl ClipboardHistoryStore {
 
     /// `Ok(false)`: there is no history file yet.
     fn try_load_from_disk(&mut self) -> Result<bool, String> {
-        let enc = match fs::read(&self.data_file) {
+        let enc = match read_limited(&self.data_file, MAX_HISTORY_FILE_BYTES) {
             Ok(enc) => enc,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.to_string()),
@@ -1442,46 +1440,9 @@ pub(crate) fn decode_wic_thumbnail_bgra(raw: &[u8], max_dim: u32) -> Option<(u32
     if raw.is_empty() || max_dim == 0 || raw.len() > MAX_CLIP_IMAGE_BYTES {
         return None;
     }
-    // SAFETY: Caller initializes COM apartment (`ComApartmentGuard`) on background worker thread;
-    // `raw` stays valid for the synchronous `SHCreateMemStream` + `CreateDecoderFromStream` decode.
-    unsafe {
-        let mem_stream = SHCreateMemStream(Some(raw))?;
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&mem_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let mut src_w = 0u32;
-        let mut src_h = 0u32;
-        frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        validate_image_dimensions(src_w, src_h)?;
-        let scale = (max_dim as f32 / src_w.max(src_h) as f32).min(1.0);
-        let dst_w = ((src_w as f32 * scale).round() as u32).clamp(1, max_dim);
-        let dst_h = ((src_h as f32 * scale).round() as u32).clamp(1, max_dim);
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
-            .ok()?;
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &scaler,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        let stride = dst_w.checked_mul(4)?;
-        let out_len = (stride as usize).checked_mul(dst_h as usize)?;
-        let mut pixels = vec![0u8; out_len];
-        converter
-            .CopyPixels(std::ptr::null(), stride, &mut pixels)
-            .ok()?;
-        Some((dst_w, dst_h, pixels))
-    }
+    crate::wic_decode::decode_bytes_fit(raw, max_dim, 1, |w, h| {
+        validate_image_dimensions(w, h).is_some()
+    })
 }
 
 /// DPAPI-decrypts a stored clipboard image (`Data/clips/<image_id>.bin`) off the UI thread and

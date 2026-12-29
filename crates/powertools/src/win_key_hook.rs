@@ -269,7 +269,7 @@ unsafe fn is_foreground_fullscreen_fast(fg: HWND) -> bool {
 
 /// Returns `true` when the foreground window belongs to a different process that is elevated
 /// (or inaccessible due to UIPI), preventing synthetic `SendInput` mismatch / double Start menus.
-unsafe fn is_foreground_elevated_other_process(fg: HWND) -> bool {
+pub(crate) unsafe fn is_foreground_elevated_other_process(fg: HWND) -> bool {
     if fg.0.is_null() {
         return false;
     }

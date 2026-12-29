@@ -22,7 +22,12 @@ pub const GITHUB_CHANGELOG_URL: &str =
     "https://github.com/leqsiii/GlassShell/blob/main/CHANGELOG.md";
 
 pub const PORTABLE_MARKER_FILE: &str = "portable.mode";
-pub const PORTABLE_ARCH: &str = "Windows-x64";
+/// The architecture of this build, as release files and the manifest name it.
+pub const PORTABLE_ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "Windows-ARM64"
+} else {
+    "Windows-x64"
+};
 
 /// Base64-encoded 72-byte Windows CNG `BCRYPT_ECCPUBLIC_BLOB` (ECDSA P-256) for verifying
 /// signed `release-manifest.toml` + `release-manifest.sig` files from official GitHub Releases.

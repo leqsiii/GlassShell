@@ -21,11 +21,17 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("topbar", &["core", "gfx", "win_shell", "powertools"]),
 ];
 
+/// In a `src` folder of the workspace. The path above it does not count: a clone may live in `src`.
+fn is_shipped(file: &std::path::Path) -> bool {
+    file.strip_prefix(repo())
+        .is_ok_and(|inside| inside.components().any(|c| c.as_os_str() == "src"))
+}
+
 /// Every `<open>"text"` in the shipped code of all crates.
 fn literals_after(open: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for file in rust_files(&repo().join("crates")) {
-        if !file.components().any(|c| c.as_os_str() == "src") {
+        if !is_shipped(&file) {
             continue;
         }
         let src = read(&file);
@@ -223,6 +229,7 @@ fn links_in_the_documents_work() {
     for doc in [
         "docs/PROJECT_CANON.md",
         "docs/DESIGN_CODE.md",
+        "docs/INTERFACE_LOGIC.md",
         "docs/CODEBASE_MAP.md",
         "docs/ARCHITECTURE.md",
         "docs/design/DESIGN.md",
@@ -251,11 +258,12 @@ fn links_in_the_documents_work() {
     }
 }
 
-/// `DESIGN_CODE.md` is followed step by step, so a renamed function or a changed size there sends
+/// `DESIGN_CODE.md` and `INTERFACE_LOGIC.md` are followed step by step, so a renamed function or a changed size there sends
 /// the next feature to the wrong place.
 #[test]
 fn the_design_code_matches_the_source() {
     let doc = read(&repo().join("docs/DESIGN_CODE.md"));
+    let logic = read(&repo().join("docs/INTERFACE_LOGIC.md"));
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
 
     let mut known = BTreeSet::new();
@@ -265,7 +273,8 @@ fn the_design_code_matches_the_source() {
     let mut checked = 0;
     let mut wrong = Vec::new();
     // Every second part is a code block, and in the rest every second part is a code name.
-    for text in doc.split("```").step_by(2) {
+    let texts = [&doc, &logic].map(|d| d.split("```").step_by(2));
+    for text in texts.into_iter().flatten() {
         for quoted in text.split('`').skip(1).step_by(2) {
             if quoted.ends_with(".md") || !quoted.chars().all(|c| is_word(c) || ":.!".contains(c)) {
                 continue;
@@ -281,7 +290,7 @@ fn the_design_code_matches_the_source() {
     assert!(checked > 100, "the search finds nothing");
     assert!(
         wrong.is_empty(),
-        "DESIGN_CODE.md names what the code does not have: {}",
+        "DESIGN_CODE.md or INTERFACE_LOGIC.md names what the code does not have: {}",
         wrong.join(", ")
     );
 
@@ -306,9 +315,17 @@ fn the_design_code_matches_the_source() {
 }
 
 /// The shipped code of one source file.
+/// The code of a file and of the modules in the folder with its name.
 fn code_of(file: &str) -> String {
-    let src = read(&repo().join("crates").join(file));
-    without_tests(&src).to_owned()
+    let path = repo().join("crates").join(file);
+    let mut code = without_tests(&read(&path)).to_owned();
+    let modules = path.with_extension("");
+    if modules.is_dir() {
+        for module in rust_files(&modules) {
+            code.push_str(without_tests(&read(&module)));
+        }
+    }
+    code
 }
 
 /// A panel of the bar that takes the foreground makes the active app blink and the bar say
@@ -377,7 +394,7 @@ fn a_theme_picked_in_a_popup_covers_the_screen_first() {
 #[test]
 fn a_window_never_blinks_when_it_changes_its_size() {
     for file in rust_files(&repo().join("crates")) {
-        if file.components().any(|c| c.as_os_str() == "src") {
+        if is_shipped(&file) {
             let src = read(&file);
             assert!(
                 !without_tests(&src).contains(".ResizeBuffers("),
@@ -412,6 +429,55 @@ fn a_settings_change_alone_does_not_reserve_the_space_again() {
     assert!(dock[arm..].contains("if host.recompute_display_metrics(false) {"));
 }
 
+/// The Dock, the bar and the widgets hold copies that can be old. They report a change, `app` merges
+/// it into the live config and writes it (`docs/INTERFACE_LOGIC.md`, section 4).
+#[test]
+fn only_the_owner_of_the_config_writes_it() {
+    for crate_name in ["dock", "topbar", "widgets", "spotlight", "launchpad"] {
+        for file in rust_files(&repo().join("crates").join(crate_name).join("src")) {
+            let src = read(&file);
+            for call in ["config.save()", "cfg.save()"] {
+                assert!(
+                    !without_tests(&src).contains(call),
+                    "{} writes its own copy of the config: report ConfigChanged",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+/// Every dialog is the same opaque sheet (`docs/design/DESIGN.md`, section 2).
+#[test]
+fn no_dialog_is_glass() {
+    let mut dialogs = 0;
+    for file in rust_files(&repo().join("crates")) {
+        let src = read(&file);
+        let src = without_tests(&src);
+        if !is_shipped(&file)
+            || !src.contains("draw_dialog_frame(")
+            || file.ends_with("gfx/src/components.rs")
+        {
+            continue;
+        }
+        dialogs += 1;
+        assert!(
+            src.contains("DesignTokens::solid_window("),
+            "{} draws a dialog without the opaque tokens",
+            file.display()
+        );
+        for glass in [
+            "DesignTokens::from_theme(",
+            "DesignTokens::sampled(",
+            "RoundedBlurBackdrop",
+            "GlassBackdropWindow",
+        ] {
+            assert!(!src.contains(glass), "{} uses {glass}", file.display());
+        }
+    }
+    assert!(dialogs >= 10, "only {dialogs} dialogs found");
+}
+
 /// `taskkill` closes the visible windows. The shell quits then, it does not go on without a bar.
 #[test]
 fn closing_a_visible_shell_window_quits_the_shell() {
@@ -422,5 +488,23 @@ fn closing_a_visible_shell_window_quits_the_shell() {
         "widgets/src/manager.rs",
     ] {
         assert!(code_of(file).contains("quits_on_close(msg)"), "{file}");
+    }
+}
+
+/// Text, display and mono: the three families with their fallbacks are chosen in one place.
+#[test]
+fn font_families_are_named_in_one_place() {
+    for file in rust_files(&repo().join("crates")) {
+        if !is_shipped(&file) || file.ends_with("gfx/src/surface.rs") {
+            continue;
+        }
+        let src = read(&file);
+        for name in ["\"Segoe UI", "\"Cascadia", "CreateTextFormat("] {
+            assert!(
+                !without_tests(&src).contains(name),
+                "{} picks its own font: use `create_font_ex`",
+                file.display()
+            );
+        }
     }
 }

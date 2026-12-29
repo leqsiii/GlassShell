@@ -37,18 +37,24 @@ pub const T_TITLE: f32 = 15.0;
 pub const T_PAGE: f32 = 18.0;
 pub const T_DISPLAY: f32 = 20.0;
 
-/// Dock state under an icon: filled dot = open, ring = minimized, glowing capsule = in front.
-pub const DOCK_DOT_R: f32 = 2.3;
-pub const DOCK_RING_STROKE: f32 = 1.3;
-pub const DOCK_CAPSULE_HALF_W: f32 = 6.0;
-pub const DOCK_CAPSULE_HALF_H: f32 = 1.9;
-/// Opposite-tone outline, so a mark stays visible whatever the glass lies over.
-pub const DOCK_MARK_KEYLINE: f32 = 1.0;
-pub const DOCK_MARK_KEYLINE_ALPHA: f32 = 0.60;
-pub const DOCK_MARK_ALPHA: f32 = 0.92;
-/// Glow rings around the capsule as `(spread, alpha)`, outermost first.
-pub const DOCK_GLOW_DARK: [(f32, f32); 3] = [(5.0, 0.08), (3.0, 0.16), (1.4, 0.30)];
-pub const DOCK_GLOW_LIGHT: [(f32, f32); 3] = [(4.0, 0.07), (2.4, 0.13), (1.2, 0.24)];
+/// Page dots, the same everywhere: a faint dot that stretches into a capsule for the page shown.
+pub const PAGE_MARK_R: f32 = 2.8;
+pub const PAGE_MARK_ACTIVE_HALF_W: f32 = 8.8;
+pub const PAGE_MARK_ACTIVE_HALF_H: f32 = 3.4;
+pub const PAGE_MARK_ALPHA: f32 = 0.34;
+pub const PAGE_MARK_HOVER_ALPHA: f32 = 0.70;
+pub const PAGE_MARK_ACTIVE_ALPHA: f32 = 0.94;
+pub const PAGE_MARK_STEP: f32 = 18.0;
+
+/// Mark under a Dock icon: the page dot at a smaller scale. Small faint dot = minimized,
+/// dot = open, accent capsule = in front.
+pub const STATE_MARK_SCALE: f32 = 0.8;
+pub const STATE_MARK_MIN_R: f32 = 1.5;
+pub const STATE_MARK_MIN_ALPHA: f32 = 0.45;
+pub const STATE_MARK_ALPHA: f32 = 0.85;
+/// Soft opposite-tone edge, so a mark stays visible whatever the glass lies over.
+pub const STATE_MARK_KEYLINE: f32 = 0.75;
+pub const STATE_MARK_KEYLINE_ALPHA: f32 = 0.28;
 
 /// Soft light that follows the cursor along the Top Bar.
 pub const CURSOR_LIGHT_ALPHA: f32 = 0.20;
@@ -398,17 +404,6 @@ pub fn modal_scrim_rgba(is_dark: bool) -> [f32; 4] {
     }
 }
 
-/// 6-tier window z-order & focus taxonomy (`MOTION.md` §1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum WindowLayer {
-    L1Desktop = 1,
-    L2ShellChrome = 2,
-    L3Popover = 3,
-    L4CommandOverlay = 4,
-    L5UtilityWindow = 5,
-    L6ClickThroughHud = 6,
-}
-
 /// Semantic micro-badge tone ladder (`DESIGN.md` §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SemanticBadgeTone {
@@ -422,40 +417,6 @@ pub enum SemanticBadgeTone {
     Neutral,
     /// Crimson destructive action or error state.
     Destructive,
-}
-
-/// Adaptive hardware/form-factor classification (`ARCHITECTURE.md` §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DeviceClass {
-    DesktopPc,
-    Laptop,
-    Handheld,
-    LowEnd,
-}
-
-/// Pure device classifier used to pick hardware-appropriate defaults and visible controls.
-pub fn classify_device(
-    has_battery: bool,
-    screen_diag_inches: Option<f32>,
-    has_touch_digitizer: bool,
-    total_ram_mb: u64,
-    logical_cores: usize,
-    is_software_warp: bool,
-) -> DeviceClass {
-    let low_ram = total_ram_mb > 0 && total_ram_mb < 8_192;
-    let low_cpu = logical_cores > 0 && logical_cores <= 4;
-    if is_software_warp || low_ram || low_cpu {
-        DeviceClass::LowEnd
-    } else if has_battery
-        && has_touch_digitizer
-        && screen_diag_inches.is_some_and(|d| d.is_finite() && d > 0.0 && d <= 9.0)
-    {
-        DeviceClass::Handheld
-    } else if has_battery {
-        DeviceClass::Laptop
-    } else {
-        DeviceClass::DesktopPc
-    }
 }
 
 #[inline]
@@ -866,39 +827,6 @@ mod tests {
         assert_eq!(
             AccentPalette::from_seed([0x61, 0x6B, 0x7D], true).ink,
             white
-        );
-    }
-
-    #[test]
-    fn classify_device_handles_desktop_laptop_handheld_and_low_end() {
-        assert_eq!(
-            classify_device(false, Some(27.0), false, 32_768, 16, false),
-            DeviceClass::DesktopPc
-        );
-        assert_eq!(
-            classify_device(true, Some(15.6), false, 16_384, 12, false),
-            DeviceClass::Laptop
-        );
-        assert_eq!(
-            classify_device(true, Some(7.0), true, 16_384, 8, false),
-            DeviceClass::Handheld
-        );
-        // Handheld without touch stays Laptop.
-        assert_eq!(
-            classify_device(true, Some(8.5), false, 16_384, 8, false),
-            DeviceClass::Laptop
-        );
-        assert_eq!(
-            classify_device(true, Some(14.0), false, 4_096, 8, false),
-            DeviceClass::LowEnd
-        );
-        assert_eq!(
-            classify_device(false, Some(24.0), false, 16_384, 4, false),
-            DeviceClass::LowEnd
-        );
-        assert_eq!(
-            classify_device(false, Some(24.0), false, 32_768, 16, true),
-            DeviceClass::LowEnd
         );
     }
 }

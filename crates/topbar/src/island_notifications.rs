@@ -541,7 +541,8 @@ mod tests {
     fn the_list_grows_to_a_cap_and_scrolls_to_the_last_row() {
         assert!(height_for(1) < height_for(2));
         assert_eq!(height_for(4), height_for(32));
-        assert!(height_for(32) <= crate::notch_island::NOTCH_MAX_EXT_DIP);
+        let with_notice = height_for(32) + crate::island_notice::NOTICE_H;
+        assert!(with_notice <= crate::notch_island::NOTCH_MAX_EXT_DIP);
         let max = max_scroll(32);
         let mut inbox = Inbox::default();
         assert!(inbox.scroll_within(-100, max, false));

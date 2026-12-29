@@ -33,6 +33,7 @@ const NAMES: &[&str] = &[
     "timer",
     "note-editor",
     "update-offer",
+    "widget-gallery",
 ];
 const COLUMNS: usize = 5;
 
@@ -190,9 +191,8 @@ fn show(name: &str) {
     let lang = glass_win_shell::detect_os_lang(&config.general.language);
     match name {
         "first-run" => {
-            let input = glass_win_shell::detect_device_preset_input();
-            let sel = glass_core::FirstRunPresetSelection::from_device(&input);
-            let _ = glass_settings_ui::show_first_run_setup(theme, lang, &input, &sel);
+            let sel = glass_core::FirstRunPresetSelection::default();
+            let _ = glass_settings_ui::show_first_run_setup(theme, lang, &sel, &sel);
         }
         "whats-new" => {
             let _ = glass_settings_ui::show_whats_new_modal(theme, lang);
@@ -281,12 +281,15 @@ fn show(name: &str) {
         "timer" => {
             let _ = glass_widgets::timer_input::show_custom_timer_dialog(300, lang, theme);
         }
+        "widget-gallery" => {
+            let _ = glass_widgets::show_widget_gallery(&config.widgets, lang, theme);
+        }
         "note-editor" => {
             let _ = glass_widgets::note_editor::show_note_editor(
                 [
                     (
                         "Note",
-                        "GlassShell 1.1.4\n• Drag to the desktop\n• Dock trigger zone",
+                        "GlassShell 1.2.0\n• Drag to the desktop\n• Dock trigger zone",
                     ),
                     ("Shopping", "- [ ] Milk\n- [ ] Coffee"),
                     ("", "Call the service centre on Friday"),
@@ -308,7 +311,7 @@ fn show(name: &str) {
 
 /// The toast is not modal, so it needs a message loop of its own.
 fn update_offer(config: &AppConfig, lang: glass_core::UiLang) {
-    let title = format!("GlassShell v1.2.0 - {}", lang.t("upd.available"));
+    let title = format!("GlassShell v1.3.0 - {}", lang.t("upd.available"));
     glass_powertools::notif_banner::show_action_offer_banner(
         glass_powertools::notif_banner::ActionOfferRequest {
             title: &title,

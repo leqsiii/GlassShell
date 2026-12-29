@@ -3,9 +3,13 @@ pub mod control_center;
 pub mod edit_tray_logic;
 mod eq_redraw;
 pub mod flyouts;
+mod island_common;
 pub mod island_drop;
 mod island_mixer;
+mod island_notice;
 mod island_notifications;
+mod island_tabs;
+mod lyrics_card;
 pub mod media_banner;
 pub mod notch_island;
 pub mod popover_manager;
@@ -15,8 +19,9 @@ pub mod tray_tooltip;
 pub mod weather_flyout;
 
 pub use bar::{
-    is_logo_menu_open, is_topbar_animating_global, open_system_logo_menu,
-    refresh_topbar_wallpaper_global, step_topbar_frame_global, TopBarAction, TopBarController,
+    apply_dark_mode_live, is_logo_menu_open, is_topbar_animating_global, open_system_logo_menu,
+    refresh_topbar_wallpaper_global, step_topbar_frame_global, sync_topbar_fullscreen_global,
+    TopBarAction, TopBarController,
 };
 pub use control_center::clear_control_center_caches;
 pub use flyouts::clear_flyout_caches;

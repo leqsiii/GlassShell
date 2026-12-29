@@ -24,28 +24,6 @@ impl SpringConfig {
         epsilon: 0.1,
     };
 
-    /// Smooth hide/show slide for dock and tooltips.
-    pub const MACOS_SLIDE: Self = Self {
-        stiffness: 290.0,
-        damping: 33.4,
-        mass: 1.0,
-        epsilon: 0.02,
-    };
-
-    /// Returns a critically-damped slide spring scaled by user speed multiplier (`0.4..=2.5`).
-    pub fn scaled_slide(speed: f32) -> Self {
-        let s = speed.clamp(0.4, 2.5);
-        // Keeping damping ~ 2 * sqrt(stiffness) preserves crisp zero-overshoot macOS feel at any speed
-        let stiffness = 290.0 * s * s;
-        let damping = 2.0 * stiffness.sqrt() * 0.96;
-        Self {
-            stiffness,
-            damping,
-            mass: 1.0,
-            epsilon: 0.05,
-        }
-    }
-
     /// A picker wheel coasting to its row: critically damped, long enough to read as inertia.
     pub const WHEEL: Self = Self {
         stiffness: 170.0,
@@ -62,68 +40,12 @@ impl SpringConfig {
         epsilon: 0.002,
     };
 
-    /// High-refresh normalized [0..1] open & page transition spring (critically damped ~185ms).
-    pub const NORMALIZED_SMOOTH: Self = Self {
-        stiffness: 280.0,
-        damping: 33.5,
-        mass: 1.0,
-        epsilon: 0.0008,
-    };
-
-    /// Crisp high-refresh normalized [0..1] popup & hover scale spring.
-    pub const NORMALIZED_SNAPPY: Self = Self {
-        stiffness: 340.0,
-        damping: 36.8,
-        mass: 1.0,
-        epsilon: 0.0008,
-    };
-
-    /// Fast, silky normalized [0..1] dismiss spring (~95ms, asymmetric exit, never blocks clicks).
-    pub const NORMALIZED_CLOSE: Self = Self {
-        stiffness: 500.0,
-        damping: 44.7,
-        mass: 1.0,
-        epsilon: 0.001,
-    };
-
-    /// Organic macOS-inspired tab content spring (zeta ≈ 0.78, lively settle ~250ms).
-    pub const MACOS_TAB_SPRING: Self = Self {
-        stiffness: 420.0,
-        damping: 32.0,
-        mass: 1.0,
-        epsilon: 0.001,
-    };
-
-    /// Snappy floating glass sidebar pill glide (zeta ≈ 0.80, ~210ms settle).
-    pub const MACOS_PILL_GLIDE: Self = Self {
-        stiffness: 460.0,
-        damping: 34.5,
-        mass: 1.0,
-        epsilon: 0.15,
-    };
-
-    /// Snappy critically-damped exit for popups and Island states (zeta = 1.00).
-    pub const MACOS_DISMISS: Self = Self {
-        stiffness: 580.0,
-        damping: 48.2,
-        mass: 1.0,
-        epsilon: 0.002,
-    };
-
     /// Subtle organic iOS Dynamic Island spring morph for standalone pill <-> peek <-> expanded.
     pub const IOS_ISLAND_MORPH: Self = Self {
         stiffness: 410.0,
         damping: 33.5,
         mass: 1.0,
         epsilon: 0.12,
-    };
-
-    /// Tactile button/tile/icon press spring (`1.0 -> 0.96 -> 1.0`, zeta ≈ 0.90).
-    pub const MACOS_PRESS: Self = Self {
-        stiffness: 650.0,
-        damping: 46.0,
-        mass: 1.0,
-        epsilon: 0.002,
     };
 
     /// Constructs a `SpringConfig` from Apple-style `(response_s, damping_ratio)` parameters:
@@ -257,14 +179,6 @@ impl SpringConfig {
         damping: 24.0,
         mass: 1.0,
         epsilon: 0.05,
-    };
-
-    /// Toggle knob glide.
-    pub const TOGGLE_GLIDE: Self = Self {
-        stiffness: 380.0,
-        damping: 36.0,
-        mass: 1.0,
-        epsilon: 0.001,
     };
 
     /// Top Bar tray overflow expand and collapse.
@@ -558,9 +472,9 @@ mod tests {
     }
 
     #[test]
-    fn scaled_slide_speed_and_extreme_dt_are_stable() {
-        let mut slow = Spring::new(0.0, SpringConfig::scaled_slide(0.5));
-        let mut fast = Spring::new(0.0, SpringConfig::scaled_slide(2.0));
+    fn dock_hide_speed_and_extreme_dt_are_stable() {
+        let mut slow = Spring::new(0.0, SpringConfig::scaled_dock_hide(0.5, false));
+        let mut fast = Spring::new(0.0, SpringConfig::scaled_dock_hide(2.0, false));
         slow.set_target(100.0);
         fast.set_target(100.0);
 
@@ -584,10 +498,7 @@ mod tests {
 
     #[test]
     fn normalized_springs_converge_smoothly_at_240hz() {
-        for cfg in [
-            SpringConfig::NORMALIZED_SMOOTH,
-            SpringConfig::NORMALIZED_SNAPPY,
-        ] {
+        for cfg in [SpringConfig::SPRING_SPACE, SpringConfig::SPRING_SNAPPY] {
             let mut s = Spring::new(0.0, cfg);
             s.set_target(1.0);
             let mut steps = 0;
@@ -612,8 +523,8 @@ mod tests {
         for cfg in [
             SpringConfig::MACOS_MAGNIFY,
             SpringConfig::MACOS_BOUNCE,
-            SpringConfig::MACOS_SLIDE,
-            SpringConfig::NORMALIZED_SMOOTH,
+            SpringConfig::SPRING_MORPH,
+            SpringConfig::SPRING_SPACE,
         ] {
             let mut s60 = Spring::new(0.0, cfg);
             let mut s240 = Spring::new(0.0, cfg);

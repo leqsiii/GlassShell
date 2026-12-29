@@ -185,14 +185,7 @@ pub fn write_zip_archive(dest: &Path, entries: &[(&str, &[u8])]) -> Result<(), S
         }
     }
     let bytes = write_zip_bytes(entries)?;
-    let tmp = dest.with_extension("zip.tmp");
-    fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, dest)
-        .or_else(|_| {
-            let _ = fs::remove_file(&tmp);
-            fs::write(dest, &bytes)
-        })
-        .map_err(|e| e.to_string())
+    crate::atomic_file::replace_file(dest, &bytes).map_err(|e| e.to_string())
 }
 
 fn read_u16(b: &[u8], off: usize) -> Result<u16, String> {

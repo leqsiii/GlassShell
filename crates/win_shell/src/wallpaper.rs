@@ -793,60 +793,8 @@ fn decode_wic_fit_long_edge_pbgra(path: &Path, max_long_edge: u32) -> Option<(u3
     if !is_safe_local_preview_path(path) || !path.is_file() {
         return None;
     }
-    let _com = ComApartmentGuard::ensure_any().ok()?;
-    let path_h = HSTRING::from(path.as_os_str());
-    // SAFETY: All WIC interfaces are owned RAII COM objects and buffer size is checked.
-    unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = SHCreateStreamOnFileW(&path_h, STGM_READ.0).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let mut src_w = 0u32;
-        let mut src_h = 0u32;
-        frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        if src_w == 0
-            || src_h == 0
-            || src_w > MAX_WALLPAPER_SOURCE_EDGE
-            || src_h > MAX_WALLPAPER_SOURCE_EDGE
-        {
-            return None;
-        }
-        let max_e = max_long_edge.clamp(64, MAX_FX_DIM_LONG_EDGE);
-        let (dst_w, dst_h) = if src_w.max(src_h) > max_e {
-            let s = max_e as f64 / src_w.max(src_h) as f64;
-            (
-                (src_w as f64 * s).round().max(1.0) as u32,
-                (src_h as f64 * s).round().max(1.0) as u32,
-            )
-        } else {
-            (src_w, src_h)
-        };
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
-            .ok()?;
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &scaler,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        let stride = dst_w.checked_mul(4)?;
-        let total = (stride as usize).checked_mul(dst_h as usize)?;
-        let mut buf = vec![0u8; total];
-        converter
-            .CopyPixels(std::ptr::null(), stride, &mut buf)
-            .ok()?;
-        Some((dst_w, dst_h, buf))
-    }
+    let max_dim = max_long_edge.clamp(64, MAX_FX_DIM_LONG_EDGE);
+    crate::wic_decode::decode_file_fit(path, max_dim, |w, h| w.max(h) <= MAX_WALLPAPER_SOURCE_EDGE)
 }
 
 fn encode_pbgra_to_jpeg_atomic(

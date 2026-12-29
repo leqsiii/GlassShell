@@ -41,23 +41,24 @@ pub use components::{
     draw_button, draw_compact_precision_slider, draw_device_list_item, draw_dialog_frame,
     draw_dialog_nav, draw_dropdown, draw_empty_state, draw_floating_glass_pill, draw_focus_ring,
     draw_glass_surface, draw_hold_to_confirm_button, draw_icon_button, draw_inset_group,
-    draw_inset_row_divider, draw_keycap_badge, draw_loading_state, draw_mini_badge, draw_page_dots,
-    draw_progress_indicator, draw_search_field, draw_search_field_editing, draw_section_header,
-    draw_segmented_control, draw_segmented_control_animated, draw_segmented_control_edges,
-    draw_semantic_badge, draw_settings_card, draw_settings_row, draw_settings_section, draw_slider,
+    draw_inset_row_divider, draw_keycap_badge, draw_level_bubble, draw_loading_state,
+    draw_mini_badge, draw_page_dots, draw_progress_indicator, draw_search_field,
+    draw_search_field_editing, draw_section_header, draw_segmented_control,
+    draw_segmented_control_animated, draw_segmented_control_edges, draw_semantic_badge,
+    draw_settings_card, draw_settings_row, draw_settings_section, draw_slider, draw_state_mark,
     draw_status_indicator, draw_synchronized_soundwave, draw_tile_plate, draw_toast_pill,
     draw_toggle, draw_tooltip_bubble, draw_traffic_lights, fitted_segment_edges,
     measure_apply_bar_rects, resolve_visualizer_duo_colors, search_field_text_rect,
-    text_pair_rects, toggle_knob_color, whole_line_rect, ApplyBarLabels, ApplyBarRects,
-    ApplyBarState, BeatRimGeometry, ButtonVariant, ControlState, GlassSurfaceLevel,
-    SoundwaveLayout, StatusTone, TrafficLightKind, DIALOG_HEADER_H, DIALOG_NAV_W, DIALOG_PAD,
-    TOGGLE_KNOB_WHITE, VIZ_FALLBACK_END, VIZ_FALLBACK_START,
+    text_pair_rects, toggle_knob_color, tooltip_text_rect, tooltip_width, whole_line_rect,
+    ApplyBarLabels, ApplyBarRects, ApplyBarState, BeatRimGeometry, ButtonVariant, ControlState,
+    GlassSurfaceLevel, SoundwaveLayout, StateMark, StatusTone, TrafficLightKind, DIALOG_HEADER_H,
+    DIALOG_NAV_W, DIALOG_PAD, TOGGLE_KNOB_WHITE, VIZ_FALLBACK_END, VIZ_FALLBACK_START,
 };
 pub use components::{draw_hover_glint, draw_hover_glint_at, ControlLight};
 pub use composition_blur::{shutdown_composition_blur, CompositionCardLayer, RoundedBlurBackdrop};
 pub use confirm_dialog::{
-    compute_confirm_dialog_height, confirm_dialog_radius_dip, show_macos_confirm_dialog,
-    ConfirmDialogIcon, ConfirmDialogOptions,
+    compute_confirm_dialog_height, show_macos_confirm_dialog, ConfirmDialogIcon,
+    ConfirmDialogOptions,
 };
 pub use control_anim::{ControlAnims, HoverFade};
 pub use device_loss::WM_APP_GFX_DEVICE_LOST;
@@ -71,9 +72,9 @@ pub use icons_vec::{
     draw_vec_control_center, draw_vec_copy, draw_vec_desktop, draw_vec_display,
     draw_vec_dock_glyph, draw_vec_drag_grip, draw_vec_earbud, draw_vec_earbuds, draw_vec_ethernet,
     draw_vec_file_doc, draw_vec_file_image, draw_vec_gamepad, draw_vec_gauge, draw_vec_gear,
-    draw_vec_glass_emblem, draw_vec_headphones, draw_vec_history, draw_vec_hotspot,
+    draw_vec_glass_emblem, draw_vec_headphones, draw_vec_history, draw_vec_home, draw_vec_hotspot,
     draw_vec_hourglass, draw_vec_island, draw_vec_keyboard, draw_vec_laptop, draw_vec_leaf,
-    draw_vec_lock, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
+    draw_vec_lock, draw_vec_lyrics, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
     draw_vec_media_prev, draw_vec_mic, draw_vec_mic_off, draw_vec_minus, draw_vec_mirror,
     draw_vec_mixer_sliders, draw_vec_moon, draw_vec_motion, draw_vec_mouse, draw_vec_music_note,
     draw_vec_output_device, draw_vec_pencil, draw_vec_phone, draw_vec_plug, draw_vec_plus,
@@ -84,7 +85,7 @@ pub use icons_vec::{
     draw_vec_top_bar, draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
     draw_vec_wifi_strength, draw_vec_windows, icon_stroke,
 };
-pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle, LYRIC_ROW_H};
+pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle};
 pub use monitor::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, fit_dpi, fit_dpi_change,
     hide_before_teardown, monitor_from_cursor, monitor_from_point, monitor_from_window,
@@ -112,11 +113,11 @@ pub use pods_view::{
 pub use popover::{
     active_modal_hwnd, clear_bg_shell_tick, cloak_dialog, coalesce_mouse_move_batch,
     defer_until_modal_closed, defer_until_popups_dismissed, dismiss_active_modal, fade_dialog,
-    force_foreground_window, ignore_input_while_closing, is_bg_shell_animating,
-    is_bg_shell_ticks_paused, is_key_down, is_quiet_popup, is_user_input, persistent_modal_open,
-    popup_keys_are_forwarded, present_popup, pump_messages_coalescing_mouse, quiet_popup_char,
-    quits_on_close, register_bg_shell_tick, register_shell_close, replace_open_submenu,
-    request_text_focus, run_modal_frame_loop, set_bg_shell_ticks_paused,
+    force_foreground_window, forget_deferred_message, ignore_input_while_closing,
+    is_bg_shell_animating, is_bg_shell_ticks_paused, is_key_down, is_quiet_popup, is_user_input,
+    persistent_modal_open, popup_keys_are_forwarded, present_popup, pump_messages_coalescing_mouse,
+    quiet_popup_char, quits_on_close, register_bg_shell_tick, register_shell_close,
+    replace_open_submenu, request_text_focus, run_modal_frame_loop, set_bg_shell_ticks_paused,
     set_start_menu_keep_dock_hwnd, set_start_menu_keep_dock_visible,
     should_tick_background_in_modal, show_glass_popover, show_glass_popover_themed,
     show_glass_popover_themed_rtl, start_menu_keep_dock_visible, step_bg_shell_frame,

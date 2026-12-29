@@ -11,6 +11,7 @@ pub mod deferred;
 pub mod dongle_mouse;
 pub mod drag_out;
 pub mod ear_pause;
+pub mod file_drop;
 pub mod file_search;
 pub mod file_transfers;
 pub mod gamepad;
@@ -43,6 +44,7 @@ pub mod user_profile;
 pub mod wallpaper;
 pub mod watchdog;
 pub mod weather;
+pub mod wic_decode;
 pub mod window_capture;
 pub mod window_control;
 pub mod windows_tracker;
@@ -77,8 +79,8 @@ pub use audio_mixer::{
     reset_app_audio_output_device, resolve_media_source_audio, resolve_media_source_audio_binding,
     set_app_audio_mute, set_app_audio_output_device, set_app_audio_volume,
     set_default_audio_input_device, set_default_audio_output_device, set_pid_audio_output_device,
-    set_spatial_audio_format, unpack_audio_policy_device_id, AppAudioSession, AudioRoutingError,
-    MediaAudioBinding, SpatialAudioOption,
+    set_spatial_audio_format, step_app_audio_volume, unpack_audio_policy_device_id,
+    AppAudioSession, AudioRoutingError, MediaAudioBinding, SpatialAudioOption,
 };
 pub use audio_viz::{
     audio_viz_beat_pulse, audio_viz_frame, audio_viz_frame_due, audio_viz_hibernate_if_unused,
@@ -253,11 +255,11 @@ pub use system_ops::{
     toggle_energy_saver, toggle_energy_saver_detailed, toggle_high_contrast, toggle_live_captions,
     toggle_magnifier, toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute,
     toggle_narrator, toggle_night_light, toggle_osk, toggle_window_topmost,
-    topbar_monitor_max_width_dip, AutostartStatus, BatteryDetails, BatteryHardwareInfo,
-    BatteryRecommendation, CleanupOptions, CleanupReport, DisplayModeInfo, DisplayPowerState,
-    DisplayTopology, EnergySaverToggleOutcome, HardwareProfile, LocalDateTime, PowerMode,
-    PowerPlanEntry, PowerSettingNotifyGuard, PowerSourceState, RecentItem, SessionLockEvent,
-    SessionNotifyGuard, SystemHighContrastColors, SystemSpecs, UninstallReport, VolumeKey,
+    topbar_monitor_max_width_dip, windows_text_scale, AutostartStatus, BatteryDetails,
+    BatteryHardwareInfo, BatteryRecommendation, CleanupOptions, CleanupReport, DisplayModeInfo,
+    DisplayPowerState, DisplayTopology, EnergySaverToggleOutcome, HardwareProfile, LocalDateTime,
+    PowerMode, PowerPlanEntry, PowerSettingNotifyGuard, PowerSourceState, RecentItem,
+    SessionLockEvent, SessionNotifyGuard, SystemHighContrastColors, SystemSpecs, VolumeKey,
     WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 pub use taskbar::{
@@ -271,14 +273,14 @@ pub use taskbar::{
     WindowsTaskbarSettings,
 };
 pub use tray_reader::{
-    set_tray_maint_interval_ms, set_tray_reader_suspended, SystemTrayMirror, TrayAppIcon,
-    TrayIconKey, TrayMouseEvent,
+    set_tray_maint_interval_ms, set_tray_reader_bar_enabled, set_tray_reader_suspended,
+    SystemTrayMirror, TrayAppIcon, TrayIconKey, TrayMouseEvent,
 };
 pub use updater_win::{
     apply_staged_update_cli_with_options, check_for_updates_startup_sync, check_for_updates_sync,
     extract_zip_to_dir, launch_staged_updater, sha256_bytes, sha256_file, sha256_raw,
     spawn_relaunch, stage_portable_update, verify_ecdsa_p256_signature,
-    verify_release_manifest_signature, StagedUpdate,
+    verify_release_manifest_signature, StagedUpdate, UPDATE_FROM_ARG, UPDATE_HASH_ARG,
 };
 pub use wallpaper::{
     analyze_wallpaper_pixels, apply_wallpaper_fx_in_place, apply_wallpaper_picture,

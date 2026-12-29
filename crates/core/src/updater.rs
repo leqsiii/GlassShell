@@ -298,7 +298,11 @@ fn select_portable_asset(assets: &[ReleaseAsset], arch: &str) -> Option<ReleaseA
         .or_else(|| {
             assets.iter().find(|a| {
                 let nl = a.name.to_ascii_lowercase();
-                nl.ends_with(".zip") && nl.contains("portable")
+                // Only a package that names no architecture: another one would not start here.
+                nl.ends_with(".zip")
+                    && nl.contains("portable")
+                    && !nl.contains("x64")
+                    && !nl.contains("arm64")
             })
         })
         .cloned()
@@ -577,17 +581,12 @@ pub fn record_update_history_at(
     status: &str,
     notes: &str,
 ) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut store = UpdateHistoryStore {
-        entries: load_update_history_from(path),
-    };
+    let mut entries = load_update_history_from(path);
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    store.entries.insert(
+    entries.insert(
         0,
         UpdateHistoryEntry {
             timestamp_unix: ts,
@@ -597,9 +596,44 @@ pub fn record_update_history_at(
             notes: notes.to_string(),
         },
     );
-    store.entries.truncate(25);
-    if let Ok(text) = toml::to_string_pretty(&store) {
-        let _ = fs::write(path, text);
+    entries.truncate(25);
+    save_update_history(path, entries);
+}
+
+fn save_update_history(path: &Path, entries: Vec<UpdateHistoryEntry>) {
+    let saved = toml::to_string_pretty(&UpdateHistoryStore { entries })
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            crate::atomic_file::replace_file(path, text.as_bytes()).map_err(|e| e.to_string())
+        });
+    if let Err(e) = saved {
+        crate::logging::log_msg(
+            crate::config::LogLevel::Warn,
+            "updater",
+            &format!("Update history was not saved: {e}"),
+        );
+    }
+}
+
+/// The new files are in place, but the new version has not started yet.
+pub const UPDATE_PENDING: &str = "Pending";
+pub const UPDATE_INSTALLED: &str = "Installed";
+/// The old version stayed as it was.
+pub const UPDATE_FAILED: &str = "Failed";
+
+/// Called once the shell is up: the update to this version is installed only now.
+pub fn confirm_installed_update() {
+    confirm_installed_update_at(&paths::current_paths().update_history_path(), APP_VERSION);
+}
+
+fn confirm_installed_update_at(path: &Path, version: &str) {
+    let mut entries = load_update_history_from(path);
+    let Some(last) = entries.first_mut() else {
+        return;
+    };
+    if last.status == UPDATE_PENDING && last.to_version == version {
+        last.status = UPDATE_INSTALLED.into();
+        save_update_history(path, entries);
     }
 }
 
@@ -617,6 +651,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_update_is_installed_only_after_its_version_has_started() {
+        let path = std::env::temp_dir().join(format!("glass_confirm_{}.toml", std::process::id()));
+        let _ = fs::remove_file(&path);
+        let status = || load_update_history_from(&path)[0].status.clone();
+        confirm_installed_update_at(&path, "2.0.0");
+        assert!(!path.exists());
+
+        record_update_history_at(&path, "1.0.0", "2.0.0", UPDATE_PENDING, "");
+        confirm_installed_update_at(&path, "1.0.0");
+        assert_eq!(status(), UPDATE_PENDING, "the old version runs");
+        confirm_installed_update_at(&path, "2.0.0");
+        assert_eq!(status(), UPDATE_INSTALLED);
+
+        record_update_history_at(&path, "2.0.0", "3.0.0", UPDATE_FAILED, "");
+        confirm_installed_update_at(&path, "3.0.0");
+        assert_eq!(status(), UPDATE_FAILED);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn a_manifest_alone_offers_an_update_with_urls_pinned_to_its_tag() {
         let text = r#"
             schema_version = 1
@@ -629,9 +683,10 @@ mod tests {
             architecture = "Windows-x64"
             size = 10
             sha256 = "00"
-        "#;
+        "#
+        .replace("Windows-x64", PORTABLE_ARCH);
         let cfg = UpdateConfig::default();
-        let release = release_from_manifest(text, &cfg).unwrap();
+        let release = release_from_manifest(&text, &cfg).unwrap();
         let pinned = "https://github.com/leqsiii/GlassShell/releases/download/v9.0.0/";
         let zip = release.portable_asset.as_ref().unwrap();
         assert!(zip.download_url.starts_with(pinned));
@@ -647,6 +702,32 @@ mod tests {
         ));
         let elsewhere = text.replace("tag = \"v9.0.0\"", "tag = \"v9.0.0/../x\"");
         assert!(release_from_manifest(&elsewhere, &cfg).is_err());
+    }
+
+    #[test]
+    fn each_architecture_gets_only_its_own_package() {
+        let assets = |names: &[&str]| -> Vec<ReleaseAsset> {
+            names
+                .iter()
+                .map(|name| ReleaseAsset {
+                    name: name.to_string(),
+                    size: 1,
+                    download_url: String::new(),
+                })
+                .collect()
+        };
+        let x64 = "GlassShell-v1.2.0-Windows-x64-Portable.zip";
+        let arm = "GlassShell-v1.2.0-Windows-ARM64-Portable.zip";
+        let picked = |names: &[&str], arch: &str| {
+            select_portable_asset(&assets(names), arch).map(|a| a.name)
+        };
+        for names in [[x64, arm], [arm, x64]] {
+            assert_eq!(picked(&names, "Windows-x64").as_deref(), Some(x64));
+            assert_eq!(picked(&names, "Windows-ARM64").as_deref(), Some(arm));
+        }
+        assert_eq!(picked(&[x64], "Windows-ARM64"), None);
+        assert_eq!(picked(&[arm], "Windows-x64"), None);
+        assert!(picked(&["MyShell-Portable.zip"], "Windows-ARM64").is_some());
     }
 
     #[test]
@@ -671,8 +752,9 @@ mod tests {
               {"name": "SHA256SUMS.txt", "size": 90, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.1.0/SHA256SUMS.txt"}
             ]
           }
-        ]"#;
-        let parsed = parse_github_releases_json(json).unwrap();
+        ]"#
+        .replace("Windows-x64", PORTABLE_ARCH);
+        let parsed = parse_github_releases_json(&json).unwrap();
         match select_best_release(&parsed, "1.0.0", UpdateChannel::Stable, "") {
             UpdateCheckResult::UpdateAvailable(r) => {
                 assert_eq!(r.version.to_string(), "1.1.0");

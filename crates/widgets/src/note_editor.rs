@@ -1,10 +1,9 @@
 use glass_core::widgets::{WidgetNote, MAX_NOTES};
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
-    force_foreground_window, has_native_blur, monitor_from_cursor, monitor_from_point,
-    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX,
-    PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_dialog_frame,
+    force_foreground_window, monitor_from_cursor, monitor_from_point, ActiveModalGuard,
+    DesignTokens, FontWeight, GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,16 +54,9 @@ enum NoteHit {
     SaveBtn,
 }
 
-enum NoteBackdrop {
-    Win11(RoundedBlurBackdrop),
-    Win10(GlassBackdropWindow),
-    None,
-}
-
 struct NoteEditorState {
     hwnd: HWND,
     surface: GfxSurface,
-    backdrop: NoteBackdrop,
     tokens: DesignTokens,
     lang: UiLang,
     dpi: f32,
@@ -390,38 +382,6 @@ impl NoteEditorState {
         self.animating = false;
     }
 
-    fn sync_backdrop(&mut self, show: bool) {
-        let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round();
-        match &mut self.backdrop {
-            NoteBackdrop::Win11(bd) => {
-                if show && self.tokens.effects.blur_enabled {
-                    bd.set_dark(self.tokens.dark);
-                    bd.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
-                } else {
-                    bd.set_visible(false);
-                }
-            }
-            NoteBackdrop::Win10(bd) => {
-                if show && self.tokens.effects.blur_enabled {
-                    bd.sync_pair_rounded(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        self.x_px,
-                        self.y_px,
-                        self.w_px,
-                        self.h_px,
-                        rad_px as i32,
-                        SWP_NOACTIVATE,
-                        true,
-                    );
-                } else {
-                    bd.hide();
-                }
-            }
-            NoteBackdrop::None => {}
-        }
-    }
-
     fn step_frame(&mut self) {
         let now = Instant::now();
         let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
@@ -432,7 +392,6 @@ impl NoteEditorState {
         if self.closing && self.open_spring.value <= 0.04 {
             self.closed = true;
             self.animating = false;
-            self.sync_backdrop(false);
             return;
         }
         self.animating = a1 || a2 || self.closing;
@@ -462,7 +421,7 @@ impl NoteEditorState {
                 };
                 ctx.SetTransform(&root_mat);
 
-                glass_gfx::draw_dialog_frame(&self.surface, EDITOR_W, EDITOR_H, t, open_t);
+                draw_dialog_frame(&self.surface, EDITOR_W, EDITOR_H, t, open_t);
 
                 let f_title = self
                     .surface
@@ -497,7 +456,7 @@ impl NoteEditorState {
                     .ok()?;
                 let ib = self
                     .surface
-                    .get_or_create_brush(color_with_alpha(t.surface_idle, open_t))
+                    .get_or_create_brush(color_with_alpha(t.card, open_t))
                     .ok()?;
 
                 glass_gfx::draw_dialog_nav(
@@ -628,21 +587,14 @@ impl NoteEditorState {
     }
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         NOTE_EDITOR.with(|c| {
             // Let go before the next message is pumped.
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
-                let (blur, win10) = match &mut s.backdrop {
-                    NoteBackdrop::Win11(b) => (Some(b), None),
-                    NoteBackdrop::Win10(b) => (None, Some(&*b)),
-                    NoteBackdrop::None => (None, None),
-                };
                 frame(glass_gfx::DialogLayers {
                     surface: Some(&mut s.surface),
-                    blur,
-                    win10,
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -727,7 +679,6 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                                 SWP_NOZORDER | SWP_NOACTIVATE,
                             );
                             let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
-                            st.sync_backdrop(true);
                             st.render();
                         }
                     }
@@ -743,17 +694,6 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         if GetWindowRect(hwnd, &mut rc).is_ok() {
                             st.x_px = rc.left;
                             st.y_px = rc.top;
-                            if let NoteBackdrop::Win10(ref bd) = st.backdrop {
-                                if st.tokens.effects.blur_enabled && !st.closing {
-                                    bd.move_behind(
-                                        hwnd,
-                                        rc.left,
-                                        rc.top,
-                                        rc.right - rc.left,
-                                        rc.bottom - rc.top,
-                                    );
-                                }
-                            }
                         }
                     }
                 }
@@ -1214,26 +1154,9 @@ pub fn show_note_editor(
         )
         .ok()?;
 
-        let tokens = DesignTokens::from_theme(theme);
-        let backdrop = if tokens.effects.blur_enabled {
-            if has_native_blur() {
-                match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
-                    Ok(bd) => NoteBackdrop::Win11(bd),
-                    Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)
-                        .map(NoteBackdrop::Win10)
-                        .unwrap_or(NoteBackdrop::None),
-                }
-            } else {
-                GlassBackdropWindow::new_with_blur(tokens.dark, true)
-                    .map(NoteBackdrop::Win10)
-                    .unwrap_or(NoteBackdrop::None)
-            }
-        } else {
-            NoteBackdrop::None
-        };
+        let tokens = DesignTokens::solid_window(theme);
         glass_gfx::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
-            drop(backdrop);
             let _ = DestroyWindow(hwnd);
             return None;
         };
@@ -1253,7 +1176,6 @@ pub fn show_note_editor(
         let mut st = NoteEditorState {
             hwnd,
             surface,
-            backdrop,
             tokens,
             lang,
             dpi,
@@ -1283,7 +1205,6 @@ pub fn show_note_editor(
             closed: false,
             destroyed: false,
         };
-        st.sync_backdrop(true);
         st.render();
         NOTE_EDITOR.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {

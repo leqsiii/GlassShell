@@ -4,10 +4,10 @@ use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::WinKeyTarget;
 use glass_core::{
-    AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset, DockConfig,
-    DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
-    NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, SpacesStore, SplitCenter,
-    Spring, ThemeMode, TopBarConfig, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
+    AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, ClockDateStyle,
+    CornerPreset, DockConfig, DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset,
+    LogLevel, ModuleVisibility, NotificationBannerPosition, SpacesStore, SplitCenter, Spring,
+    ThemeMode, TopBarConfig, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
     UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
 };
 use glass_gfx::{FontWeight, GfxSurface, IconBitmap, MotionTokens, TextAlign};
@@ -298,7 +298,7 @@ pub fn reset_section_to_defaults(
     mods: &mut TopBarModulesConfig,
     tab: SettingsTab,
 ) {
-    let def = AppConfig::default();
+    let def = glass_core::new_user_config();
     match tab {
         SettingsTab::General => {
             cfg.general.spotlight_enabled = def.general.spotlight_enabled;
@@ -349,7 +349,7 @@ pub fn reset_section_to_defaults(
             cfg.battery.display_mode = def.battery.display_mode;
             cfg.battery.colorize_icon = def.battery.colorize_icon;
             cfg.media.show_in_topbar = def.media.show_in_topbar;
-            *mods = TopBarModulesConfig::default_minimal();
+            *mods = glass_core::new_user_modules();
         }
         SettingsTab::Island => {
             let screen = cfg.topbar.glass_island.screen;
@@ -405,8 +405,6 @@ pub fn reset_section_to_defaults(
         }
         SettingsTab::Battery => {
             cfg.battery.low_battery_alert_pct = def.battery.low_battery_alert_pct;
-            cfg.battery.reduce_effects_on_battery_saver =
-                def.battery.reduce_effects_on_battery_saver;
         }
         SettingsTab::PowerTools => {
             cfg.powertools = def.powertools;
@@ -455,6 +453,9 @@ pub enum SliderKind {
     DockCornerRadius,
     TextScale,
     AnimIntensity,
+    CursorBlurLength,
+    CursorBlurStrength,
+    CursorBlurMinSpeed,
     CacheLimitMb,
     BackupRetention,
     BatteryScreenTimeout,
@@ -497,6 +498,9 @@ impl SliderKind {
             Self::DockCornerRadius => (8.0, 32.0),
             Self::TextScale => (0.85, 1.25),
             Self::AnimIntensity => (0.25, 1.5),
+            Self::CursorBlurLength => (10.0, 100.0),
+            Self::CursorBlurStrength => (10.0, 90.0),
+            Self::CursorBlurMinSpeed => (0.0, 60.0),
             Self::CacheLimitMb => (16.0, 256.0),
             Self::BackupRetention => (3.0, 30.0),
             Self::BatteryScreenTimeout => (0.0, 60.0),
@@ -543,6 +547,9 @@ impl SliderKind {
             Self::DockCornerRadius => cfg.dock.corner_radius,
             Self::TextScale => cfg.theme.text_scale,
             Self::AnimIntensity => cfg.animations.intensity,
+            Self::CursorBlurLength => cfg.animations.cursor_blur_length_ms as f32,
+            Self::CursorBlurStrength => cfg.animations.cursor_blur_strength_pct as f32,
+            Self::CursorBlurMinSpeed => cfg.animations.cursor_blur_min_speed as f32,
             Self::CacheLimitMb => cfg.performance.cache_limit_mb as f32,
             Self::BackupRetention => cfg.backup.max_backups as f32,
             Self::BatteryScreenTimeout => bat.screen_timeout_dc_min as f32,
@@ -616,6 +623,15 @@ impl SliderKind {
             Self::DockCornerRadius => cfg.dock.corner_radius = v.round(),
             Self::TextScale => cfg.theme.text_scale = (v * 20.0).round() / 20.0,
             Self::AnimIntensity => cfg.animations.intensity = (v * 20.0).round() / 20.0,
+            Self::CursorBlurLength => {
+                cfg.animations.cursor_blur_length_ms = ((v / 5.0).round() * 5.0) as u32
+            }
+            Self::CursorBlurStrength => {
+                cfg.animations.cursor_blur_strength_pct = ((v / 5.0).round() * 5.0) as u32
+            }
+            Self::CursorBlurMinSpeed => {
+                cfg.animations.cursor_blur_min_speed = ((v / 5.0).round() * 5.0) as u32
+            }
             Self::CacheLimitMb => {
                 cfg.performance.cache_limit_mb = ((v / 16.0).round() * 16.0) as u32
             }
@@ -667,6 +683,9 @@ impl SliderKind {
             Self::DockCornerRadius => format!("{:.0} px", cfg.dock.corner_radius),
             Self::TextScale => format!("{:.0}%", cfg.theme.text_scale * 100.0),
             Self::AnimIntensity => format!("{:.2}x", cfg.animations.intensity),
+            Self::CursorBlurLength => format!("{} ms", cfg.animations.cursor_blur_length_ms),
+            Self::CursorBlurStrength => format!("{}%", cfg.animations.cursor_blur_strength_pct),
+            Self::CursorBlurMinSpeed => format!("{} cm/s", cfg.animations.cursor_blur_min_speed),
             Self::CacheLimitMb => format!("{} MB", cfg.performance.cache_limit_mb),
             Self::BackupRetention => format!("{}", cfg.backup.max_backups),
             Self::BatteryScreenTimeout => {
@@ -747,7 +766,6 @@ pub enum ControlAction {
     /// A Windows settings page or tool where a requirement is switched on.
     OpenSystemPage(&'static str),
     ToggleDesktopContextMenu,
-    ToggleWatchdog,
     // Monitor targets
     SetDockMonitor(DockMonitorMode, usize),
     SetTopBarMonitor(TopBarMonitorMode, usize),
@@ -759,8 +777,6 @@ pub enum ControlAction {
     ToggleConfirmDestructive,
     ToggleLayoutSwitchAssist,
     ToggleWidgetsEnabled,
-    ToggleWidgetsLocked,
-    ToggleWidgetsHideFullscreen,
     OpenWidgetGallery,
     OpenDataDir,
     RunFirstRunSetup,
@@ -776,10 +792,9 @@ pub enum ControlAction {
     ToggleWinTaskbarSmallIcons,
     ToggleWinTaskbarBadges,
     OpenWindowsTaskbarSettings,
-    ToggleAutoHide,
-    ToggleAutoHideMax,
     SetDockVisibility(DockVisibility),
     SetDockGlint(DockGlintStyle),
+    SetClockDateStyle(ClockDateStyle),
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
     ToggleDockReserveWorkArea,
@@ -798,17 +813,11 @@ pub enum ControlAction {
     ToggleTopBarUsableWidth,
     FocusTopBarUsableWidth,
     ToggleReserveWorkArea,
-    ToggleAdaptiveBar,
-    ToggleAdaptiveSolid,
     SetTopBarStyle(TopBarStyle),
-    ToggleDisplayIcon,
-    ToggleBluetoothIcon,
-    ToggleMicrophoneIcon,
     ToggleDesktopStrip,
     ToggleCursorLight,
     ToggleAdaptivePreserveBrightDark,
     ReplayAnimationPreview,
-    ToggleMediaInTopBar,
     ToggleMediaToast,
     TogglePlayerVisualizer,
     ToggleTopbarVisualizer,
@@ -820,7 +829,6 @@ pub enum ControlAction {
     ToggleWidgetBeatGlow,
     SetBeatRimIntensity(BeatRimIntensity),
     ToggleDockBeatBorder,
-    ToggleStandaloneVisualizer,
     ToggleGlobalMenu,
     ToggleGlassIsland,
     SetGlassIslandMode(GlassIslandMode),
@@ -836,8 +844,6 @@ pub enum ControlAction {
     ToggleIslandShowShelf,
     ToggleLyrics,
     ToggleLyricsWords,
-    ToggleSystemTray,
-    ToggleClock,
     ToggleClockCentered,
     ToggleClock24h,
     ToggleClockSeconds,
@@ -845,12 +851,9 @@ pub enum ControlAction {
     ToggleWeatherWidget,
     ToggleWeatherFahrenheit,
     ToggleDockSearchButton,
-    ToggleKbLayout,
     ToggleShowBattery,
     SetTopBarModuleMode(usize, ModuleVisibility),
     CycleTopBarModuleZone(usize),
-    MoveTopBarModuleUp(usize),
-    MoveTopBarModuleDown(usize),
     SelectTopBarModule(usize),
     ResetTopBarModulesDefault,
     EnterTopBarEditMode,
@@ -893,14 +896,14 @@ pub enum ControlAction {
     ToggleAnimations,
     ToggleReducedMotion,
     ToggleRespectOsMotion,
+    ToggleCursorBlur,
+    ToggleCursorBlurFullscreen,
     ToggleHaptics,
     // Performance
-    SetPerfProfile(PerformanceProfile),
     ToggleHardwareAccel,
     // Battery
     SetBatDisplayMode(BatteryDisplayMode),
     ToggleBatColorize,
-    ToggleBatReduceEffects,
     SetPowerMode(PowerMode),
     GenerateBatteryReport,
     OpenWinPowerSettings,
@@ -910,7 +913,6 @@ pub enum ControlAction {
     TogglePtColorPicker,
     TogglePtWindowHopper,
     TogglePtPlainPaste,
-    TogglePtLightSwitch,
     TogglePtScreenRuler,
     TogglePtFancyZones,
     TogglePtPowerDisplay,
@@ -953,14 +955,11 @@ pub enum ControlAction {
     ResetSpaceTemplates,
     CaptureSpace,
     RestoreSpace(u64),
-    CreateSpaceFromPreset(SpaceGridPreset),
-    ApplySpacePreset(u64, SpaceGridPreset),
     DeleteSpace(u64),
     SetLogLevel(LogLevel),
     ToggleDiagnosticMode,
     ExportDiagnostics,
     // Backup & Restore
-    SetRestoreCategory(BackupCategory),
     CreateQuickBackup,
     ToggleAutoBackupBeforeUpdate,
     ExportBackupZip,
@@ -1668,7 +1667,7 @@ mod tests {
             reset_section_to_defaults(&mut cfg, &mut mods, tab);
             cfg
         };
-        let (def, was) = (AppConfig::default(), changed());
+        let (def, was) = (glass_core::new_user_config(), changed());
 
         let bar = reset(SettingsTab::TopBar);
         assert_eq!(bar.topbar.height, def.topbar.height);

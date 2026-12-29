@@ -8,8 +8,8 @@ use crate::state::{
     calendar_cell, calendar_grid_area, calendar_nav_rects, checklist_progress, day_number,
     edit_remove_rect, edit_resize_rect, is_weekend_col, month_name, parse_note_checklist_line,
     pin_center_pick_rect, shift_year_month, short_weekday_from_iso, weekday_initials, weekday_mon0,
-    weekday_name_mon0, widget_action_rects_ex, widget_settings_gear_rect, CalcRuntimeState,
-    CalendarGrid, ClockRuntimeState, WidgetHitAction, CALC_KEYS, CALENDAR_ROWS,
+    weekday_name_mon0, widget_action_rects_ex, widget_lyrics_rect, widget_settings_gear_rect,
+    CalcRuntimeState, CalendarGrid, ClockRuntimeState, WidgetHitAction, CALC_KEYS, CALENDAR_ROWS,
 };
 use glass_core::{ClockTheme, SurfaceRole, UiLang, WidgetInstance, WidgetKind, WidgetSize};
 use glass_gfx::{
@@ -649,56 +649,71 @@ fn draw_widget_card(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
 
         // Universal subtle hover Settings Gear in top-right corner of EVERY widget
         if rc.hovered && !rc.dragging {
-            let gr = widget_settings_gear_rect(rc.instance, rc.width);
-            let gear_hov = rc.hovered_action == Some(WidgetHitAction::OpenSettings);
-            let over_photo = eff_kind == WidgetKind::Photos && rc.photo_bitmap.is_some();
-            let pill_col = if over_photo {
-                D2D1_COLOR_F {
-                    r: 0.08,
-                    g: 0.09,
-                    b: 0.12,
-                    a: if gear_hov { 0.80 * a } else { 0.56 * a },
+            let lyrics = (rc.lyrics.enabled && rc.instance.has_lyrics_view()).then(|| {
+                let place = widget_lyrics_rect(rc.instance, rc.width);
+                (place, WidgetHitAction::MediaLyrics)
+            });
+            let gear = (
+                widget_settings_gear_rect(rc.instance, rc.width),
+                WidgetHitAction::OpenSettings,
+            );
+            for (gr, action) in lyrics.into_iter().chain([gear]) {
+                let gear_hov = rc.hovered_action == Some(action)
+                    || (action == WidgetHitAction::MediaLyrics && rc.instance.media_lyrics);
+                let over_photo = eff_kind == WidgetKind::Photos && rc.photo_bitmap.is_some();
+                let pill_col = if over_photo {
+                    D2D1_COLOR_F {
+                        r: 0.08,
+                        g: 0.09,
+                        b: 0.12,
+                        a: if gear_hov { 0.80 * a } else { 0.56 * a },
+                    }
+                } else if gear_hov {
+                    color_with_alpha(t.surface_hover, 0.96 * a)
+                } else {
+                    color_with_alpha(t.pill_glass_bg, 0.86 * a)
+                };
+                let g_rad = (gr.bottom - gr.top) * 0.5;
+                if let Ok(gb) = surface.get_or_create_brush(pill_col) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: gr,
+                            radiusX: g_rad,
+                            radiusY: g_rad,
+                        },
+                        &gb,
+                    );
                 }
-            } else if gear_hov {
-                color_with_alpha(t.surface_hover, 0.96 * a)
-            } else {
-                color_with_alpha(t.pill_glass_bg, 0.86 * a)
-            };
-            let g_rad = (gr.bottom - gr.top) * 0.5;
-            if let Ok(gb) = surface.get_or_create_brush(pill_col) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: gr,
-                        radiusX: g_rad,
-                        radiusY: g_rad,
+                draw_specular_rim(surface, gr, g_rad, t, 0.65 * a);
+                let icon_col = if over_photo {
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.96 * a,
+                    }
+                } else if gear_hov {
+                    color_with_alpha(t.text, 0.98 * a)
+                } else {
+                    color_with_alpha(t.text_secondary, 0.92 * a)
+                };
+                let draw_icon = if action == WidgetHitAction::MediaLyrics {
+                    glass_gfx::draw_vec_lyrics
+                } else {
+                    draw_vec_gear
+                };
+                let _ = draw_icon(
+                    surface,
+                    (gr.left + gr.right) * 0.5,
+                    (gr.top + gr.bottom) * 0.5,
+                    if rc.instance.size.is_compact() {
+                        10.5
+                    } else {
+                        12.0
                     },
-                    &gb,
+                    icon_col,
                 );
             }
-            draw_specular_rim(surface, gr, g_rad, t, 0.65 * a);
-            let icon_col = if over_photo {
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.96 * a,
-                }
-            } else if gear_hov {
-                color_with_alpha(t.text, 0.98 * a)
-            } else {
-                color_with_alpha(t.text_secondary, 0.92 * a)
-            };
-            let _ = draw_vec_gear(
-                surface,
-                (gr.left + gr.right) * 0.5,
-                (gr.top + gr.bottom) * 0.5,
-                if rc.instance.size.is_compact() {
-                    10.5
-                } else {
-                    12.0
-                },
-                icon_col,
-            );
         }
 
         // Subtle drag highlight ring when actively repositioning.
@@ -2789,11 +2804,19 @@ unsafe fn draw_stack_widget(
     draw_page_dots(surface, rc, a);
 }
 
-/// The dots on the right edge, one for every page: stack cards and the lyrics of Music.
+/// The dots on the right edge, one for every card of a stack.
 unsafe fn draw_page_dots(surface: &GfxSurface, rc: &WidgetRenderContext<'_>, a: f32) {
-    let (shown, count) = rc.instance.page(rc.lyrics.enabled);
+    let (shown, count) = rc.instance.page();
     let (x, y) = (rc.width - 10.5, rc.height * 0.5);
-    glass_gfx::draw_page_dots(surface, x, y, shown, count, rc.hovered, rc.tokens, a);
+    // Room for half a capsule and the rounded corner at each end.
+    let max_len = rc.height - 28.0;
+    if let Err(e) = glass_gfx::draw_page_dots(surface, x, y, shown, count, max_len, rc.tokens, a) {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Warn,
+            "widgets",
+            &format!("Cannot draw page dots: {e}"),
+        );
+    }
 }
 
 // =========================================================================

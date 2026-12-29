@@ -1,19 +1,14 @@
 //! Sleek native Liquid Glass First-Run Setup / Hardware Preset modal.
 //!
-//! Displays the automatically detected device class (Desktop PC / Laptop / Low-Resource Mode)
-//! and pre-configured module toggles (e.g. Battery, Wi-Fi, Bluetooth, Keyboard Layout hidden
-//! automatically when absent on a desktop PC). Releases `GfxSurface` & trims GPU memory on exit.
+//! Asks only about the large parts of the shell. The indicators of the Top Bar follow the device
+//! (`glass_core::apply_first_run_preset`). Releases `GfxSurface` & trims GPU memory on exit.
 
-use glass_core::{
-    DevicePresetInput, FirstRunPresetSelection, PerformanceProfile, SurfaceRole, ThemeConfig,
-    UiLang,
-};
+use glass_core::{FirstRunPresetSelection, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_inset_row_divider, draw_segmented_control_animated, draw_toggle,
-    is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
-    ControlAnims, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    draw_focus_ring, draw_inset_row_divider, draw_toggle, is_device_loss_hr, monitor_from_cursor,
+    ActiveModalGuard, ButtonVariant, ControlAnims, ControlState, DesignTokens, FontWeight,
+    GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -38,23 +33,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const MODAL_W_DIP: f32 = 548.0;
-const MODAL_H_DIP: f32 = 552.0;
+const MODAL_H_DIP: f32 = 502.0;
 const PAD_DIP: f32 = 24.0;
 const ROW_H_DIP: f32 = 38.0;
-/// Spring key of the profile selector, past every `HitId` discriminant.
-const PERF_ANIM: u32 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitId {
     ToggleDock,
     ToggleTopBar,
-    ToggleBattery,
-    ToggleWifi,
-    ToggleBluetooth,
-    ToggleKeyboard,
+    ToggleStart,
+    ToggleAltTab,
     ToggleGlassIsland,
+    ToggleWidgets,
+    ToggleNotifications,
     ToggleAutostart,
-    Perf(usize),
     Skip,
     Apply,
 }
@@ -62,15 +54,12 @@ enum HitId {
 const FOCUS_ORDER: &[HitId] = &[
     HitId::ToggleDock,
     HitId::ToggleTopBar,
-    HitId::ToggleBattery,
-    HitId::ToggleWifi,
-    HitId::ToggleBluetooth,
-    HitId::ToggleKeyboard,
+    HitId::ToggleStart,
+    HitId::ToggleAltTab,
     HitId::ToggleGlassIsland,
+    HitId::ToggleWidgets,
+    HitId::ToggleNotifications,
     HitId::ToggleAutostart,
-    HitId::Perf(0),
-    HitId::Perf(1),
-    HitId::Perf(2),
     HitId::Skip,
     HitId::Apply,
 ];
@@ -85,15 +74,11 @@ enum Outcome {
 struct FirstRunState {
     hwnd: HWND,
     surface: Option<GfxSurface>,
-    win11_blur: Option<RoundedBlurBackdrop>,
-    win10_backdrop: Option<GlassBackdropWindow>,
-    blur_enabled: bool,
     dpi: f32,
     width_dip: f32,
     height_dip: f32,
     tokens: DesignTokens,
     lang: UiLang,
-    input: DevicePresetInput,
     sel: FirstRunPresetSelection,
     hovered: Option<HitId>,
     pressed: Option<HitId>,
@@ -119,19 +104,12 @@ fn apply_hit_action(st: &mut FirstRunState, hit: HitId) {
     match hit {
         HitId::ToggleDock => st.sel.dock_enabled = !st.sel.dock_enabled,
         HitId::ToggleTopBar => st.sel.topbar_enabled = !st.sel.topbar_enabled,
-        HitId::ToggleBattery => st.sel.show_battery = !st.sel.show_battery,
-        HitId::ToggleWifi => st.sel.show_wifi = !st.sel.show_wifi,
-        HitId::ToggleBluetooth => st.sel.show_bluetooth = !st.sel.show_bluetooth,
-        HitId::ToggleKeyboard => st.sel.show_keyboard_layout = !st.sel.show_keyboard_layout,
+        HitId::ToggleStart => st.sel.start_menu = !st.sel.start_menu,
+        HitId::ToggleAltTab => st.sel.alt_tab = !st.sel.alt_tab,
         HitId::ToggleGlassIsland => st.sel.glass_island_enabled = !st.sel.glass_island_enabled,
+        HitId::ToggleWidgets => st.sel.widgets = !st.sel.widgets,
+        HitId::ToggleNotifications => st.sel.windows_notifications = !st.sel.windows_notifications,
         HitId::ToggleAutostart => st.sel.autostart = !st.sel.autostart,
-        HitId::Perf(i) => {
-            st.sel.perf_profile = match i {
-                0 => PerformanceProfile::LowResource,
-                2 => PerformanceProfile::HighQuality,
-                _ => PerformanceProfile::Balanced,
-            };
-        }
         HitId::Skip => {
             st.outcome = Outcome::UseRecommended;
             st.closed = true;
@@ -207,59 +185,37 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             surface.draw_text_wrapped_ellipsis(st.lang.t(subtitle), &sf, sub_r, &sb);
         }
 
-        // Borderless hairline toggles (zero nested box!), hiding absent hardware rows
-        let mut rows: Vec<(&str, bool, HitId)> = vec![
+        // Borderless hairline toggles (zero nested box!)
+        let tr = |key| st.lang.t(key);
+        let start = format!("{} (Win)", tr("tab.start_menu"));
+        let alt_tab = format!("{} (Alt+Tab)", tr("pt_cfg.alt_tab_title"));
+        let sel = &st.sel;
+        let rows: [(&str, bool, HitId); 8] = [
+            (tr("dock_cfg.enable"), sel.dock_enabled, HitId::ToggleDock),
+            (tr("tb_cfg.enable"), sel.topbar_enabled, HitId::ToggleTopBar),
+            (&start, sel.start_menu, HitId::ToggleStart),
+            (&alt_tab, sel.alt_tab, HitId::ToggleAltTab),
             (
-                st.lang.t("dock_cfg.enable"),
-                st.sel.dock_enabled,
-                HitId::ToggleDock,
+                tr("island.enable"),
+                sel.glass_island_enabled,
+                HitId::ToggleGlassIsland,
+            ),
+            (tr("set.widgets_enable"), sel.widgets, HitId::ToggleWidgets),
+            (
+                tr("notif.bridge_enable"),
+                sel.windows_notifications,
+                HitId::ToggleNotifications,
             ),
             (
-                st.lang.t("tb_cfg.enable"),
-                st.sel.topbar_enabled,
-                HitId::ToggleTopBar,
+                tr("common.autostart"),
+                sel.autostart,
+                HitId::ToggleAutostart,
             ),
         ];
-        if st.input.has_battery {
-            rows.push((
-                st.lang.t("setup.mod_battery"),
-                st.sel.show_battery,
-                HitId::ToggleBattery,
-            ));
-        }
-        if st.input.has_wifi || st.input.has_ethernet {
-            rows.push((
-                st.lang.t("setup.mod_wifi"),
-                st.sel.show_wifi,
-                HitId::ToggleWifi,
-            ));
-        }
-        if st.input.has_bluetooth {
-            rows.push((
-                st.lang.t("setup.mod_bluetooth"),
-                st.sel.show_bluetooth,
-                HitId::ToggleBluetooth,
-            ));
-        }
-        rows.push((
-            st.lang.t("setup.mod_keyboard"),
-            st.sel.show_keyboard_layout,
-            HitId::ToggleKeyboard,
-        ));
-        rows.push((
-            st.lang.t("island.enable"),
-            st.sel.glass_island_enabled,
-            HitId::ToggleGlassIsland,
-        ));
-        rows.push((
-            st.lang.t("common.autostart"),
-            st.sel.autostart,
-            HitId::ToggleAutostart,
-        ));
 
         let group_top = 92.0;
         // Short screens clamp the window: the rows give way, the footer stays clear.
-        let rows_room = h - PAD_DIP - 36.0 - 12.0 - 32.0 - 18.0 - group_top;
+        let rows_room = h - PAD_DIP - 36.0 - 12.0 - group_top;
         let row_h = (rows_room / rows.len() as f32).clamp(26.0, ROW_H_DIP);
         let group_r = D2D_RECT_F {
             left: PAD_DIP,
@@ -388,50 +344,6 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             st.hits.push((row_rect, *hit));
         }
 
-        // Performance Profile selector
-        let seg_top = group_r.bottom + 18.0;
-        let seg_r = D2D_RECT_F {
-            left: PAD_DIP,
-            top: seg_top,
-            right: w - PAD_DIP,
-            bottom: seg_top + 32.0,
-        };
-        let perf_labels = [
-            st.lang.t("perf.low"),
-            st.lang.t("perf.balanced"),
-            st.lang.t("perf.high"),
-        ];
-        let sel_idx = match st.sel.perf_profile {
-            PerformanceProfile::LowResource => 0,
-            PerformanceProfile::Balanced => 1,
-            PerformanceProfile::HighQuality => 2,
-        };
-        let hov_idx = match st.hovered {
-            Some(HitId::Perf(i)) => Some(i),
-            _ => None,
-        };
-        let perf_pos = st
-            .anims
-            .value(PERF_ANIM, sel_idx as f32, t.motion.snappy_spring);
-        let seg_rects = draw_segmented_control_animated(
-            surface,
-            seg_r,
-            &perf_labels,
-            sel_idx,
-            Some(perf_pos),
-            hov_idx,
-            false,
-            t,
-            1.0,
-            rtl,
-        );
-        for (i, r) in seg_rects.into_iter().enumerate() {
-            if st.kb_nav && st.focused == Some(HitId::Perf(i)) {
-                draw_focus_ring(surface, r, t.radii.sm, t, 1.0);
-            }
-            st.hits.push((r, HitId::Perf(i)));
-        }
-
         // One primary action; the alternative is a quiet link under it.
         let apply_r = D2D_RECT_F {
             left: PAD_DIP,
@@ -503,28 +415,11 @@ fn render_first_run(st: &mut FirstRunState) {
     }
 }
 
-fn focus_id_visible(id: HitId, input: &DevicePresetInput) -> bool {
-    match id {
-        HitId::ToggleBattery => input.has_battery,
-        HitId::ToggleWifi => input.has_wifi || input.has_ethernet,
-        HitId::ToggleBluetooth => input.has_bluetooth,
-        _ => true,
-    }
-}
-
 fn move_focus(st: &mut FirstRunState, delta: isize) {
-    let visible: Vec<HitId> = FOCUS_ORDER
-        .iter()
-        .copied()
-        .filter(|&id| focus_id_visible(id, &st.input))
-        .collect();
-    if visible.is_empty() {
-        return;
-    }
-    let len = visible.len() as isize;
+    let len = FOCUS_ORDER.len() as isize;
     let cur = st
         .focused
-        .and_then(|f| visible.iter().position(|&x| x == f))
+        .and_then(|f| FOCUS_ORDER.iter().position(|&x| x == f))
         .map(|i| i as isize);
     let next_idx = match cur {
         Some(i) => (i + delta).rem_euclid(len) as usize,
@@ -536,10 +431,10 @@ fn move_focus(st: &mut FirstRunState, delta: isize) {
             }
         }
     };
-    st.focused = Some(visible[next_idx]);
+    st.focused = Some(FOCUS_ORDER[next_idx]);
 }
 
-/// Brings the dialog in, or takes it away, blur and content together.
+/// Brings the dialog in, or takes it away.
 fn fade(hwnd: HWND, opening: bool) {
     glass_gfx::fade_dialog(hwnd, opening, |frame| {
         FR_STATE.with(|c| {
@@ -547,8 +442,6 @@ fn fade(hwnd: HWND, opening: bool) {
             if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                 frame(glass_gfx::DialogLayers {
                     surface: s.surface.as_mut(),
-                    blur: s.win11_blur.as_mut(),
-                    win10: s.win10_backdrop.as_ref(),
                     animate: s.tokens.motion.enabled,
                 });
             }
@@ -609,36 +502,19 @@ unsafe extern "system" fn fr_wnd_proc(
                                 let h_px = (r.bottom - r.top).max(1);
                                 st.width_dip = (w_px as f32 / scale).max(320.0);
                                 st.height_dip = (h_px as f32 / scale).max(320.0);
-                                let rad_px = glass_gfx::dialog_radius(&st.tokens) * scale;
-                                if let Some(ref bd) = st.win10_backdrop {
-                                    bd.sync_pair_rounded(
-                                        hwnd,
-                                        HWND_TOPMOST,
-                                        x,
-                                        y,
-                                        w_px,
-                                        h_px,
-                                        rad_px.round() as i32,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                        st.blur_enabled,
-                                    );
-                                } else {
-                                    let _ = SetWindowPos(
-                                        hwnd,
-                                        None,
-                                        x,
-                                        y,
-                                        w_px,
-                                        h_px,
-                                        SWP_NOACTIVATE | SWP_NOZORDER,
-                                    );
-                                }
+
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    None,
+                                    x,
+                                    y,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOACTIVATE | SWP_NOZORDER,
+                                );
+
                                 if let Some(ref mut surf) = st.surface {
                                     let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
-                                }
-                                if let Some(ref mut blur) = st.win11_blur {
-                                    blur.set_window_dark(st.tokens.dark);
-                                    blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
                                 }
                                 render_first_run(st);
                             }
@@ -833,8 +709,8 @@ unsafe extern "system" fn fr_wnd_proc(
 pub fn show_first_run_setup(
     theme: &ThemeConfig,
     lang: UiLang,
-    input: &DevicePresetInput,
-    default_sel: &FirstRunPresetSelection,
+    recommended: &FirstRunPresetSelection,
+    current: &FirstRunPresetSelection,
 ) -> Option<FirstRunPresetSelection> {
     let already_open = FR_STATE.with(|c| c.try_borrow().map(|g| g.is_some()).unwrap_or(true));
     if already_open {
@@ -914,43 +790,17 @@ pub fn show_first_run_setup(
             return None;
         };
 
-        let tokens = DesignTokens::from_theme(theme);
-        let blur_on = tokens.effects.blur_enabled;
-        let pop_r = glass_gfx::dialog_radius(&tokens);
-        let rad_px = pop_r * scale;
-        let mut win11_blur = None;
-        let mut win10_backdrop = None;
-        if blur_on {
-            match os_backdrop_tier() {
-                OsBackdropTier::Win11RoundedBlur => {
-                    if let Ok(mut b) =
-                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::ModalSheet.blur_dip())
-                    {
-                        b.set_window_dark(tokens.dark);
-                        b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
-                        win11_blur = Some(b);
-                    }
-                }
-                OsBackdropTier::Win10ClippedGlass => {
-                    win10_backdrop = GlassBackdropWindow::new_with_blur(theme.dark_mode, true);
-                }
-                OsBackdropTier::BasicFallback => {}
-            }
-        }
+        let tokens = DesignTokens::solid_window(theme);
 
         let mut st = FirstRunState {
             hwnd,
             surface: Some(surface),
-            win11_blur,
-            win10_backdrop,
-            blur_enabled: blur_on,
             dpi,
             width_dip,
             height_dip,
             tokens,
             lang,
-            input: input.clone(),
-            sel: *default_sel,
+            sel: *current,
             hovered: None,
             pressed: None,
             focused: None,
@@ -962,21 +812,6 @@ pub fn show_first_run_setup(
             outcome: Outcome::Cancelled,
         };
         render_first_run(&mut st);
-
-        let has_win10_bd = st.win10_backdrop.is_some();
-        if let Some(ref bd) = st.win10_backdrop {
-            bd.sync_pair_rounded(
-                hwnd,
-                HWND_TOPMOST,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
-                rad_px.round() as i32,
-                SWP_SHOWWINDOW,
-                blur_on,
-            );
-        }
 
         let stored = FR_STATE.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
@@ -992,9 +827,7 @@ pub fn show_first_run_setup(
         }
 
         let _modal = ActiveModalGuard::register(hwnd);
-        if !has_win10_bd {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
-        }
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
         fade(hwnd, true);
         let _ = SetForegroundWindow(hwnd);
@@ -1029,12 +862,10 @@ pub fn show_first_run_setup(
                 .and_then(|mut g| g.take())
                 .and_then(|mut s| {
                     let _ = s.hwnd;
-                    s.win11_blur = None;
-                    s.win10_backdrop = None;
                     s.surface = None;
                     match s.outcome {
                         Outcome::ApplyCustom => Some(s.sel),
-                        Outcome::UseRecommended => Some(*default_sel),
+                        Outcome::UseRecommended => Some(*recommended),
                         Outcome::Cancelled => None,
                     }
                 })
@@ -1052,34 +883,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_run_actions_toggle_switch_perf_and_commit() {
-        let input = DevicePresetInput {
-            has_battery: true,
-            has_wifi: true,
-            has_ethernet: false,
-            has_bluetooth: true,
-            keyboard_layout_count: 2,
-            monitor_count: 1,
-            logical_cores: 16,
-            total_ram_mb: 16384,
-            is_software_warp_only: false,
-            os_dark_theme: true,
-            os_reduced_motion: false,
-            gpu_name: "Test GPU".into(),
-        };
+    fn first_run_actions_toggle_and_commit() {
         let mut st = FirstRunState {
             hwnd: HWND::default(),
             surface: None,
-            win11_blur: None,
-            win10_backdrop: None,
-            blur_enabled: true,
             dpi: 96.0,
             width_dip: MODAL_W_DIP,
             height_dip: MODAL_H_DIP,
-            tokens: DesignTokens::from_theme(&ThemeConfig::default()),
+            tokens: DesignTokens::solid_window(&ThemeConfig::default()),
             lang: UiLang::En,
-            input: input.clone(),
-            sel: FirstRunPresetSelection::from_device(&input),
+            sel: FirstRunPresetSelection::default(),
             hovered: None,
             pressed: None,
             focused: None,
@@ -1094,13 +907,6 @@ mod tests {
         let init_dock = st.sel.dock_enabled;
         apply_hit_action(&mut st, HitId::ToggleDock);
         assert_eq!(st.sel.dock_enabled, !init_dock);
-
-        apply_hit_action(&mut st, HitId::Perf(0));
-        assert_eq!(st.sel.perf_profile, PerformanceProfile::LowResource);
-        apply_hit_action(&mut st, HitId::Perf(2));
-        assert_eq!(st.sel.perf_profile, PerformanceProfile::HighQuality);
-        apply_hit_action(&mut st, HitId::Perf(1));
-        assert_eq!(st.sel.perf_profile, PerformanceProfile::Balanced);
 
         apply_hit_action(&mut st, HitId::Skip);
         assert!(st.closed);

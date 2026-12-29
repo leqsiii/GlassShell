@@ -148,7 +148,8 @@ fn is_valid_coords(lat: f64, lon: f64) -> bool {
         && (-180.0..=180.0).contains(&lon)
 }
 
-/// Strictly HTTPS GET against the allowlisted hosts only: Open-Meteo and, for lyrics, lrclib.net.
+/// Strictly HTTPS GET against the allowlisted hosts only: Open-Meteo and, for lyrics, lrclib.net and
+/// lrcmux.dev.
 pub(crate) fn winhttp_get_allowlisted(host: &str, path_and_query: &str) -> Result<String, String> {
     winhttp_get_capped(host, path_and_query, 256 * 1024)
 }
@@ -166,7 +167,7 @@ pub(crate) fn winhttp_get_capped(
 ) -> Result<String, String> {
     if !matches!(
         host,
-        "api.open-meteo.com" | "geocoding-api.open-meteo.com" | "lrclib.net"
+        "api.open-meteo.com" | "geocoding-api.open-meteo.com" | "lrclib.net" | "api.lrcmux.dev"
     ) {
         return Err("Host not allowlisted".into());
     }

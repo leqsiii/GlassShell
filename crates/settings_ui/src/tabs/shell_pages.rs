@@ -915,7 +915,8 @@ pub(super) fn render_topbar(
 
     section_heading(p, y, t("set.sec_clock_weather"));
     let weather = tb.weather.enabled;
-    let mut g = InsetGroup::begin(p, *y, th * if weather { 6.0 } else { 5.0 });
+    let rows = if weather { 6.0 } else { 5.0 } + f32::from(u8::from(tb.clock_show_date));
+    let mut g = InsetGroup::begin(p, *y, th * rows);
     for (id, title, on, action) in [
         (
             "topbar.clock_date",
@@ -949,6 +950,46 @@ pub(super) fn render_topbar(
         ),
     ] {
         group_toggle_row(&mut g, p, y, id, lang.t(title), "", on, action, controls);
+        if id == "topbar.clock_date" {
+            if on {
+                // Each choice is named by what the bar shows for it.
+                let now = glass_win_shell::LocalDateTime::now();
+                let styles = [
+                    ClockDateStyle::Full,
+                    ClockDateStyle::DayMonth,
+                    ClockDateStyle::Weekday,
+                    ClockDateStyle::Numeric,
+                ];
+                let samples = styles.map(|style| {
+                    let text = now.format_topbar_configured(lang, true, false, Some(style));
+                    // The sample is the date alone, without the time behind it.
+                    text.rsplit_once(' ')
+                        .map_or(text.clone(), |(date, _)| date.to_string())
+                });
+                let items: Vec<_> = styles
+                    .iter()
+                    .zip(&samples)
+                    .map(|(&style, sample)| {
+                        (
+                            sample.as_str(),
+                            tb.clock_date_style == style,
+                            ControlAction::SetClockDateStyle(style),
+                        )
+                    })
+                    .collect();
+                group_choice_row(
+                    &mut g,
+                    p,
+                    y,
+                    Some("topbar.clock_date_style"),
+                    t("clock.date_format"),
+                    &items,
+                    controls,
+                );
+            } else {
+                p.note_setting_y("topbar.clock_date_style", *y);
+            }
+        }
     }
     if weather {
         // One switch in the config, two units on screen.

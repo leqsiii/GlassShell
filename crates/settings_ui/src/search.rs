@@ -469,6 +469,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "clock seconds секунди",
     },
     SearchEntry {
+        id: "topbar.clock_date_style",
+        tab: SettingsTab::TopBar,
+        title_key: "clock.date_format",
+        fallback_title: None,
+        desc_key: "clock.date_format",
+        keywords: "clock date format дата формат годинник",
+    },
+    SearchEntry {
         id: "topbar.clock_date",
         tab: SettingsTab::TopBar,
         title_key: "clock.show_date",
@@ -985,15 +993,47 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         desc_key: "anim.speed_desc",
         keywords: "animation speed intensity швидкість",
     },
-    // Performance
     SearchEntry {
-        id: "perf.profile",
-        tab: SettingsTab::Performance,
-        title_key: "perf.profile",
+        id: "anim.cursor_blur",
+        tab: SettingsTab::Animations,
+        title_key: "anim.cursor_blur",
         fallback_title: None,
-        desc_key: "tab.performance_desc",
-        keywords: "performance profile low balanced high ram cpu gpu продуктивність",
+        desc_key: "anim.cursor_blur_desc",
+        keywords: "cursor pointer mouse motion blur trail afterimage курсор миша мышь розмиття размытие шлейф",
     },
+    SearchEntry {
+        id: "anim.cursor_blur_length",
+        tab: SettingsTab::Animations,
+        title_key: "anim.cursor_blur_length",
+        fallback_title: None,
+        desc_key: "anim.cursor_blur_desc",
+        keywords: "cursor pointer mouse motion blur trail afterimage курсор миша мышь розмиття размытие шлейф length довжина",
+    },
+    SearchEntry {
+        id: "anim.cursor_blur_strength",
+        tab: SettingsTab::Animations,
+        title_key: "anim.cursor_blur_strength",
+        fallback_title: None,
+        desc_key: "anim.cursor_blur_desc",
+        keywords: "cursor pointer mouse motion blur trail afterimage курсор миша мышь розмиття размытие шлейф opacity прозорість",
+    },
+    SearchEntry {
+        id: "anim.cursor_blur_min_speed",
+        tab: SettingsTab::Animations,
+        title_key: "anim.cursor_blur_min_speed",
+        fallback_title: None,
+        desc_key: "anim.cursor_blur_min_speed_desc",
+        keywords: "cursor pointer mouse motion blur trail afterimage курсор миша мышь розмиття размытие шлейф speed швидкість",
+    },
+    SearchEntry {
+        id: "anim.cursor_blur_fullscreen",
+        tab: SettingsTab::Animations,
+        title_key: "anim.cursor_blur_fullscreen",
+        fallback_title: None,
+        desc_key: "anim.cursor_blur_fullscreen_desc",
+        keywords: "cursor pointer mouse motion blur trail fullscreen game курсор миша мышь розмиття размытие гра игра повний екран",
+    },
+    // Performance
     SearchEntry {
         id: "perf.gpu",
         tab: SettingsTab::Performance,
@@ -1074,14 +1114,6 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         fallback_title: None,
         desc_key: "bat.colorize_desc",
         keywords: "battery colorize icon",
-    },
-    SearchEntry {
-        id: "bat.reduce_blur",
-        tab: SettingsTab::Battery,
-        title_key: "bat.reduce_blur",
-        fallback_title: None,
-        desc_key: "bat.reduce_blur_desc",
-        keywords: "battery saver reduce blur effects",
     },
     // PowerTools
     SearchEntry {
@@ -1651,9 +1683,15 @@ mod tests {
     fn every_search_entry_id_matches_real_control_in_tabs_and_valid_i18n_keys() {
         let tabs_src = concat!(
             include_str!("tabs.rs"),
+            include_str!("tabs/appearance_page.rs"),
+            include_str!("tabs/backup_page.rs"),
             include_str!("tabs/minis.rs"),
+            include_str!("tabs/previews.rs"),
             include_str!("tabs/shell_pages.rs"),
+            include_str!("tabs/spaces_page.rs"),
             include_str!("tabs/system_pages.rs"),
+            include_str!("tabs/updates_page.rs"),
+            include_str!("tabs/wallpaper_page.rs"),
         );
         let search_src = include_str!("search.rs");
         let broken_key = concat!("wifi.", "open_network");

@@ -137,6 +137,7 @@ fn now_secs() -> u64 {
 pub(crate) fn read_toml<T: serde::de::DeserializeOwned + Default>(path: &Path, tag: &str) -> T {
     match std::fs::read_to_string(path) {
         Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
+            let e = crate::config::toml_error(&text, &e);
             log_msg(LogLevel::Warn, tag, &format!("Damaged file: {e}"));
             T::default()
         }),

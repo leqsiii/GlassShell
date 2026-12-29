@@ -42,6 +42,7 @@ pub struct CrashRecoveryState {
 }
 
 static WATCHDOG_SPAWN_FAILED: AtomicBool = AtomicBool::new(false);
+static RECOVERY_UNSAVED: AtomicBool = AtomicBool::new(false);
 /// How long crash recovery waits for a restarting Explorer.
 const EXPLORER_WAIT_MS: u32 = 15_000;
 /// Held by a watchdog from its start to its end, whatever data folder its run used.
@@ -188,17 +189,47 @@ fn try_write_atomic(path: &Path, body: &str) -> bool {
     }
 }
 
-fn persist_recovery_snapshot_in(data_dir: &Path, temp_dir: &Path, pid: u32, body: &str) -> PathBuf {
+/// Saves to the data folder, else to the temp folder. `None`: nothing was saved, and what an earlier
+/// save has left stays as it is.
+fn persist_recovery_snapshot_in(
+    data_dir: &Path,
+    temp_dir: &Path,
+    pid: u32,
+    body: &str,
+) -> Option<PathBuf> {
     let [data_path, temp_path] = recovery_file_candidates(data_dir, temp_dir, pid);
-    if try_write_atomic(&data_path, body) {
+    // The file times of a USB drive are only good to two seconds.
+    let written = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let body = format!("{body}written={written}\n");
+    if try_write_atomic(&data_path, &body) {
         if temp_path != data_path {
             let _ = fs::remove_file(&temp_path);
             let _ = fs::remove_file(temp_path.with_extension("tmp"));
         }
-        return data_path;
+        return Some(data_path);
     }
-    let _ = try_write_atomic(&temp_path, body);
-    temp_path
+    try_write_atomic(&temp_path, &body).then_some(temp_path)
+}
+
+/// The newest usable state in `paths`, the copies of one run. A copy in the data folder can be
+/// older than the one in the temp folder: its replacement may have been refused.
+fn newest_recovery_state(paths: &[PathBuf]) -> Option<CrashRecoveryState> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let text = fs::read_to_string(path).ok()?;
+            let state = parse_recovery_state(&text);
+            let written = text
+                .lines()
+                .find_map(|l| l.strip_prefix("written=")?.trim().parse::<u128>().ok())
+                .unwrap_or(0);
+            (state != CrashRecoveryState::default()).then_some((written, state))
+        })
+        // The first of equals wins: files of older versions have no time.
+        .reduce(|best, next| if next.0 > best.0 { next } else { best })
+        .map(|(_, state)| state)
 }
 
 fn read_recovery_state_in(
@@ -206,12 +237,7 @@ fn read_recovery_state_in(
     temp_dir: &Path,
     target_pid: u32,
 ) -> Option<CrashRecoveryState> {
-    for path in recovery_file_candidates(data_dir, temp_dir, target_pid) {
-        if let Ok(txt) = fs::read_to_string(&path) {
-            return Some(parse_recovery_state(&txt));
-        }
-    }
-    None
+    newest_recovery_state(&recovery_file_candidates(data_dir, temp_dir, target_pid))
 }
 
 pub fn serialize_recovery_state(state: &CrashRecoveryState) -> String {
@@ -372,7 +398,20 @@ fn persist_recovery_snapshot(state: &CrashRecoveryState) {
     let data_dir = glass_core::paths::current_paths().data_dir;
     let temp_dir = std::env::temp_dir();
     let body = serialize_recovery_state(state);
-    let _ = persist_recovery_snapshot_in(&data_dir, &temp_dir, std::process::id(), &body);
+    let saved = persist_recovery_snapshot_in(&data_dir, &temp_dir, std::process::id(), &body);
+    let failed_before = RECOVERY_UNSAVED.swap(saved.is_none(), Ordering::SeqCst);
+    if saved.is_none() && !failed_before {
+        log_msg(
+            LogLevel::Error,
+            "watchdog",
+            "The state for crash recovery was not saved, neither in Data nor in Temp",
+        );
+    }
+}
+
+/// `true` when a crash now would leave nothing to restore the taskbar from.
+pub(crate) fn recovery_state_unsaved() -> bool {
+    RECOVERY_UNSAVED.load(Ordering::SeqCst)
 }
 
 pub fn update_recovery_shell_state(
@@ -475,6 +514,21 @@ fn windows_start_time() -> Option<std::time::SystemTime> {
     std::time::SystemTime::now().checked_sub(std::time::Duration::from_millis(up))
 }
 
+/// The run that ended first among those with a usable file: later ones started from the already
+/// changed taskbar. `stale` is sorted by time.
+fn oldest_usable_run(
+    stale: &[(std::time::SystemTime, PathBuf, u32)],
+) -> Option<(u32, std::time::SystemTime, CrashRecoveryState)> {
+    stale.iter().find_map(|(modified, _, pid)| {
+        let copies: Vec<PathBuf> = stale
+            .iter()
+            .filter(|(_, _, other)| other == pid)
+            .map(|(_, path, _)| path.clone())
+            .collect();
+        newest_recovery_state(&copies).map(|state| (*pid, *modified, state))
+    })
+}
+
 /// Undoes what an earlier run left behind when its watchdog died too (power loss, both processes
 /// killed). Call it before the taskbar is hidden: the state found then is saved as the user's own.
 ///
@@ -493,41 +547,41 @@ pub fn recover_stale_sessions() {
     let data_dir = glass_core::paths::current_paths().data_dir;
     let temp_dir = std::env::temp_dir();
     let stale = stale_recovery_files(&[&data_dir, &temp_dir], is_glass_shell_running);
-    let Some((modified, path, pid)) = stale.first() else {
-        return;
-    };
-    log_msg(
-        LogLevel::Warn,
-        "watchdog",
-        &format!(
-            "{} earlier run(s) ended without recovery, restoring the taskbar state of pid {pid}",
-            stale.len()
-        ),
-    );
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            let state = parse_recovery_state(&text);
-            if windows_start_time().is_some_and(|start| *modified < start) {
-                // Windows was restarted: only auto-hide outlives that.
-                if let Some(was_autohide) = state.taskbar_was_autohide {
-                    crate::taskbar::restore_taskbar_autohide(was_autohide);
-                }
-            } else {
-                apply_crash_recovery(Some(&state));
-            }
-        }
-        Err(e) => log_msg(
+    let mut restored = true;
+    if let Some((pid, modified, state)) = oldest_usable_run(&stale) {
+        log_msg(
             LogLevel::Warn,
             "watchdog",
-            &format!("Recovery file of pid {pid} cannot be read: {e}"),
-        ),
+            &format!(
+                "An earlier run ended without recovery, restoring the taskbar state of pid {pid}"
+            ),
+        );
+        if windows_start_time().is_some_and(|start| modified < start) {
+            // Windows was restarted: only auto-hide outlives that.
+            restored = crate::taskbar::wait_for_explorer_shell_ready(EXPLORER_WAIT_MS);
+            if let Some(was_autohide) = state.taskbar_was_autohide {
+                crate::taskbar::restore_taskbar_autohide(was_autohide);
+            }
+        } else {
+            restored = apply_crash_recovery(Some(&state));
+        }
     }
-    for (_, path, _) in &stale {
-        if let Err(e) = fs::remove_file(path) {
+    if !restored {
+        log_msg(
+            LogLevel::Warn,
+            "watchdog",
+            "Recovery files are kept: the next start tries again",
+        );
+        return;
+    }
+    for (_, path, pid) in &stale {
+        // What cannot be read now may hold the state of the user: the next start tries again.
+        let done = fs::read(path).and_then(|_| fs::remove_file(path));
+        if let Err(e) = done {
             log_msg(
                 LogLevel::Warn,
                 "watchdog",
-                &format!("Old recovery file was not removed: {e}"),
+                &format!("Old recovery file of pid {pid} was left: {e}"),
             );
         }
     }
@@ -551,12 +605,20 @@ fn perform_crash_recovery_for_pid(target_pid: u32) {
     );
     // The taskbar first: every later step can wait for Explorer or for the window of another app.
     force_restore_taskbar();
-    apply_crash_recovery(saved.as_ref());
-    log_msg(LogLevel::Info, "watchdog", "Desktop restored");
-    remove_recovery_files_for_pid(target_pid);
+    if apply_crash_recovery(saved.as_ref()) {
+        log_msg(LogLevel::Info, "watchdog", "Desktop restored");
+        remove_recovery_files_for_pid(target_pid);
+    } else {
+        log_msg(
+            LogLevel::Warn,
+            "watchdog",
+            "The recovery file is kept: the next start of GlassShell tries again",
+        );
+    }
 }
 
-fn apply_crash_recovery(saved: Option<&CrashRecoveryState>) {
+/// `false` when Explorer did not answer in time, so its part may be lost.
+fn apply_crash_recovery(saved: Option<&CrashRecoveryState>) -> bool {
     if let Some(rec) = saved {
         crate::system_ops::write_display_gamma_ramps(&rec.gamma_ramps);
         unsafe {
@@ -574,7 +636,8 @@ fn apply_crash_recovery(saved: Option<&CrashRecoveryState>) {
     }
 
     // Auto-hide is set through Explorer: if it is restarting too, the request would be lost.
-    if !crate::taskbar::wait_for_explorer_shell_ready(EXPLORER_WAIT_MS) {
+    let explorer_ready = crate::taskbar::wait_for_explorer_shell_ready(EXPLORER_WAIT_MS);
+    if !explorer_ready {
         log_msg(
             LogLevel::Warn,
             "watchdog",
@@ -620,6 +683,7 @@ fn apply_crash_recovery(saved: Option<&CrashRecoveryState>) {
     if !primary_work_area_restored {
         reset_primary_work_area();
     }
+    explorer_ready
 }
 
 /// Returns the ordered process creation flag attempts for spawning `--watchdog <pid>`:
@@ -897,7 +961,7 @@ mod tests {
         };
         let body = serialize_recovery_state(&state);
 
-        let written = persist_recovery_snapshot_in(&data_dir, &temp_dir, pid, &body);
+        let written = persist_recovery_snapshot_in(&data_dir, &temp_dir, pid, &body).unwrap();
         assert!(written.starts_with(&data_dir));
         assert!(written.exists());
         assert_eq!(
@@ -908,15 +972,78 @@ mod tests {
         // Simulate unwritable `data_dir` by pointing it at an existing regular file.
         let blocked_file = base.join("not_a_dir");
         fs::write(&blocked_file, b"blocker").expect("create blocker");
-        let fallback = persist_recovery_snapshot_in(&blocked_file, &temp_dir, pid, &body);
+        let fallback = persist_recovery_snapshot_in(&blocked_file, &temp_dir, pid, &body).unwrap();
         assert!(fallback.starts_with(&temp_dir));
         assert!(fallback.exists());
         assert_eq!(
             read_recovery_state_in(&blocked_file, &temp_dir, pid),
             Some(state)
         );
+        assert!(
+            persist_recovery_snapshot_in(&blocked_file, &blocked_file, pid, &body).is_none(),
+            "a failed save is reported"
+        );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_newest_usable_copy_of_a_run_wins() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = std::env::temp_dir().join(format!("glass_wd_newest_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (data, temp) = (base.join("Data"), base.join("Temp"));
+        let state = |left| CrashRecoveryState {
+            work_area: Some([left, 28, 1920, 1080]),
+            ..Default::default()
+        };
+        let save = |left| {
+            persist_recovery_snapshot_in(&data, &temp, 7, &serialize_recovery_state(&state(left)))
+                .unwrap()
+        };
+        let old = save(1);
+        // The old copy can be read but not replaced.
+        let held = fs::File::options()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&old)
+            .unwrap();
+        assert!(save(2).starts_with(&temp));
+        assert_eq!(read_recovery_state_in(&data, &temp, 7), Some(state(2)));
+
+        // A damaged first copy does not hide the good one, and is not taken for an empty state.
+        drop(held);
+        fs::write(&old, "junk").unwrap();
+        assert_eq!(read_recovery_state_in(&data, &temp, 7), Some(state(2)));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_oldest_run_is_restored_and_unread_files_are_kept() {
+        let base = std::env::temp_dir().join(format!("glass_wd_runs_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let time = |s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let mut stale = Vec::new();
+        for (age, pid, body) in [
+            (1, 5, "junk"),
+            (2, 6, "taskbar_autohide=1\nwritten=10\n"),
+            (3, 7, "taskbar_autohide=0\nwritten=30\n"),
+            (4, 6, "taskbar_autohide=0\nwritten=20\n"),
+        ] {
+            let path = base.join(age.to_string()).join(recovery_filename(pid));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, body).unwrap();
+            stale.push((time(age), path, pid));
+        }
+        // A folder in the place of a file: it cannot be read.
+        stale.insert(0, (time(0), base.clone(), 4));
+
+        let (pid, _, state) = oldest_usable_run(&stale).unwrap();
+        assert_eq!(pid, 6);
+        assert_eq!(state.taskbar_was_autohide, Some(false), "its newest copy");
+        let readable = |path: &PathBuf| fs::read(path).is_ok();
+        assert_eq!(stale.iter().filter(|(_, p, _)| readable(p)).count(), 4);
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

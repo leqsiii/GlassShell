@@ -683,9 +683,10 @@ mod tests {
             architecture = "Windows-x64"
             size = 10
             sha256 = "00"
-        "#;
+        "#
+        .replace("Windows-x64", PORTABLE_ARCH);
         let cfg = UpdateConfig::default();
-        let release = release_from_manifest(text, &cfg).unwrap();
+        let release = release_from_manifest(&text, &cfg).unwrap();
         let pinned = "https://github.com/leqsiii/GlassShell/releases/download/v9.0.0/";
         let zip = release.portable_asset.as_ref().unwrap();
         assert!(zip.download_url.starts_with(pinned));
@@ -751,8 +752,9 @@ mod tests {
               {"name": "SHA256SUMS.txt", "size": 90, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.1.0/SHA256SUMS.txt"}
             ]
           }
-        ]"#;
-        let parsed = parse_github_releases_json(json).unwrap();
+        ]"#
+        .replace("Windows-x64", PORTABLE_ARCH);
+        let parsed = parse_github_releases_json(&json).unwrap();
         match select_best_release(&parsed, "1.0.0", UpdateChannel::Stable, "") {
             UpdateCheckResult::UpdateAvailable(r) => {
                 assert_eq!(r.version.to_string(), "1.1.0");

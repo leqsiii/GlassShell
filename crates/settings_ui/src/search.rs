@@ -579,7 +579,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         fallback_title: None,
         desc_key: "tb_cfg.usable_width_desc",
         keywords:
-            "topbar eyefinity surround usable width max width ancho útil барьер ширина",
+            "topbar eyefinity surround usable width max width ancho útil ширина",
     },
     SearchEntry {
         id: "topbar.weather_enabled",

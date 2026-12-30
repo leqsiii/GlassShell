@@ -455,7 +455,7 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::ToggleTopBarUsableWidth => {
-                let key = current_usable_width_key();
+                let key = current_usable_width_key(&self.config);
                 let enabled = toggle_topbar_usable_width_for_key(&mut self.config, &key);
                 if !enabled {
                     self.usable_width_edit = None;
@@ -465,7 +465,7 @@ impl SettingsState {
             ControlAction::FocusTopBarUsableWidth => {
                 if self.usable_width_edit.is_none() {
                     let (min, max) = SliderKind::TopBarUsableWidth.effective_range(&self.config);
-                    let key = current_usable_width_key();
+                    let key = current_usable_width_key(&self.config);
                     let cur = self
                         .config
                         .topbar

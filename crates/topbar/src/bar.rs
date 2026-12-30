@@ -37,13 +37,11 @@ use clicks::{
 };
 pub use controller::TopBarController;
 use create::{create_extra_bar, new_bar_state};
-use glass_core::TopBarMonitorMode;
 use glass_core::{
-    resolve_topbar_primary_index, topbar_split_screens, topbar_uses_secondary_monitors,
-    topbar_zone_mask, wcag_relative_luminance, AppConfig, BatteryDisplayMode, BoundedLruCache,
-    GlassIslandMode, GlassPreset, ModuleVisibility, Spring, SpringConfig, SurfaceRole, ThemeConfig,
-    TopBarConfig, TopBarModuleId, TopBarModulesConfig, TopBarZone, UiLang, ZoneMask, DARK_BASE_RGB,
-    LIGHT_BASE_RGB, LIGHT_INK_RGB,
+    topbar_uses_secondary_monitors, topbar_zone_mask, wcag_relative_luminance, AppConfig,
+    BatteryDisplayMode, BoundedLruCache, GlassIslandMode, GlassPreset, ModuleVisibility, Spring,
+    SpringConfig, SurfaceRole, ThemeConfig, TopBarConfig, TopBarModuleId, TopBarModulesConfig,
+    TopBarZone, UiLang, ZoneMask, DARK_BASE_RGB, LIGHT_BASE_RGB, LIGHT_INK_RGB,
 };
 use glass_gfx::{
     active_modal_hwnd, apply_backdrop_ex, color_with_alpha, defer_until_modal_closed,
@@ -52,10 +50,10 @@ use glass_gfx::{
     draw_vec_glass_emblem, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
     draw_vec_media_prev, draw_vec_mic, draw_vec_music_note, draw_vec_plug, draw_vec_search,
     draw_vec_speaker, draw_vec_wifi, draw_weather_icon, os_backdrop_tier,
-    paint_transparent_backdrop, show_glass_popover_themed_rtl, show_macos_confirm_dialog,
-    was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon, ConfirmDialogOptions,
-    DesignTokens, FontWeight, GfxSurface, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry,
-    PopupBoundsGuard, RoundedBlurBackdrop, TextAlign,
+    paint_transparent_backdrop, persistent_modal_open, show_glass_popover_themed_rtl,
+    show_macos_confirm_dialog, was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon,
+    ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface, IconBitmap, OsBackdropTier,
+    PopoverAnchor, PopoverEntry, PopupBoundsGuard, RoundedBlurBackdrop, TextAlign,
 };
 use glass_powertools::{
     emit_level_status, emit_power_status, emit_system_status, get_ddc_brightness, is_awake_enabled,
@@ -71,17 +69,18 @@ use glass_win_shell::{
     get_keyboard_layout_code, get_master_mic_volume, get_master_volume,
     handle_end_session_window_msg, has_connected_bt_device_cached, hidden_tray_count,
     hide_window_to_tray, is_energy_saver_effective, is_light_color, is_monitor_fullscreen,
-    list_audio_output_devices, list_recent_items, open_battery_settings, open_clipboard_history,
-    open_emoji_picker, open_recent_item, open_snipping_tool, open_user_folder,
-    parse_energy_saver_broadcast, restore_all_hidden_tray_windows, sample_window_top_color,
-    set_bluetooth_radio_enabled, set_default_audio_output_device, set_master_mic_volume,
-    set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
+    list_audio_output_devices, list_recent_items, main_topbar_monitor, open_battery_settings,
+    open_clipboard_history, open_emoji_picker, open_recent_item, open_snipping_tool,
+    open_user_folder, parse_energy_saver_broadcast, restore_all_hidden_tray_windows,
+    sample_window_top_color, set_bluetooth_radio_enabled, set_default_audio_output_device,
+    set_master_mic_volume, set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
     show_desktop_during_drag, snap_window_left, snap_window_right, start_native_file_drag,
-    toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute, AudioVizFrame,
-    GlobalMenuItem, GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService,
-    MediaTrackInfo, MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor,
-    PowerSettingNotifyGuard, SystemTrayMirror, TopAppBarGuard, TopColorSample, TrayAppIcon,
-    TrayIconKey, TrayMouseEvent, WinXAction, DRAG_HOVER_ACTIVATE_MS,
+    toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute,
+    topbar_split_monitors, AudioVizFrame, GlobalMenuItem, GlobalMenuService, LocalDateTime,
+    MediaControlCmd, MediaSessionService, MediaTrackInfo, MicrophoneActivityService,
+    MicrophoneUsageState, MonitorDescriptor, PowerSettingNotifyGuard, SystemTrayMirror,
+    TopAppBarGuard, TopColorSample, TrayAppIcon, TrayIconKey, TrayMouseEvent, WinXAction,
+    DRAG_HOVER_ACTIVATE_MS,
 };
 pub use menus::open_system_logo_menu;
 use menus::{execute_preset_menu, handle_topbar_rclick_safe, open_system_logo_menu_at};
@@ -1671,20 +1670,11 @@ fn bar_monitor(cfg: &TopBarConfig, extra: Option<ExtraScreen>) -> MonitorDescrip
                 .into_iter()
                 .find(|m| m.hmonitor == e.hmonitor)
         })
-        .unwrap_or_else(|| resolve_main_topbar_monitor(cfg))
-}
-
-/// The screens of a split bar as `(left, right)`, only while there are two to split over.
-fn split_screens(cfg: &TopBarConfig, monitors: &[MonitorDescriptor]) -> Option<(usize, usize)> {
-    if cfg.monitor_mode != TopBarMonitorMode::Split || monitors.len() < 2 {
-        return None;
-    }
-    let xs: Vec<i32> = monitors.iter().map(|m| m.rect.left).collect();
-    Some(topbar_split_screens(&xs, cfg.split_left, cfg.split_right))
+        .unwrap_or_else(|| main_topbar_monitor(cfg))
 }
 
 fn zone_mask_for(cfg: &TopBarConfig, monitors: &[MonitorDescriptor], hmonitor: isize) -> ZoneMask {
-    let Some((left, right)) = split_screens(cfg, monitors) else {
+    let Some((left, right)) = topbar_split_monitors(cfg, monitors) else {
         return ZoneMask::FULL;
     };
     let screen = monitors.iter().position(|m| m.hmonitor == hmonitor);
@@ -1693,47 +1683,25 @@ fn zone_mask_for(cfg: &TopBarConfig, monitors: &[MonitorDescriptor], hmonitor: i
     })
 }
 
-fn resolve_main_topbar_monitor(cfg: &TopBarConfig) -> MonitorDescriptor {
-    let monitors = enumerate_monitors();
-    // The full bar sits where the right part goes: that is where the status icons are.
-    if let Some((_, right)) = split_screens(cfg, &monitors) {
-        return monitors[right];
-    }
-    if monitors.is_empty() {
-        return MonitorDescriptor {
-            hmonitor: 0,
-            rect: RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-            work_rect: RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-            dpi: 96,
-            is_primary: true,
-        };
-    }
-    let idx = resolve_topbar_primary_index(cfg.monitor_mode, cfg.monitor_index, monitors.len());
-    if matches!(
-        cfg.monitor_mode,
-        glass_core::TopBarMonitorMode::Primary | glass_core::TopBarMonitorMode::All
-    ) {
-        return monitors
-            .iter()
-            .copied()
-            .find(|m| m.is_primary)
-            .unwrap_or(monitors[0]);
-    }
-    monitors[idx.min(monitors.len() - 1)]
-}
-
 fn dip_to_px(dip: f32, dpi: f32) -> i32 {
     (dip * dpi / 96.0).round() as i32
+}
+
+/// The bar moved: its popups would stay behind. Settings and other windows with unsaved input are
+/// not the bar's popups, and applying a new width from Settings must not close Settings.
+fn dismiss_bar_popups() {
+    if !persistent_modal_open() {
+        let _ = dismiss_active_modal();
+    }
+    hide_tray_tooltip();
+}
+
+/// Keeps the popups of the active bar inside it while the guard lives.
+fn active_bar_popup_bounds() -> PopupBoundsGuard {
+    PopupBoundsGuard::new(TOPBAR.with(|c| {
+        let guard = c.try_borrow().ok()?;
+        guard.as_ref()?.popup_x_bounds_px()
+    }))
 }
 
 /// Computes `(left_offset_px, width_px)` for a TopBar centered inside a monitor.
@@ -2304,8 +2272,7 @@ impl TopBarState {
             return;
         }
         if geometry_changed {
-            let _ = dismiss_active_modal();
-            hide_tray_tooltip();
+            dismiss_bar_popups();
         }
         self.monitor_hmonitor = mon.hmonitor;
         self.monitor_rect = mon.rect;
@@ -2739,8 +2706,7 @@ impl TopBarState {
         let blur = blur && !solid_adapted;
 
         if geometry_changed {
-            let _ = dismiss_active_modal();
-            hide_tray_tooltip();
+            dismiss_bar_popups();
         }
 
         if enabled != old_enabled
@@ -2827,13 +2793,16 @@ impl TopBarState {
                         );
                         self.backdrop_visible = false;
                     }
-                    let _ = self
-                        .surface
-                        .resize(screen_w as u32, height_px as u32, self.dpi);
-                } else {
-                    let _ = self
-                        .surface
-                        .resize(screen_w as u32, height_px as u32, self.dpi);
+                }
+            }
+            if enabled {
+                let size = (screen_w as u32, height_px as u32);
+                if let Err(e) = self.surface.resize(size.0, size.1, self.dpi) {
+                    glass_core::logging::log_msg(
+                        glass_core::LogLevel::Warn,
+                        "topbar",
+                        &format!("Top Bar surface resize failed ({}x{}): {e}", size.0, size.1),
+                    );
                 }
             }
         }

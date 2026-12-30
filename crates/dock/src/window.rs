@@ -60,10 +60,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
-    GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer,
-    LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-    ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
+    GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetCursor, SetLayeredWindowAttributes, SetTimer,
+    SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
     IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS,
     SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
     WINDOWPOS, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE,
@@ -94,6 +94,9 @@ const TIMER_DISPLAY_SETTLE_ID: usize = 95;
 const DISPLAY_SETTLE_MS: u32 = 350;
 /// Retry after a failed surface resize, still followed by a full display re-sync.
 const DISPLAY_SETTLE_RETRY_MS: u32 = 200;
+/// A driver that keeps failing must not keep the idle Dock awake. The next display or window
+/// change tries again.
+const DISPLAY_SETTLE_MAX_RETRIES: u8 = 10;
 
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
@@ -739,6 +742,8 @@ struct DockHostState {
     backdrop_recreate_force: bool,
     /// One-shot display settle is armed.
     display_settle_pending: bool,
+    /// Failed surface resizes in a row.
+    display_settle_retries: u8,
     /// The backdrop window stands 1 px aside until the next settle tick.
     backdrop_nudged: bool,
     battery_saver_active: bool,
@@ -2382,6 +2387,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
+                        host.display_settle_retries = 0;
                         host.recompute_display_metrics(true);
                         host.schedule_display_settle(DISPLAY_SETTLE_MS);
                         if host.taskbar_guard.is_hidden() {
@@ -2832,6 +2838,7 @@ impl DockController {
                 backdrop_recreate_pending: false,
                 backdrop_recreate_force: false,
                 display_settle_pending: false,
+                display_settle_retries: 0,
                 backdrop_nudged: false,
                 battery_saver_active,
                 reveal_timer_armed: false,

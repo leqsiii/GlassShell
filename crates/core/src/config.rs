@@ -2229,12 +2229,6 @@ pub fn topbar_effective_width(enabled: bool, configured: f32, monitor_w: f32) ->
     width.min(monitor_w)
 }
 
-/// Centered TopBar usable rect in DIP relative to the monitor: `(left_offset, width)`.
-pub fn topbar_usable_rect(enabled: bool, configured: f32, monitor_w: f32) -> (f32, f32) {
-    let width = topbar_effective_width(enabled, configured, monitor_w);
-    ((monitor_w - width) * 0.5, width)
-}
-
 fn default_topbar_height() -> f32 {
     28.0
 }
@@ -3742,14 +3736,12 @@ usable_width = 500.0
     }
 
     #[test]
-    fn topbar_usable_width_helpers_center_and_fall_back() {
+    fn topbar_effective_width_falls_back_to_the_monitor() {
         assert_eq!(topbar_effective_width(false, 1000.0, 5000.0), 5000.0);
         assert_eq!(topbar_effective_width(true, 1000.0, 5000.0), 1000.0);
-        assert_eq!(topbar_usable_rect(true, 1000.0, 5000.0), (2000.0, 1000.0));
         assert_eq!(topbar_effective_width(true, 1920.0, 1280.0), 1280.0);
-        assert_eq!(topbar_usable_rect(true, 1920.0, 1280.0), (0.0, 1280.0));
         assert_eq!(topbar_effective_width(true, 6000.0, 5000.0), 5000.0);
-        assert_eq!(topbar_usable_rect(true, f32::NAN, 5000.0), (1540.0, 1920.0));
+        assert_eq!(topbar_effective_width(true, f32::NAN, 5000.0), 1920.0);
     }
 
     #[test]

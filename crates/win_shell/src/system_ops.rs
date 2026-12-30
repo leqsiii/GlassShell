@@ -32,8 +32,7 @@ pub use cleanup::{
 };
 pub use display::{
     get_current_display_info, get_display_topology, get_primary_hdr_state, set_display_topology,
-    set_primary_hdr_enabled, topbar_monitor_max_width_dip, topbar_primary_resolution,
-    DisplayModeInfo, DisplayTopology,
+    set_primary_hdr_enabled, DisplayModeInfo, DisplayTopology,
 };
 pub use file_dialogs::{
     pick_executable_path, pick_export_config_path, pick_export_zip_path, pick_image_path,

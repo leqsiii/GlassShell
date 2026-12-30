@@ -815,12 +815,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 }
             });
             if let Some((act, ay, ar, lang, theme, cc_cfg)) = pending_notch_act {
-                let popup_bounds = TOPBAR.with(|c| {
-                    c.try_borrow()
-                        .ok()
-                        .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
-                });
-                let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
+                let _popup_bounds_guard = active_bar_popup_bounds();
                 match act {
                     NotchActionResult::ToggleMicMute => {
                         let _ = toggle_master_mic_mute_returning();
@@ -1570,12 +1565,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
             glass_powertools::glass_island_update_media_info(media_for_bus, track_changed);
             match action {
                 MediaBannerAction::Show(track, top_y_px, theme) => {
-                    let popup_bounds = TOPBAR.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
-                    });
-                    let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
+                    let _popup_bounds_guard = active_bar_popup_bounds();
                     show_media_banner_themed(track, top_y_px, &theme);
                 }
                 MediaBannerAction::Sync(track) => {
@@ -1610,8 +1600,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                 dip_to_px(st.effective_bar_window_height_dip(), dpi).max(20);
                             st.screen_w_px = screen_w;
                             st.width_dip = screen_w as f32 * 96.0 / dpi;
-                            let _ = dismiss_active_modal();
-                            hide_tray_tooltip();
+                            dismiss_bar_popups();
                             if st.appbar_guard.is_some() {
                                 glass_win_shell::deferred::post_display_change(
                                     hwnd,

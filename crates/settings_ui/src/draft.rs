@@ -1416,7 +1416,7 @@ impl SettingsDraftManager {
             SliderKind::TopBarHeight,
             old_c.topbar.height != new_c.topbar.height,
         );
-        let usable_key = current_usable_width_key();
+        let usable_key = current_usable_width_key(new_c);
         let old_usable = old_c.topbar.usable_widths.get(&usable_key);
         let new_usable = new_c.topbar.usable_widths.get(&usable_key);
         let old_usable_enabled = old_usable.is_some_and(|e| e.enabled);

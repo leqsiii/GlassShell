@@ -5,10 +5,10 @@ All notable changes to GlassShell are documented in this file.
 ## [Unreleased]
 
 ### Added
-- **Usable width of the Top Bar** (Settings → Top Bar, off by default): limits and centers the Top Bar for AMD Eyefinity and NVIDIA Surround setups. The value is saved per screen resolution and popups stay within the usable bar.
+- **Usable width of the Top Bar** (Settings → Top Bar, off by default): limits and centers the Top Bar for AMD Eyefinity and NVIDIA Surround setups. Set it with the slider or click the number and type. Each screen resolution keeps its own width, for the screen the Top Bar is on. Menus and popups stay within the bar, also when a hotkey opens them ([#10](https://github.com/leqsiii/GlassShell/pull/10), thanks to [xCDZ4](https://github.com/xCDZ4)).
 
 ### Fixed
-- **Dock when the screen resolution changes:** the Dock and its glass settle to the new size cleanly instead of showing a clipped, stretched or stale frame while Windows switches display mode.
+- **Dock when the screen resolution changes:** the Dock and its glass settle to the new size cleanly instead of showing a clipped, stretched or stale frame while Windows switches display mode. If Windows moved the Dock during the switch, it returns to its place ([#10](https://github.com/leqsiii/GlassShell/pull/10)).
 
 ## [1.2.0] - 2026-12-29
 

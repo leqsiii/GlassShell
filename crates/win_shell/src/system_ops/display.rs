@@ -1,7 +1,6 @@
 //! Projection mode, HDR and the current display mode.
 
 use super::*;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 
 /// Current multi-display projection topology reported by Windows Display Configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,62 +193,6 @@ pub struct DisplayModeInfo {
     pub width: u32,
     pub height: u32,
     pub scale_pct: u32,
-}
-
-/// Physical resolution (pixels) of the primary monitor, matching the Top Bar runtime.
-pub fn topbar_primary_resolution() -> (u32, u32) {
-    unsafe {
-        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        if !hmon.is_invalid() {
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-                let width = (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32;
-                let height = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(0) as u32;
-                if width > 0 && height > 0 {
-                    return (width, height);
-                }
-            }
-        }
-        let mut dm = DEVMODEW {
-            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        if EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
-            return (dm.dmPelsWidth, dm.dmPelsHeight);
-        }
-        (0, 0)
-    }
-}
-
-/// Maximum usable TopBar width (DIP) for the current primary monitor.
-pub fn topbar_monitor_max_width_dip() -> f32 {
-    unsafe {
-        let (width_px, _) = topbar_primary_resolution();
-        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut dpi_x = 0u32;
-        let mut dpi_y = 0u32;
-        let dpi = if !hmon.is_invalid()
-            && GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
-            && dpi_x > 0
-        {
-            dpi_x
-        } else {
-            GetDpiForSystem().max(96)
-        };
-        let dpi_f = dpi.max(96) as f32;
-        let dip = width_px as f32 * 96.0 / dpi_f;
-        if dip.is_finite() && dip > 0.0 {
-            dip.clamp(
-                glass_core::TOPBAR_USABLE_WIDTH_MIN,
-                glass_core::TOPBAR_USABLE_WIDTH_MAX,
-            )
-        } else {
-            glass_core::TOPBAR_USABLE_WIDTH_DEFAULT
-        }
-    }
 }
 
 /// Primary display resolution and DPI scaling %.

@@ -1011,6 +1011,7 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                                 && yd <= s.hit_rect.bottom
                         }) {
                             let (kind, left, right) = (sl.kind, sl.track_left, sl.track_right);
+                            st.commit_usable_width_edit();
                             st.dragging_slider = Some((kind, left, right));
                             capture_pointer = true;
                             st.update_slider_from_x(kind, left, right, xd, rtl);
@@ -1337,6 +1338,10 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     let Some(st) = guard.as_mut() else { return };
                     let lang = detect_os_lang(&st.config.general.language);
+                    // Leaving the field or saving takes the typed number along.
+                    if vk == VK_TAB.0 || (ctrl_held && vk == VK_S.0) {
+                        st.commit_usable_width_edit();
+                    }
                     if st.usable_width_edit.is_some() {
                         if vk == VK_RETURN.0 {
                             st.commit_usable_width_edit();

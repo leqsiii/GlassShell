@@ -787,7 +787,7 @@ pub(super) fn render_topbar(
     let adaptive = style != TopBarStyle::Glass;
     let light_can_show =
         cfg.animations.enabled && cfg.theme.chromatic_edge != glass_core::ChromaticEdgeMode::Off;
-    let usable_key = current_usable_width_key();
+    let usable_key = current_usable_width_key(cfg);
     let usable_enabled = tb
         .usable_widths
         .get(&usable_key)
@@ -901,19 +901,18 @@ pub(super) fn render_topbar(
         controls,
     );
     if usable_enabled {
-        let max_dip = SliderKind::TopBarUsableWidth.effective_range(cfg).1;
-        let hint = format!(
-            "{usable_key} · {} ({:.0} px)",
-            t("tb_cfg.usable_width_hint"),
-            max_dip
+        // The value belongs to this resolution only, and slider rows show no description.
+        let title = format!(
+            "{} · {}",
+            t("tb_cfg.usable_width_value"),
+            usable_key.replace('x', "×")
         );
         group_usable_width_row(
             &mut g,
             p,
             y,
             "topbar.usable_width_value",
-            t("tb_cfg.usable_width_value"),
-            &hint,
+            &title,
             cfg,
             bat,
             sliders,

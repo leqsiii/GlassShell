@@ -428,10 +428,10 @@ pub fn reset_section_to_defaults(
     }
 }
 
-/// Resolution key of the primary monitor for the per-resolution usable width map.
-pub fn current_usable_width_key() -> String {
-    let (width, height) = glass_win_shell::topbar_primary_resolution();
-    glass_core::topbar_usable_width_key(width as i32, height as i32)
+/// Resolution key of the screen the Top Bar is on, for the per-resolution usable width map.
+pub fn current_usable_width_key(cfg: &AppConfig) -> String {
+    let rect = glass_win_shell::main_topbar_monitor(&cfg.topbar).rect;
+    glass_core::topbar_usable_width_key(rect.right - rect.left, rect.bottom - rect.top)
 }
 
 fn usable_width_for_key(cfg: &AppConfig, key: &str) -> f32 {
@@ -548,12 +548,13 @@ impl SliderKind {
         }
     }
 
-    /// Range clamped to the monitor's current max width for the usable-width setting.
+    /// Range clamped to the width of the Top Bar's screen for the usable-width setting.
     pub fn effective_range(self, cfg: &AppConfig) -> (f32, f32) {
         let (min, max) = self.range(cfg);
         if matches!(self, Self::TopBarUsableWidth) {
-            let m = glass_win_shell::topbar_monitor_max_width_dip();
-            return (min, if m.is_finite() { m.max(min) } else { max });
+            let mon = glass_win_shell::main_topbar_monitor(&cfg.topbar);
+            let screen_w = (mon.rect.right - mon.rect.left) as f32 * 96.0 / mon.dpi.max(96) as f32;
+            return (min, screen_w.clamp(min, max));
         }
         (min, max)
     }
@@ -575,7 +576,7 @@ impl SliderKind {
             Self::PreviewHideDelay => cfg.dock.preview_hide_delay_ms as f32,
             Self::TopBarHeight => cfg.topbar.height,
             Self::TopBarUsableWidth => {
-                let key = current_usable_width_key();
+                let key = current_usable_width_key(cfg);
                 usable_width_for_key(cfg, &key)
             }
             Self::IslandStandaloneOffsetY => cfg.topbar.glass_island.standalone_offset_y,
@@ -634,7 +635,7 @@ impl SliderKind {
             }
             Self::TopBarHeight => cfg.topbar.height = v.round(),
             Self::TopBarUsableWidth => {
-                let key = current_usable_width_key();
+                let key = current_usable_width_key(cfg);
                 let entry = cfg.topbar.usable_widths.entry(key).or_insert_with(|| {
                     glass_core::TopBarUsableWidth {
                         enabled: true,
@@ -715,7 +716,7 @@ impl SliderKind {
             Self::PreviewHideDelay => format!("{} ms", cfg.dock.preview_hide_delay_ms),
             Self::TopBarHeight => format!("{:.0} px", cfg.topbar.height),
             Self::TopBarUsableWidth => {
-                let key = current_usable_width_key();
+                let key = current_usable_width_key(cfg);
                 format!("{:.0} px", usable_width_for_key(cfg, &key))
             }
             Self::IslandStandaloneOffsetY => {
@@ -1785,7 +1786,7 @@ mod tests {
     fn topbar_usable_width_slider_reads_writes_and_clamps() {
         let mut cfg = AppConfig::default();
         let mut bat = test_battery();
-        let key = current_usable_width_key();
+        let key = current_usable_width_key(&cfg);
         cfg.topbar.usable_widths.insert(
             key.clone(),
             glass_core::TopBarUsableWidth {
@@ -1814,7 +1815,7 @@ mod tests {
     fn topbar_usable_width_write_only_touches_current_resolution() {
         let mut cfg = AppConfig::default();
         let mut bat = test_battery();
-        let key = current_usable_width_key();
+        let key = current_usable_width_key(&cfg);
         cfg.topbar.usable_widths.insert(
             "9999x9999".to_string(),
             glass_core::TopBarUsableWidth {

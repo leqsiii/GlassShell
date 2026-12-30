@@ -109,6 +109,28 @@ impl DockHostState {
         true
     }
 
+    /// Windows moves windows by itself when a screen goes away or changes its mode, even if the
+    /// screen comes back the same and the Dock's own numbers did not change.
+    fn window_was_moved(&self) -> bool {
+        let mut r = RECT::default();
+        // SAFETY: the Dock's own window and a valid out pointer.
+        if let Err(e) = unsafe { GetWindowRect(self.dock_hwnd, &mut r) } {
+            log_msg(
+                LogLevel::Warn,
+                "dock",
+                &format!("Dock position not read: {e}"),
+            );
+            return false;
+        }
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            != (
+                self.overlay_x_px,
+                self.overlay_y_px,
+                self.overlay_w_px,
+                self.overlay_h_px,
+            )
+    }
+
     /// Arms (or re-arms) the one-shot timer that re-syncs the Dock once Windows has finished
     /// the display mode change. Consecutive display messages push the single timer forward.
     pub(super) fn schedule_display_settle(&mut self, delay_ms: u32) {
@@ -138,7 +160,7 @@ impl DockHostState {
     pub(super) fn settle_after_display_change(&mut self) {
         self.cancel_backdrop_recreate();
         self.recompute_display_metrics(true);
-        if self.display_settle_pending {
+        if self.display_settle_retries > 0 {
             return;
         }
         self.render_step();
@@ -267,6 +289,7 @@ impl DockHostState {
             || new_x_px != self.overlay_x_px
             || new_y_px != self.overlay_y_px
             || surface_stale
+            || self.window_was_moved()
         {
             // Render fresh content BEFORE resizing/moving the HWND so DWM never stretches stale pixels!
             // A failed resize keeps the old surface, window and overlay geometry untouched: no
@@ -293,9 +316,13 @@ impl DockHostState {
                         apply_window_hit_region(self.backdrop_hwnd, None);
                     }
                 }
-                self.schedule_display_settle(DISPLAY_SETTLE_RETRY_MS);
+                if self.display_settle_retries < DISPLAY_SETTLE_MAX_RETRIES {
+                    self.display_settle_retries += 1;
+                    self.schedule_display_settle(DISPLAY_SETTLE_RETRY_MS);
+                }
                 return false;
             }
+            self.display_settle_retries = 0;
 
             self.overlay_x_px = new_x_px;
             self.overlay_y_px = new_y_px;

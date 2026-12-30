@@ -958,6 +958,7 @@ pub fn open_system_logo_menu() {
             Some((ax, ay))
         })
     });
+    let _popup_bounds_guard = active_bar_popup_bounds();
     if let Some((ax, ay)) = meta {
         open_system_logo_menu_at(ax, ay, false);
     } else {
@@ -1229,12 +1230,7 @@ pub(super) fn run_context_menu(
     theme: &ThemeConfig,
     entries: Vec<PopoverEntry>,
 ) -> Option<usize> {
-    let popup_bounds = TOPBAR.with(|c| {
-        c.try_borrow()
-            .ok()
-            .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
-    });
-    let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
+    let _popup_bounds_guard = active_bar_popup_bounds();
     let _guard = ActiveZoneGuard {
         clear_rect: false,
         popover_id: Some(PopoverId::ContextMenu),
@@ -1259,12 +1255,7 @@ pub(super) fn run_context_menu(
 }
 
 pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
-    let popup_bounds = TOPBAR.with(|c| {
-        c.try_borrow()
-            .ok()
-            .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
-    });
-    let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
+    let _popup_bounds_guard = active_bar_popup_bounds();
     hide_tray_tooltip();
     let screen_x_px = TOPBAR.with(|c| {
         c.try_borrow()

@@ -239,7 +239,9 @@ pub enum PopupAlignY {
 thread_local! {
     static POPUP_X_BOUNDS: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
 }
-/// Scopes a horizontal popup X bound (screen px) for the current thread.
+/// Scopes a horizontal X bound (screen px) for popups that hang below an anchor inside it.
+/// A popup runs a modal loop, so Dock previews, banners and dialogs can open meanwhile: those have
+/// their anchor elsewhere and keep the whole monitor.
 /// Restores the previous bound on drop so nested popups behave predictably.
 pub struct PopupBoundsGuard {
     prev: Option<(i32, i32)>,
@@ -271,7 +273,15 @@ pub fn clamp_popup_rect_in_work_area(
     align_y: PopupAlignY,
 ) -> (i32, i32, i32, i32) {
     let mut work_rect = work_rect;
-    if let Some((left, right)) = POPUP_X_BOUNDS.with(|c| c.get()) {
+    let hangs_from_bar = |left: i32, right: i32| {
+        align_y == PopupAlignY::BelowAnchor
+            && align_x != PopupAlignX::CenterInWorkArea
+            && (left..=right).contains(&anchor_x)
+    };
+    if let Some((left, right)) = POPUP_X_BOUNDS
+        .get()
+        .filter(|&(left, right)| hangs_from_bar(left, right))
+    {
         let bounded_left = left.max(work_rect.left);
         let bounded_right = right.min(work_rect.right);
         if bounded_right > bounded_left {
@@ -469,6 +479,15 @@ mod tests {
                 PopupAlignY::BelowAnchor,
             );
             assert_eq!(x_right + 400, 3832);
+
+            // A Dock preview or a corner banner opened while the bar's popup is up.
+            let place = |x, align_x, align_y| {
+                clamp_popup_rect_in_work_area(x, 900, 400, 300, surround_work, 8, align_x, align_y)
+                    .0
+            };
+            let (on, right) = (PopupAlignX::CenterOnAnchor, PopupAlignX::AlignRightToAnchor);
+            assert_eq!(place(1920, on, PopupAlignY::AboveAnchor), 1720);
+            assert_eq!(place(5752, right, PopupAlignY::BelowAnchor), 5352);
         }
         let (x_unbounded, _, _, _) = clamp_popup_rect_in_work_area(
             1920,

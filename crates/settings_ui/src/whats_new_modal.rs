@@ -884,6 +884,7 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
                     s.jump_tab
                 })
         });
+        drop(_modal);
         if IsWindow(hwnd).as_bool() {
             let _ = DestroyWindow(hwnd);
         }

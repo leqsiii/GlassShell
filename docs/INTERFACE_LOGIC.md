@@ -43,6 +43,7 @@ Rules of the stack (`gfx/popover.rs`):
 2. A click on the Dock or the bar while something is open closes it first and runs afterwards: `defer_until_modal_closed`, or `defer_until_popups_dismissed` for a whole stack of popups.
 3. A window that stays may refuse: Settings asks about unsaved changes. The answer "stay" cancels whatever asked it to close, both the kept click (`forget_deferred_message`) and the waiting commands that open windows (`set_stay_handler`).
 4. Behind an open window the Dock, the bar and the widgets go on moving through `register_bg_shell_tick`.
+5. A window that stays, opened over another one that stays, owns the input: `ActiveModalGuard::register` makes the lower one its owner and disables it. Drop the guard before `DestroyWindow`.
 
 ## 3. The command queue
 

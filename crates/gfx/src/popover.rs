@@ -34,25 +34,25 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, ReleaseCapture, SetCapture,
-    SetFocus, ToUnicodeEx, TrackMouseEvent, MAPVK_VK_TO_VSC, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU,
-    VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    EnableWindow, GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MapVirtualKeyExW,
+    ReleaseCapture, SetCapture, SetFocus, ToUnicodeEx, TrackMouseEvent, MAPVK_VK_TO_VSC, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN,
+    VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+    DispatchMessageW, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId,
     IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-    WaitMessage, EVENT_SYSTEM_FOREGROUND, HHOOK, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
-    KBDLLHOOKSTRUCT, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_REMOVE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEMOVE,
-    WM_QUIT, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, WaitMessage, EVENT_SYSTEM_FOREGROUND, GWLP_HWNDPARENT, GW_OWNER, HHOOK,
+    HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, KBDLLHOOKSTRUCT, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE,
+    WA_INACTIVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
+    WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetGUIThreadInfo, GetMessageW, PostThreadMessageW, GUITHREADINFO,
@@ -390,6 +390,10 @@ where
         }
     }
     if !opening {
+        // SAFETY: Read-only query; without an owner there is nothing to unblock.
+        if let Ok(below) = unsafe { GetWindow(hwnd, GW_OWNER) } {
+            unblock_window_below(hwnd, below);
+        }
         crate::hide_before_teardown(hwnd);
     }
 }
@@ -1055,15 +1059,24 @@ pub struct ActiveModalGuard {
     popup_hwnd: HWND,
     prev_ext_fg: HWND,
     persistent: bool,
+    /// This window and the persistent one below, disabled until this one closes.
+    blocks_below: Option<(HWND, HWND)>,
 }
 
 impl ActiveModalGuard {
     /// Registers a persistent modal window (e.g. Settings) that should NOT auto-close on outside clicks.
+    /// Over another persistent window it becomes its child modal. Drop the guard before
+    /// `DestroyWindow`, or Windows gives the focus to another app instead of the window below.
     pub fn register(hwnd: HWND) -> Self {
         // Not `..Self::register_overlay(hwnd)`: dropping that temporary would pop the stack again.
         let mut guard = Self::register_overlay(hwnd);
         guard.keep_open_on_system_switch();
         ACTIVE_MODAL_STAYS.store(true, Ordering::SeqCst);
+        if guard.prev_stays {
+            let below = HWND(guard.prev as *mut _);
+            block_window_below(hwnd, below);
+            guard.blocks_below = Some((hwnd, below));
+        }
         guard
     }
 
@@ -1088,6 +1101,7 @@ impl ActiveModalGuard {
             popup_hwnd: HWND::default(),
             prev_ext_fg: HWND::default(),
             persistent: false,
+            blocks_below: None,
         }
     }
 
@@ -1120,6 +1134,7 @@ impl ActiveModalGuard {
             popup_hwnd: hwnd,
             prev_ext_fg,
             persistent: false,
+            blocks_below: None,
         }
     }
 
@@ -1168,6 +1183,42 @@ impl ActiveModalGuard {
     }
 }
 
+/// Keeps `hwnd` above `below` and `below` deaf to input: both are topmost, so a click on `below`
+/// would cover `hwnd`, whose loop still runs, and then neither could be closed.
+fn block_window_below(hwnd: HWND, below: HWND) {
+    // SAFETY: both are windows of this thread; a stale handle makes the calls fail, nothing more.
+    let owned = unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, below.0 as isize);
+        let _was_disabled = EnableWindow(below, false);
+        GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| owner == below)
+    };
+    if !owned {
+        log_msg(
+            glass_core::config::LogLevel::Warn,
+            "popover",
+            "A dialog has no owner: the window below may cover it",
+        );
+    }
+}
+
+/// Undoes `block_window_below`. Must come before `hwnd` is hidden: Windows gives the focus of a
+/// hidden dialog to another app while the window below is disabled.
+fn unblock_window_below(hwnd: HWND, below: HWND) {
+    // SAFETY: both are windows of this thread; a stale handle makes the calls fail, nothing more.
+    let focused = unsafe {
+        let was_disabled = EnableWindow(below, true).as_bool();
+        // Not when the user has already switched to another app.
+        !was_disabled || GetForegroundWindow() != hwnd || SetForegroundWindow(below).as_bool()
+    };
+    if !focused {
+        log_msg(
+            glass_core::config::LogLevel::Warn,
+            "popover",
+            "The window below a closed dialog did not get the focus",
+        );
+    }
+}
+
 impl Drop for ActiveModalGuard {
     fn drop(&mut self) {
         drop(self.mouse_hook.take());
@@ -1177,6 +1228,10 @@ impl Drop for ActiveModalGuard {
         }
         ACTIVE_MODAL_HWND.store(self.prev, Ordering::SeqCst);
         ACTIVE_MODAL_STAYS.store(self.prev_stays, Ordering::SeqCst);
+        // After the stack: the window below reads it when it is activated.
+        if let Some((hwnd, below)) = self.blocks_below {
+            unblock_window_below(hwnd, below);
+        }
         if self.persistent {
             PERSISTENT_MODALS.fetch_sub(1, Ordering::SeqCst);
         }
@@ -3530,6 +3585,7 @@ mod tests {
             popup_hwnd: HWND::default(),
             prev_ext_fg: HWND::default(),
             persistent: false,
+            blocks_below: None,
         };
         drop(_guard_clear);
         POST_MODAL_WAKE.with(|c| c.set(None));
@@ -3547,8 +3603,8 @@ mod tests {
     fn defer_until_modal_closed_coalesces_and_drains_on_outermost_drop() {
         let _lock = lock_modal_stack();
         POST_MODAL_WAKE.with(|c| c.set(None));
-        let outer_hwnd = HWND(0x1001usize as *mut _);
-        let inner_hwnd = HWND(0x1002usize as *mut _);
+        let outer_hwnd = message_only_window();
+        let inner_hwnd = message_only_window();
         let wake_target = HWND(0x2000usize as *mut _);
 
         let outer = ActiveModalGuard::register(outer_hwnd);
@@ -3584,6 +3640,58 @@ mod tests {
         drop(outer);
         assert_eq!(POST_MODAL_WAKE.with(|c| c.get()), None);
         assert_eq!(active_modal_hwnd(), 0);
+        // SAFETY: Destroys the two windows created above.
+        unsafe {
+            let _ = DestroyWindow(outer_hwnd);
+            let _ = DestroyWindow(inner_hwnd);
+        }
+    }
+
+    #[test]
+    fn a_dialog_over_settings_is_owned_by_it_and_blocks_it() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+        let _lock = lock_modal_stack();
+        // Never shown. Not message-only: those have no owner.
+        // SAFETY: Hidden windows of a system class, destroyed below.
+        let hidden_popup = || unsafe {
+            CreateWindowExW(
+                Default::default(),
+                windows::core::w!("STATIC"),
+                windows::core::w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let settings_hwnd = hidden_popup();
+        let editor_hwnd = hidden_popup();
+        let enabled = |hwnd| unsafe { IsWindowEnabled(hwnd).as_bool() };
+
+        let settings = ActiveModalGuard::register(settings_hwnd);
+        assert!(enabled(settings_hwnd));
+        let editor = ActiveModalGuard::register(editor_hwnd);
+        // SAFETY: Read-only query of a live window.
+        assert_eq!(
+            unsafe { GetWindow(editor_hwnd, GW_OWNER) }.unwrap(),
+            settings_hwnd
+        );
+        assert!(!enabled(settings_hwnd));
+        assert!(enabled(editor_hwnd));
+        drop(editor);
+        assert!(enabled(settings_hwnd), "Settings takes input again");
+        drop(settings);
+        // SAFETY: Destroys the two windows created above.
+        unsafe {
+            let _ = DestroyWindow(editor_hwnd);
+            let _ = DestroyWindow(settings_hwnd);
+        }
     }
 
     #[test]

@@ -870,6 +870,7 @@ pub fn show_first_run_setup(
                     }
                 })
         });
+        drop(_modal);
         if IsWindow(hwnd).as_bool() {
             let _ = DestroyWindow(hwnd);
         }

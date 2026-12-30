@@ -185,6 +185,93 @@ pub(super) fn backdrop_settled() {
     refresh_widgets_wallpaper_global();
 }
 
+/// The picture was changed in Windows, and the accent has not followed yet.
+pub(super) static PICTURE_SET_IN_WINDOWS: AtomicBool = AtomicBool::new(false);
+
+/// The picture was changed outside the shell: a broadcast or the registry watcher says so. Most
+/// changes come through both, the later one is an echo.
+pub(super) fn picture_changed_in_windows(session_hwnd: HWND) {
+    let own = OWN_PICTURE_CHANGE_MS.load(Ordering::Relaxed);
+    if is_echo_of_own_picture_change(now_millis(), own) {
+        return;
+    }
+    OWN_PICTURE_CHANGE_MS.store(now_millis(), Ordering::Relaxed);
+    if !glass_win_shell::wallpaper::just_set_a_picture() {
+        PICTURE_SET_IN_WINDOWS.store(true, Ordering::Relaxed);
+    }
+    // Posted: a broadcast can arrive while a surface is busy, and the change would be lost for it.
+    // SAFETY: posting has no memory preconditions; a dead window only fails.
+    let posted = unsafe {
+        PostMessageW(
+            session_hwnd,
+            WM_APP_WALLPAPER_CHANGING,
+            WPARAM(0),
+            LPARAM(0),
+        )
+    };
+    if let Err(e) = posted {
+        log_msg(LogLevel::Warn, "wallpaper", &format!("not followed: {e}"));
+    }
+}
+
+/// "Accent from wallpaper" for a picture set in Windows. Call when the change is over: Windows names
+/// the new file late.
+pub(super) fn follow_windows_wallpaper_accent(
+    wallpaper: &glass_core::WallpaperConfig,
+    session_hwnd: HWND,
+) {
+    if !PICTURE_SET_IN_WINDOWS.swap(false, Ordering::Relaxed)
+        || !wallpaper.auto_accent_from_wallpaper
+    {
+        return;
+    }
+    let notify_hwnd = session_hwnd.0 as isize;
+    let spawned = std::thread::Builder::new()
+        .name("glass-wp-accent".into())
+        .spawn(move || {
+            let Some(rgb) = glass_win_shell::wallpaper::accent_of_windows_wallpaper() else {
+                return;
+            };
+            if let Ok(mut pending) = PENDING_WALLPAPER_APPLIED.lock() {
+                // A picture of ours that came meanwhile brings its own accent.
+                pending.get_or_insert((None, Some(rgb)));
+            }
+            // SAFETY: posting has no memory preconditions; a dead window only fails.
+            let posted = unsafe {
+                PostMessageW(
+                    HWND(notify_hwnd as *mut _),
+                    WM_APP_WALLPAPER_APPLIED,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+            if let Err(e) = posted {
+                log_msg(LogLevel::Warn, "wallpaper", &format!("accent lost: {e}"));
+            }
+        });
+    if let Err(e) = spawned {
+        log_msg(LogLevel::Warn, "wallpaper", &format!("no thread: {e}"));
+    }
+}
+
+/// The accent of a picture set in Windows goes into the open Settings at once: the command queue
+/// waits until they close.
+pub(super) fn put_accent_into_open_settings() {
+    if glass_settings_ui::open_settings_config().is_none() {
+        return;
+    }
+    let accent = PENDING_WALLPAPER_APPLIED
+        .lock()
+        .ok()
+        .and_then(|mut pending| pending.take_if(|(path, _)| path.is_none()))
+        .and_then(|(_, accent)| accent);
+    if let Some(rgb) = accent {
+        glass_settings_ui::change_open_settings_config(move |cfg| {
+            glass_settings_ui::set_accent(&mut cfg.theme, rgb);
+        });
+    }
+}
+
 /// Milliseconds of the last picture change that we started and already followed.
 pub(super) static OWN_PICTURE_CHANGE_MS: AtomicU64 = AtomicU64::new(0);
 

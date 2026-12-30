@@ -1305,6 +1305,7 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         ABOUT_ST.with(|c| {
             let _ = c.borrow_mut().take();
         });
+        drop(_modal_guard);
         let _ = DestroyWindow(hwnd);
         glass_gfx::trim_gpu_memory();
     }

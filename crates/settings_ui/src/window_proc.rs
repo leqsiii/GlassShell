@@ -2045,16 +2045,37 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                 }
             } else if glass_gfx::active_modal_hwnd() == hwnd.0 as isize {
                 reclaim_topmost(hwnd.0 as isize);
+            } else if !windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd).as_bool()
+            {
+                // Restored from the Dock. Posted: the focus cannot move inside this message.
+                if let Err(e) = PostMessageW(hwnd, WM_APP_FOCUS_DIALOG, WPARAM(0), LPARAM(0)) {
+                    glass_core::logging::log_msg(
+                        glass_core::config::LogLevel::Warn,
+                        "settings",
+                        &format!("Failed to queue the focus change: {e}"),
+                    );
+                }
             }
             // Minimizing comes here too.
             glass_win_shell::notify_window_list_changed();
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_APP_FOCUS_DIALOG => {
+            let dialog = glass_gfx::active_modal_hwnd();
+            if dialog != 0 && dialog != hwnd.0 as isize {
+                glass_win_shell::window_control::bring_to_front(HWND(dialog as *mut _));
+            }
+            LRESULT(0)
         }
         WM_APP_YIELD_TOPMOST => {
             yield_topmost_to_foreground(hwnd.0 as isize);
             LRESULT(0)
         }
         WM_CLOSE => {
+            // Closed from the Dock or Alt+Tab under a dialog, whose loop would keep Settings open.
+            if glass_gfx::active_modal_hwnd() != hwnd.0 as isize {
+                glass_gfx::dismiss_active_modal();
+            }
             let asks = SET_ST.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {

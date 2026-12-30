@@ -8,6 +8,9 @@
 .wp{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .5s}
 .wp.on{opacity:1}
 .glass{background:var(--panel);backdrop-filter:blur(36px) saturate(1.5);-webkit-backdrop-filter:blur(36px) saturate(1.5);box-shadow:inset 0 0 0 1px var(--rim),inset 0 1px 0 rgba(255,255,255,.12),0 14px 40px rgba(0,0,0,.35)}
+/* without hardware acceleration: no live blur, denser panels instead */
+.soft .glass,.soft .bar,.soft .t-card{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.soft .desk{--panel:rgba(245,246,248,.94);--chrome:rgba(245,246,248,.92)}.soft .desk.dark-ui{--panel:rgba(26,26,28,.92);--chrome:rgba(26,26,28,.86)}
 /* light under the pointer: 20%, 110 px */
 .glass:after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;transition:opacity .25s;background:radial-gradient(110px at var(--mx,50%) var(--my,0),rgba(255,255,255,.2),transparent)}
 @media (hover:hover){.glass:hover:after{opacity:1}}

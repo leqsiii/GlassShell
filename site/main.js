@@ -63,6 +63,8 @@
   const COLORS = ['#ff3b4e', '#ff9430', '#ffe14d', '#3fe08a', '#37b6ff', '#a565ff'];
   const beams = $('beams'), cap = $('cap'), screen = $('screen');
   let shine = null; try { shine = prismLight(beams); } catch (e) { console.error(e); }
+  // no graphics card to draw with: the live blur would run on the processor too
+  document.documentElement.classList.toggle('soft', !shine);
   const picks = [...$('picks').children], lit = picks.map(() => new Spring(0, MORPH));
   const stage = glassStage($('stage'), { Spring, still, wake: () => wake(), onOpen: name => pick(picks.findIndex(b => b.dataset.show === name), false) });
   let dwell = 0;

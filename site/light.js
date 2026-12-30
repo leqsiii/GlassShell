@@ -3,7 +3,7 @@
 // Then bloom, blur along the camera's own path, and film-like tones. Returns draw(state), or null without WebGL 2.
 'use strict';
 function prismLight(canvas) {
-  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' });
+  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: true });
   if (!gl) return null;
   const deep = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
   const HEAD = '#version 300 es\nprecision highp float;out vec4 o;\n';

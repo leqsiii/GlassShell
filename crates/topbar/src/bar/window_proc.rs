@@ -848,6 +848,10 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                         });
                         return LRESULT(0);
                     }
+                    NotchActionResult::OpenTransfer => {
+                        glass_win_shell::open_native_transfer();
+                        return LRESULT(0);
+                    }
                     NotchActionResult::FocusMediaApp { source_app, title } => {
                         glass_win_shell::focus_media_source_window(&source_app, &title);
                         return LRESULT(0);

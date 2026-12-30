@@ -228,6 +228,8 @@ pub enum NotchHitAction {
     /// The strip with what has just come in.
     OpenNotice,
     DismissNotice,
+    /// The running copy or download.
+    OpenTransfer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +246,7 @@ pub enum NotchActionResult {
     FocusMediaApp { source_app: String, title: String },
     TimerTogglePause,
     TimerReset,
+    OpenTransfer,
 }
 
 /// Formats `HH:MM` (24h) or `h:mm AM/PM` (12h) cleanly with tabular readability.

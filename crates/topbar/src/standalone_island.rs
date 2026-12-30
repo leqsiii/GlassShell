@@ -42,10 +42,10 @@ use crate::island_notifications::{self, Inbox, InboxHit, InboxStyle};
 use crate::lyrics_card::{LyricsBrowse, LYRICS_CARD_H};
 use crate::notch_island::cam_probe_due;
 use crate::notch_island::{
-    connected_chips, draw_flat_transfer_strip, draw_inline_bt_card, draw_inline_level_card,
-    draw_inline_power_card, draw_inline_toast, draw_island_header, draw_layout_inline_badge,
-    format_clock_hm, format_localized_date, glyph_tip, island_lyrics, source_badge, toast_size,
-    IslandHeader, IslandTab, NotchHitAction, WAVE_STAGE_H,
+    connected_chips, draw_inline_bt_card, draw_inline_level_card, draw_inline_power_card,
+    draw_inline_toast, draw_island_header, draw_layout_inline_badge, format_clock_hm,
+    format_localized_date, glyph_tip, island_lyrics, source_badge, toast_size, IslandHeader,
+    IslandTab, NotchHitAction, WAVE_STAGE_H,
 };
 use glass_core::config::LogLevel;
 use glass_core::logging::{log_msg, log_once};
@@ -195,6 +195,7 @@ enum IslandHitOutcome {
     NotificationClick(u32),
     ToggleMicMute,
     CopyShelf(Vec<String>),
+    OpenTransfer,
 }
 
 /// The screen the floating Island belongs on; the primary one while the chosen is unplugged.

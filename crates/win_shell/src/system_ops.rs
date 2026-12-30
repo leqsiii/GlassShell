@@ -191,9 +191,10 @@ use windows::Win32::UI::Controls::Dialogs::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON,
-    VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N,
-    VK_OEM_PERIOD, VK_P, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SPACE,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_ESCAPE,
+    VK_LBUTTON, VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    VK_MENU, VK_N, VK_OEM_PERIOD, VK_P, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT,
+    VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Recent, SHEmptyRecycleBinW, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DEFAULT,
@@ -653,7 +654,7 @@ pub fn reveal_file_in_explorer(path: &Path) {
         let arg = format!("/select,\"{s}\"");
         shell_exec("open", &win_root_exe("explorer.exe"), &arg);
     } else {
-        open_folder_in_explorer(path);
+        open_folder_in_explorer(path.parent().unwrap_or(path));
     }
 }
 
@@ -786,7 +787,13 @@ pub fn open_notifications_settings() {
 }
 
 pub fn open_windows_notification_center() {
-    send_key_chord(VK_LWIN, VK_N);
+    // Windows 10 opens its Action Center with Win+A and has nothing on Win+N.
+    let key = if get_windows_build_number() >= 22_000 {
+        VK_N
+    } else {
+        VK_A
+    };
+    send_key_chord(VK_LWIN, key);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

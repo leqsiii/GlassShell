@@ -12,6 +12,8 @@ All notable changes to GlassShell are documented in this file.
 - **Dock and virtual desktops:** the Dock follows the Windows setting for windows on the taskbar (Settings → System → Multitasking → Desktops). With "On all desktops" the windows of other desktops are in the Dock and its previews, and a click goes to the open window instead of starting the app again. A window on the current desktop comes first ([#11](https://github.com/leqsiii/GlassShell/issues/11)).
 - **Alt+Tab and Spotlight and virtual desktops:** both follow the Windows setting for Alt+Tab on the same page, so with "On all desktops" they list the windows of other desktops too.
 - **A click on a notification or on the playing track** finds the window of the app on any virtual desktop. Before, a notification started the app again and the track did nothing.
+- **A click on a download in the Glass Island** shows the file in its folder, and a click on a running copy brings its window to the front. Before, the click closed the Island. While Windows does not know the full size, the row shows the size so far and the speed instead of "0%".
+- **Windows 10:** a notification whose app cannot be opened opens the Action Center. Before, nothing opened.
 - **Pinned window widget:** the picture stays when its window is on another virtual desktop.
 - **Color editor and other dialogs of Settings:** a click on Settings no longer covers the open dialog, which left both windows impossible to close. Settings takes no input until the dialog is closed. Closing Settings from the Dock or Alt+Tab closes the dialog too.
 - **A window blocked by its own dialog:** opening it from the Dock or Alt+Tab puts the keyboard into the dialog, as the Windows taskbar does.

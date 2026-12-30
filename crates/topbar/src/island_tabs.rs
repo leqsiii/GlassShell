@@ -50,7 +50,6 @@ pub(crate) unsafe fn draw_devices_tab(
     let IslandPaint {
         glass_hover,
         glass_idle,
-        accent,
         fg_secondary,
         fg_primary,
         ts,
@@ -503,30 +502,63 @@ pub(crate) unsafe fn draw_devices_tab(
     hits.push((mic_pill_r, NotchHitAction::ToggleMicMute));
     y = r3.bottom;
     {
-        if let Some(tr) = state.transfer {
-            if body_r.bottom > y + 26.0 {
-                draw_inset_row_divider(surface, body_r.left, body_r.right, y, tokens, 1.0);
-                draw_flat_transfer_strip(
-                    surface,
-                    D2D_RECT_F {
-                        left: body_r.left,
-                        top: y + 4.0,
-                        right: body_r.right,
-                        bottom: body_r.bottom,
-                    },
-                    tr,
-                    state.transfer_progress,
-                    lang,
-                    tokens,
-                    fg_primary,
-                    fg_secondary,
-                    accent,
-                    rtl,
-                    ts,
-                );
-            }
+        if state.transfer.is_some() && body_r.bottom > y + 26.0 {
+            draw_inset_row_divider(surface, body_r.left, body_r.right, y, tokens, 1.0);
+            let row = D2D_RECT_F {
+                top: y + 4.0,
+                ..body_r
+            };
+            draw_transfer_row(paint, row, state, hits);
         }
     }
+}
+
+/// The running transfer; a click shows its file or its window.
+///
+/// # Safety
+/// Call between `BeginDraw` and `EndDraw` of `paint.surface`.
+pub(crate) unsafe fn draw_transfer_row(
+    paint: &IslandPaint,
+    rect: D2D_RECT_F,
+    state: &TabState,
+    hits: &mut Vec<(D2D_RECT_F, NotchHitAction)>,
+) {
+    let Some(tr) = state.transfer else {
+        return;
+    };
+    let IslandPaint {
+        surface,
+        tokens,
+        glass_hover,
+        ..
+    } = *paint;
+    if tr.can_open() {
+        let row = D2D_RECT_F {
+            left: rect.left - 6.0,
+            top: rect.top,
+            right: rect.right + 6.0,
+            bottom: rect.bottom.min(rect.top + 36.0),
+        };
+        let light = (state.light)(NotchHitAction::OpenTransfer);
+        let radius = tokens.radii.control;
+        let clear = color_with_alpha(glass_hover, 0.0);
+        let drawn = light.draw_fill(surface, row, radius, clear, glass_hover, tokens, 1.0);
+        light.draw_glint(surface, drawn, radius, tokens, 1.0);
+        hits.push((row, NotchHitAction::OpenTransfer));
+    }
+    draw_flat_transfer_strip(
+        surface,
+        rect,
+        tr,
+        state.transfer_progress,
+        paint.lang,
+        tokens,
+        paint.fg_primary,
+        paint.fg_secondary,
+        paint.accent,
+        paint.rtl,
+        paint.ts,
+    );
 }
 
 /// Files kept for later, the drop zone and the running transfer.
@@ -871,28 +903,13 @@ pub(crate) unsafe fn draw_shelf_tab<'a>(
         );
     }
     if has_tr {
-        if let Some(tr) = state.transfer {
-            let div_y = work_bot + 4.0;
-            draw_inset_row_divider(surface, body_r.left, body_r.right, div_y, tokens, 1.0);
-            draw_flat_transfer_strip(
-                surface,
-                D2D_RECT_F {
-                    left: body_r.left,
-                    top: div_y + 4.0,
-                    right: body_r.right,
-                    bottom: body_r.bottom,
-                },
-                tr,
-                state.transfer_progress,
-                lang,
-                tokens,
-                fg_primary,
-                fg_secondary,
-                accent,
-                rtl,
-                ts,
-            );
-        }
+        let div_y = work_bot + 4.0;
+        draw_inset_row_divider(surface, body_r.left, body_r.right, div_y, tokens, 1.0);
+        let row = D2D_RECT_F {
+            top: div_y + 4.0,
+            ..body_r
+        };
+        draw_transfer_row(paint, row, state, hits);
     }
 }
 

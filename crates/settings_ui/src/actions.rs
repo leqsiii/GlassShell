@@ -1,6 +1,7 @@
 //! What a click in Settings does.
 
 use super::*;
+use crate::model::{current_usable_width_key, toggle_topbar_usable_width_for_key};
 
 impl SettingsState {
     /// Saves the Spaces file and says how it went. `done` is the text of a success, if it needs one.
@@ -454,9 +455,9 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::ToggleTopBarUsableWidth => {
-                let next = !self.config.topbar.usable_width_enabled;
-                self.config.topbar.usable_width_enabled = next;
-                if !next {
+                let key = current_usable_width_key();
+                let enabled = toggle_topbar_usable_width_for_key(&mut self.config, &key);
+                if !enabled {
                     self.usable_width_edit = None;
                 }
                 self.on_draft_mutated();
@@ -464,7 +465,15 @@ impl SettingsState {
             ControlAction::FocusTopBarUsableWidth => {
                 if self.usable_width_edit.is_none() {
                     let (min, max) = SliderKind::TopBarUsableWidth.effective_range(&self.config);
-                    let cur = self.config.topbar.usable_width.clamp(min, max);
+                    let key = current_usable_width_key();
+                    let cur = self
+                        .config
+                        .topbar
+                        .usable_widths
+                        .get(&key)
+                        .map(|e| e.width)
+                        .unwrap_or(glass_core::TOPBAR_USABLE_WIDTH_DEFAULT)
+                        .clamp(min, max);
                     self.usable_width_edit = Some(format!("{:.0}", cur));
                     self.search_focused = false;
                     self.kb_nav = false;

@@ -787,11 +787,16 @@ pub(super) fn render_topbar(
     let adaptive = style != TopBarStyle::Glass;
     let light_can_show =
         cfg.animations.enabled && cfg.theme.chromatic_edge != glass_core::ChromaticEdgeMode::Off;
+    let usable_key = current_usable_width_key();
+    let usable_enabled = tb
+        .usable_widths
+        .get(&usable_key)
+        .is_some_and(|entry| entry.enabled);
     let rows = 4.0
         + f32::from(u8::from(adaptive))
         + f32::from(u8::from(light_can_show))
         + 1.0
-        + f32::from(u8::from(tb.usable_width_enabled));
+        + f32::from(u8::from(usable_enabled));
     let mut g = InsetGroup::begin(p, *y, tiles_row_h() + th * rows);
     let items = [
         (t("tb.style_glass"), TopBarStyle::Glass),
@@ -891,13 +896,17 @@ pub(super) fn render_topbar(
         "topbar.usable_width",
         t("tb_cfg.usable_width"),
         t("tb_cfg.usable_width_desc"),
-        tb.usable_width_enabled,
+        usable_enabled,
         ControlAction::ToggleTopBarUsableWidth,
         controls,
     );
-    if tb.usable_width_enabled {
+    if usable_enabled {
         let max_dip = SliderKind::TopBarUsableWidth.effective_range(cfg).1;
-        let hint = format!("{} ({:.0} px)", t("tb_cfg.usable_width_hint"), max_dip);
+        let hint = format!(
+            "{usable_key} · {} ({:.0} px)",
+            t("tb_cfg.usable_width_hint"),
+            max_dip
+        );
         group_usable_width_row(
             &mut g,
             p,

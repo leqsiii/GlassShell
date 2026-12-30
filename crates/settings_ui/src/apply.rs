@@ -108,7 +108,8 @@ impl SettingsState {
         };
         let (min, max) = SliderKind::TopBarUsableWidth.effective_range(&self.config);
         let value = parsed.round().clamp(min, max);
-        if (self.config.topbar.usable_width - value).abs() > 0.1 {
+        let cur = SliderKind::TopBarUsableWidth.read(&self.config, &self.battery);
+        if (cur - value).abs() > 0.1 {
             let bat = &mut self.battery;
             SliderKind::TopBarUsableWidth.write(&mut self.config, bat, value);
             self.on_draft_mutated();

@@ -58,12 +58,11 @@ impl TopBarController {
 
             let main_mon = resolve_main_topbar_monitor(&config.topbar);
             let main_dpi = (main_mon.dpi as f32).max(96.0);
-            let (main_bar_offset_px, screen_w_px) = centered_bar_geometry_px(
-                main_mon.width(),
-                main_dpi,
-                config.topbar.usable_width_enabled,
-                config.topbar.usable_width,
-            );
+            let main_usable_width = config
+                .topbar
+                .usable_width_for_resolution(main_mon.width(), main_mon.height());
+            let (main_bar_offset_px, screen_w_px) =
+                centered_bar_geometry_px(main_mon.width(), main_dpi, main_usable_width);
             let main_bar_left = main_mon.rect.left + main_bar_offset_px;
 
             struct HwndGuard(HWND);

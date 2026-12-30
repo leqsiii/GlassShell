@@ -1795,6 +1795,48 @@ impl Default for GlassIslandConfig {
     }
 }
 
+/// Per-resolution limit for the centered usable Top Bar width.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TopBarUsableWidth {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_topbar_usable_width")]
+    pub width: f32,
+}
+
+impl Default for TopBarUsableWidth {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            width: TOPBAR_USABLE_WIDTH_DEFAULT,
+        }
+    }
+}
+
+/// Resolution key for the usable width map: physical pixels as `"WIDTHxHEIGHT"`.
+pub fn topbar_usable_width_key(width_px: i32, height_px: i32) -> String {
+    format!("{}x{}", width_px.max(0), height_px.max(0))
+}
+
+impl TopBarConfig {
+    /// Centered usable width (DIP) for a monitor resolution, only when enabled.
+    pub fn usable_width_for_resolution(&self, width_px: i32, height_px: i32) -> Option<f32> {
+        let key = topbar_usable_width_key(width_px, height_px);
+        let entry = self.usable_widths.get(&key)?;
+        if !entry.enabled {
+            return None;
+        }
+        let width = if entry.width.is_finite() {
+            entry
+                .width
+                .clamp(TOPBAR_USABLE_WIDTH_MIN, TOPBAR_USABLE_WIDTH_MAX)
+        } else {
+            TOPBAR_USABLE_WIDTH_DEFAULT
+        };
+        Some(width)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopBarConfig {
     #[serde(default = "default_true")]
@@ -1825,10 +1867,9 @@ pub struct TopBarConfig {
     pub adaptive_preserve_bright_dark: bool,
     #[serde(default = "default_true")]
     pub show_global_menu: bool,
+    /// Per-resolution usable Top Bar widths, keyed by physical `"WIDTHxHEIGHT"` pixels.
     #[serde(default)]
-    pub usable_width_enabled: bool,
-    #[serde(default = "default_topbar_usable_width")]
-    pub usable_width: f32,
+    pub usable_widths: BTreeMap<String, TopBarUsableWidth>,
     #[serde(default = "default_true")]
     pub show_system_tray: bool,
     #[serde(default = "default_true")]
@@ -2353,8 +2394,7 @@ impl Default for TopBarConfig {
             split_right: None,
             split_center: SplitCenter::All,
             height: default_topbar_height(),
-            usable_width_enabled: false,
-            usable_width: default_topbar_usable_width(),
+            usable_widths: BTreeMap::new(),
             reserve_work_area: true,
             adaptive_color: true,
             adaptive_disable_glass: true,
@@ -2717,12 +2757,14 @@ impl AppConfig {
             1.35,
             default_island_scale(),
         );
-        self.topbar.usable_width = clamp_finite_f32(
-            self.topbar.usable_width,
-            TOPBAR_USABLE_WIDTH_MIN,
-            TOPBAR_USABLE_WIDTH_MAX,
-            default_topbar_usable_width(),
-        );
+        for entry in self.topbar.usable_widths.values_mut() {
+            entry.width = clamp_finite_f32(
+                entry.width,
+                TOPBAR_USABLE_WIDTH_MIN,
+                TOPBAR_USABLE_WIDTH_MAX,
+                default_topbar_usable_width(),
+            );
+        }
         if !self.topbar.weather.latitude.is_finite() || !self.topbar.weather.longitude.is_finite() {
             self.topbar.weather.latitude = 0.0;
             self.topbar.weather.longitude = 0.0;
@@ -3581,21 +3623,126 @@ clock_centered = true
     }
 
     #[test]
-    fn topbar_usable_width_defaults_clamps_and_centers() {
+    fn topbar_usable_width_lookup_is_per_resolution() {
         let cfg = AppConfig::default();
-        assert!(!cfg.topbar.usable_width_enabled);
-        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_DEFAULT);
-        let mut cfg = AppConfig::default();
-        cfg.topbar.usable_width = 10.0;
-        cfg.validate_and_clamp();
-        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_MIN);
-        cfg.topbar.usable_width = 99999.0;
-        cfg.validate_and_clamp();
-        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_MAX);
-        cfg.topbar.usable_width = f32::NAN;
-        cfg.validate_and_clamp();
-        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_DEFAULT);
+        assert!(cfg.topbar.usable_widths.is_empty());
+        assert_eq!(cfg.topbar.usable_width_for_resolution(5760, 1080), None);
 
+        let mut cfg = AppConfig::default();
+        cfg.topbar.usable_widths.insert(
+            "5760x1080".to_string(),
+            TopBarUsableWidth {
+                enabled: false,
+                width: 500.0,
+            },
+        );
+        assert_eq!(cfg.topbar.usable_width_for_resolution(5760, 1080), None);
+
+        cfg.topbar.usable_widths.insert(
+            "5760x1080".to_string(),
+            TopBarUsableWidth {
+                enabled: true,
+                width: 500.0,
+            },
+        );
+        cfg.topbar.usable_widths.insert(
+            "1920x1080".to_string(),
+            TopBarUsableWidth {
+                enabled: true,
+                width: 900.0,
+            },
+        );
+        assert_eq!(
+            cfg.topbar.usable_width_for_resolution(5760, 1080),
+            Some(500.0)
+        );
+        assert_eq!(
+            cfg.topbar.usable_width_for_resolution(1920, 1080),
+            Some(900.0)
+        );
+        assert_eq!(cfg.topbar.usable_width_for_resolution(2560, 1440), None);
+        assert_eq!(topbar_usable_width_key(5760, 1080), "5760x1080");
+    }
+
+    #[test]
+    fn topbar_usable_width_clamps_each_entry_independently() {
+        let mut cfg = AppConfig::default();
+        cfg.topbar.usable_widths.insert(
+            "5760x1080".to_string(),
+            TopBarUsableWidth {
+                enabled: true,
+                width: 10.0,
+            },
+        );
+        cfg.topbar.usable_widths.insert(
+            "1920x1080".to_string(),
+            TopBarUsableWidth {
+                enabled: true,
+                width: 99999.0,
+            },
+        );
+        cfg.topbar.usable_widths.insert(
+            "2560x1440".to_string(),
+            TopBarUsableWidth {
+                enabled: true,
+                width: f32::NAN,
+            },
+        );
+        cfg.topbar.usable_widths.insert(
+            "3840x2160".to_string(),
+            TopBarUsableWidth {
+                enabled: true,
+                width: 1200.0,
+            },
+        );
+        cfg.validate_and_clamp();
+        assert_eq!(
+            cfg.topbar.usable_widths["5760x1080"].width,
+            TOPBAR_USABLE_WIDTH_MIN
+        );
+        assert_eq!(
+            cfg.topbar.usable_widths["1920x1080"].width,
+            TOPBAR_USABLE_WIDTH_MAX
+        );
+        assert_eq!(
+            cfg.topbar.usable_widths["2560x1440"].width,
+            TOPBAR_USABLE_WIDTH_DEFAULT
+        );
+        assert_eq!(cfg.topbar.usable_widths["3840x2160"].width, 1200.0);
+    }
+
+    #[test]
+    fn topbar_usable_widths_roundtrip_toml_and_ignore_old_global_keys() {
+        let toml_text = r#"
+[topbar.usable_widths."5760x1080"]
+enabled = true
+width = 500.0
+
+[topbar.usable_widths."1920x1080"]
+enabled = false
+width = 900.0
+"#;
+        let (cfg, _) = AppConfig::parse_and_migrate(toml_text, None).expect("parse map");
+        assert_eq!(
+            cfg.topbar.usable_width_for_resolution(5760, 1080),
+            Some(500.0)
+        );
+        assert_eq!(cfg.topbar.usable_width_for_resolution(1920, 1080), None);
+        assert_eq!(cfg.topbar.usable_widths["1920x1080"].width, 900.0);
+
+        let old_toml = r#"
+[topbar]
+usable_width_enabled = true
+usable_width = 500.0
+"#;
+        let (old_cfg, _) =
+            AppConfig::parse_and_migrate(old_toml, None).expect("old global keys must be ignored");
+        assert!(old_cfg.topbar.usable_widths.is_empty());
+        assert_eq!(old_cfg.topbar.usable_width_for_resolution(5760, 1080), None);
+    }
+
+    #[test]
+    fn topbar_usable_width_helpers_center_and_fall_back() {
         assert_eq!(topbar_effective_width(false, 1000.0, 5000.0), 5000.0);
         assert_eq!(topbar_effective_width(true, 1000.0, 5000.0), 1000.0);
         assert_eq!(topbar_usable_rect(true, 1000.0, 5000.0), (2000.0, 1000.0));

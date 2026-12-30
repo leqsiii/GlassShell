@@ -1054,7 +1054,8 @@ impl TopBarState {
     }
 
     fn popup_x_bounds_px(&self) -> Option<(i32, i32)> {
-        if self.config.topbar.usable_width_enabled {
+        let monitor_w = (self.monitor_rect.right - self.monitor_rect.left).max(1);
+        if self.screen_w_px < monitor_w {
             let left = self.bar_left_px();
             Some((left, left + self.screen_w_px))
         } else {
@@ -1736,11 +1737,11 @@ fn dip_to_px(dip: f32, dpi: f32) -> i32 {
 }
 
 /// Computes `(left_offset_px, width_px)` for a TopBar centered inside a monitor.
+/// `usable_width_dip` is the enabled per-resolution width; `None` uses the full monitor.
 pub(crate) fn centered_bar_geometry_px(
     monitor_w_px: i32,
     dpi: f32,
-    usable_width_enabled: bool,
-    usable_width_dip: f32,
+    usable_width_dip: Option<f32>,
 ) -> (i32, i32) {
     let mon_w_px = monitor_w_px.max(1);
     let dpi = if dpi.is_finite() && dpi > 0.0 {
@@ -1749,8 +1750,10 @@ pub(crate) fn centered_bar_geometry_px(
         96.0
     };
     let mon_w_dip = mon_w_px as f32 * 96.0 / dpi;
-    let width_dip =
-        glass_core::topbar_effective_width(usable_width_enabled, usable_width_dip, mon_w_dip);
+    let width_dip = match usable_width_dip {
+        Some(width) => glass_core::topbar_effective_width(true, width, mon_w_dip),
+        None => mon_w_dip,
+    };
     let width_px = if width_dip >= mon_w_dip {
         mon_w_px
     } else {
@@ -2286,12 +2289,11 @@ impl TopBarState {
         let mon = bar_monitor(&self.config.topbar, self.extra);
         self.zone_mask = zone_mask_for(&self.config.topbar, &enumerate_monitors(), mon.hmonitor);
         let dpi = (mon.dpi as f32).max(96.0);
-        let (bar_offset_px, screen_w) = centered_bar_geometry_px(
-            mon.width(),
-            dpi,
-            self.config.topbar.usable_width_enabled,
-            self.config.topbar.usable_width,
-        );
+        let usable_width = self
+            .config
+            .topbar
+            .usable_width_for_resolution(mon.width(), mon.height());
+        let (bar_offset_px, screen_w) = centered_bar_geometry_px(mon.width(), dpi, usable_width);
         let bar_left = mon.rect.left + bar_offset_px;
         let geometry_changed = mon.hmonitor != self.monitor_hmonitor
             || mon.rect != self.monitor_rect
@@ -2704,12 +2706,10 @@ impl TopBarState {
         glass_win_shell::set_tray_reader_bar_enabled(enabled);
         let mon = bar_monitor(&cfg.topbar, self.extra);
         let dpi = (mon.dpi as f32).max(96.0);
-        let (bar_offset_px, screen_w) = centered_bar_geometry_px(
-            mon.width(),
-            dpi,
-            cfg.topbar.usable_width_enabled,
-            cfg.topbar.usable_width,
-        );
+        let usable_width = cfg
+            .topbar
+            .usable_width_for_resolution(mon.width(), mon.height());
+        let (bar_offset_px, screen_w) = centered_bar_geometry_px(mon.width(), dpi, usable_width);
         let bar_left = mon.rect.left + bar_offset_px;
         let monitor_changed = mon.hmonitor != old_mon_hmon || mon.rect != old_mon_rect;
         let geometry_changed = monitor_changed
@@ -3140,26 +3140,51 @@ mod tests {
     #[test]
     fn centered_bar_geometry_respects_usable_width_and_dpi() {
         assert_eq!(
-            centered_bar_geometry_px(1920, 96.0, true, 1920.0),
+            centered_bar_geometry_px(1920, 96.0, Some(1920.0)),
             (0, 1920)
         );
         assert_eq!(
-            centered_bar_geometry_px(5000, 96.0, true, 1000.0),
+            centered_bar_geometry_px(5000, 96.0, Some(1000.0)),
             (2000, 1000)
         );
         assert_eq!(
-            centered_bar_geometry_px(1920, 96.0, true, 5000.0),
+            centered_bar_geometry_px(1920, 96.0, Some(5000.0)),
             (0, 1920)
         );
+        assert_eq!(centered_bar_geometry_px(1920, 96.0, None), (0, 1920));
         assert_eq!(
-            centered_bar_geometry_px(1920, 96.0, false, 1000.0),
-            (0, 1920)
-        );
-        assert_eq!(
-            centered_bar_geometry_px(2400, 120.0, true, 1000.0),
+            centered_bar_geometry_px(2400, 120.0, Some(1000.0)),
             (575, 1250)
         );
-        assert_eq!(centered_bar_geometry_px(0, 0.0, true, 1000.0), (0, 1));
+        assert_eq!(centered_bar_geometry_px(0, 0.0, Some(1000.0)), (0, 1));
+    }
+
+    #[test]
+    fn centered_bar_geometry_follows_each_resolution_entry() {
+        let mut cfg = TopBarConfig::default();
+        cfg.usable_widths.insert(
+            glass_core::topbar_usable_width_key(5760, 1080),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 500.0,
+            },
+        );
+        cfg.usable_widths.insert(
+            glass_core::topbar_usable_width_key(1920, 1080),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 900.0,
+            },
+        );
+        let surround =
+            centered_bar_geometry_px(5760, 96.0, cfg.usable_width_for_resolution(5760, 1080));
+        let single =
+            centered_bar_geometry_px(1920, 96.0, cfg.usable_width_for_resolution(1920, 1080));
+        let unknown =
+            centered_bar_geometry_px(2560, 96.0, cfg.usable_width_for_resolution(2560, 1440));
+        assert_eq!(surround, (2630, 500));
+        assert_eq!(single, (510, 900));
+        assert_eq!(unknown, (0, 2560));
     }
 
     #[test]

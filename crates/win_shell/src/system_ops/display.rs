@@ -196,9 +196,38 @@ pub struct DisplayModeInfo {
     pub scale_pct: u32,
 }
 
+/// Physical resolution (pixels) of the primary monitor, matching the Top Bar runtime.
+pub fn topbar_primary_resolution() -> (u32, u32) {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if !hmon.is_invalid() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let width = (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32;
+                let height = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(0) as u32;
+                if width > 0 && height > 0 {
+                    return (width, height);
+                }
+            }
+        }
+        let mut dm = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
+            return (dm.dmPelsWidth, dm.dmPelsHeight);
+        }
+        (0, 0)
+    }
+}
+
 /// Maximum usable TopBar width (DIP) for the current primary monitor.
 pub fn topbar_monitor_max_width_dip() -> f32 {
     unsafe {
+        let (width_px, _) = topbar_primary_resolution();
         let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut dpi_x = 0u32;
         let mut dpi_y = 0u32;
@@ -211,25 +240,6 @@ pub fn topbar_monitor_max_width_dip() -> f32 {
             GetDpiForSystem().max(96)
         };
         let dpi_f = dpi.max(96) as f32;
-        let mut dm = DEVMODEW {
-            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        let mut width_px =
-            if EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
-                dm.dmPelsWidth
-            } else {
-                0
-            };
-        if width_px == 0 && !hmon.is_invalid() {
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-                width_px = (mi.rcMonitor.right - mi.rcMonitor.left).max(0) as u32;
-            }
-        }
         let dip = width_px as f32 * 96.0 / dpi_f;
         if dip.is_finite() && dip > 0.0 {
             dip.clamp(

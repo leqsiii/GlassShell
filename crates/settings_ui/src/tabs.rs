@@ -10,8 +10,9 @@ mod updates_page;
 mod wallpaper_page;
 
 use crate::model::{
-    ControlAction, DockVisibility, FocusTarget, HitControl, SettingsState, SettingsTab, SliderKind,
-    SliderTrack, TopBarStyle, UpdateUiStatus, WallpaperFilter,
+    current_usable_width_key, ControlAction, DockVisibility, FocusTarget, HitControl,
+    SettingsState, SettingsTab, SliderKind, SliderTrack, TopBarStyle, UpdateUiStatus,
+    WallpaperFilter,
 };
 pub(crate) use appearance_page::wallpaper_monitor_name;
 use appearance_page::{draw_rounded_bitmap, draw_wallpaper_hero_preview, render_appearance};
@@ -538,6 +539,7 @@ const NEW_SETTINGS: &[&str] = &[
     "dock.glint",
     "topbar.clock_date_style",
     "topbar.cursor_light",
+    "topbar.usable_width",
     "anim.cursor_blur",
 ];
 

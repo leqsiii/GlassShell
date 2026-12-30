@@ -1598,12 +1598,12 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                             let mon = bar_monitor(&st.config.topbar, st.extra);
                             st.monitor_hmonitor = mon.hmonitor;
                             st.monitor_rect = mon.rect;
-                            let (bar_offset_px, screen_w) = centered_bar_geometry_px(
-                                mon.width(),
-                                dpi,
-                                st.config.topbar.usable_width_enabled,
-                                st.config.topbar.usable_width,
-                            );
+                            let usable_width = st
+                                .config
+                                .topbar
+                                .usable_width_for_resolution(mon.width(), mon.height());
+                            let (bar_offset_px, screen_w) =
+                                centered_bar_geometry_px(mon.width(), dpi, usable_width);
                             let bar_left = mon.rect.left + bar_offset_px;
                             let height_px = dip_to_px(st.height_dip, dpi).max(20);
                             let bar_win_h_px =

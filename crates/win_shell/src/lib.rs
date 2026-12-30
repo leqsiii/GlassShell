@@ -255,12 +255,12 @@ pub use system_ops::{
     toggle_energy_saver, toggle_energy_saver_detailed, toggle_high_contrast, toggle_live_captions,
     toggle_magnifier, toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute,
     toggle_narrator, toggle_night_light, toggle_osk, toggle_window_topmost,
-    topbar_monitor_max_width_dip, windows_text_scale, AutostartStatus, BatteryDetails,
-    BatteryHardwareInfo, BatteryRecommendation, CleanupOptions, CleanupReport, DisplayModeInfo,
-    DisplayPowerState, DisplayTopology, EnergySaverToggleOutcome, HardwareProfile, LocalDateTime,
-    PowerMode, PowerPlanEntry, PowerSettingNotifyGuard, PowerSourceState, RecentItem,
-    SessionLockEvent, SessionNotifyGuard, SystemHighContrastColors, SystemSpecs, VolumeKey,
-    WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
+    topbar_monitor_max_width_dip, topbar_primary_resolution, windows_text_scale, AutostartStatus,
+    BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions, CleanupReport,
+    DisplayModeInfo, DisplayPowerState, DisplayTopology, EnergySaverToggleOutcome, HardwareProfile,
+    LocalDateTime, PowerMode, PowerPlanEntry, PowerSettingNotifyGuard, PowerSourceState,
+    RecentItem, SessionLockEvent, SessionNotifyGuard, SystemHighContrastColors, SystemSpecs,
+    VolumeKey, WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 pub use taskbar::{
     apply_windows_taskbar_settings, classify_end_session_message, emergency_restore_shell,

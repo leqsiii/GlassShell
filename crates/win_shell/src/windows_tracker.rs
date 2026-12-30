@@ -1,6 +1,7 @@
 mod desktop_host;
 mod fullscreen;
 mod identity;
+mod other_desktops;
 
 use crate::window_control::{
     bring_to_front, minimize_window, request_window_close, restore_window,
@@ -28,6 +29,10 @@ use identity::{
     get_class_name, get_process_exe_path, get_window_text, resolve_window_identity_cached, to_wide,
     window_identity_cache,
 };
+use other_desktops::{
+    alt_tab_lists_all_desktops, ask_where_windows_are, not_on_other_desktops_now,
+    taskbar_lists_all_desktops, windows_not_on_other_desktops,
+};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -41,7 +46,7 @@ use windows::Win32::Foundation::{
     CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWM_CLOAKED_SHELL,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, HDC, HMONITOR,
@@ -83,6 +88,8 @@ pub struct WindowInfo {
     pub exe_name: String,
     pub is_minimized: bool,
     pub is_active: bool,
+    /// On a virtual desktop that is not shown now. [`enumerate_app_windows`] leaves these out.
+    pub on_other_desktop: bool,
     /// Explicit per-window `PKEY_AppUserModel_ID` or packaged process `AppUserModelId`.
     pub aumid: String,
     /// Explicit `PKEY_AppUserModel_RelaunchCommand` set by the window, if any.
@@ -92,6 +99,12 @@ pub struct WindowInfo {
 }
 
 fn is_window_cloaked(hwnd: HWND) -> bool {
+    window_cloak(hwnd) != 0
+}
+
+/// Why DWM hides the window (`DWM_CLOAKED_*`), `0` when it does not.
+fn window_cloak(hwnd: HWND) -> u32 {
+    // SAFETY: DWM writes one `u32` into `cloaked`, which outlives the call.
     unsafe {
         let mut cloaked: u32 = 0;
         let res = DwmGetWindowAttribute(
@@ -100,7 +113,11 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
             &mut cloaked as *mut _ as *mut _,
             std::mem::size_of::<u32>() as u32,
         );
-        res.is_ok() && cloaked != 0
+        if res.is_ok() {
+            cloaked
+        } else {
+            0
+        }
     }
 }
 
@@ -109,9 +126,18 @@ struct EnumContext {
     fg_hwnd: isize,
     live_keys: HashSet<(isize, u32)>,
     windows: Vec<WindowInfo>,
+    /// `Some` lists windows of other virtual desktops too, except the ones in the set.
+    not_elsewhere: Option<HashSet<isize>>,
+    /// Windows hidden by the shell, to be asked about.
+    shell_cloaked: Vec<isize>,
 }
 
 unsafe fn is_trackable_app_window_base(hwnd: HWND, my_pid: u32) -> bool {
+    is_app_window(hwnd, my_pid) && !is_window_cloaked(hwnd)
+}
+
+/// An app window, on screen or cloaked.
+unsafe fn is_app_window(hwnd: HWND, my_pid: u32) -> bool {
     if !IsWindowVisible(hwnd).as_bool() {
         return false;
     }
@@ -133,10 +159,6 @@ unsafe fn is_trackable_app_window_base(hwnd: HWND, my_pid: u32) -> bool {
 
     let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
     if !owner.0.is_null() && !is_app {
-        return false;
-    }
-
-    if is_window_cloaked(hwnd) {
         return false;
     }
 
@@ -168,9 +190,20 @@ unsafe fn enum_windows_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(0);
     }
     let ctx = &mut *(lparam.0 as *mut EnumContext);
-    if !is_trackable_app_window_base(hwnd, ctx.my_pid) {
+    if !is_app_window(hwnd, ctx.my_pid) {
         return BOOL(1);
     }
+    let on_other_desktop = match (window_cloak(hwnd), &ctx.not_elsewhere) {
+        (0, _) => false,
+        (DWM_CLOAKED_SHELL, Some(not_elsewhere)) => {
+            ctx.shell_cloaked.push(hwnd.0 as isize);
+            if not_elsewhere.contains(&(hwnd.0 as isize)) {
+                return BOOL(1);
+            }
+            true
+        }
+        _ => return BOOL(1),
+    };
 
     let title = get_window_text(hwnd);
     if title.is_empty() {
@@ -192,6 +225,7 @@ unsafe fn enum_windows_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         exe_name,
         is_minimized: IsIconic(hwnd).as_bool(),
         is_active: hwnd_val == ctx.fg_hwnd,
+        on_other_desktop,
         aumid: shell_id.aumid,
         relaunch_command: shell_id.relaunch_command,
         relaunch_display_name: shell_id.relaunch_display_name,
@@ -204,7 +238,62 @@ pub fn enumerate_app_windows() -> Vec<WindowInfo> {
     enumerate_app_windows_except_pid(std::process::id())
 }
 
+/// Like [`enumerate_app_windows`], for the Dock: also the windows of other virtual desktops, last,
+/// when Windows is set to show them on the taskbar.
+pub fn enumerate_dock_windows() -> Vec<WindowInfo> {
+    if taskbar_lists_all_desktops() {
+        enumerate_windows_on_all_desktops()
+    } else {
+        enumerate_app_windows()
+    }
+}
+
+/// The windows of all virtual desktops, the current one first. For code that reads them again and
+/// again: it uses the last answer of Windows and never waits.
+pub fn enumerate_windows_on_all_desktops() -> Vec<WindowInfo> {
+    let (mut windows, shell_cloaked) =
+        enumerate_windows(std::process::id(), Some(windows_not_on_other_desktops()));
+    ask_where_windows_are(shell_cloaked);
+    windows.sort_by_key(|w| w.on_other_desktop);
+    windows
+}
+
+/// Like [`enumerate_windows_on_all_desktops`], but waits a moment for a fresh answer. For one
+/// action of the user that looks for the window of an app.
+pub fn find_windows_on_all_desktops() -> Vec<WindowInfo> {
+    let mut windows = enumerate_everywhere_now(std::process::id());
+    windows.sort_by_key(|w| w.on_other_desktop);
+    windows
+}
+
+/// The windows the user can switch to: of all virtual desktops when Windows is set so for Alt+Tab.
+pub fn enumerate_switchable_windows() -> Vec<WindowInfo> {
+    if alt_tab_lists_all_desktops() {
+        find_windows_on_all_desktops()
+    } else {
+        enumerate_app_windows()
+    }
+}
+
+/// The windows of all virtual desktops from top to bottom.
+fn enumerate_everywhere_now(excluded_pid: u32) -> Vec<WindowInfo> {
+    let (mut windows, shell_cloaked) = enumerate_windows(excluded_pid, Some(HashSet::new()));
+    if !shell_cloaked.is_empty() {
+        let not_elsewhere = not_on_other_desktops_now(shell_cloaked);
+        windows.retain(|w| !w.on_other_desktop || !not_elsewhere.contains(&w.hwnd));
+    }
+    windows
+}
+
 fn enumerate_app_windows_except_pid(excluded_pid: u32) -> Vec<WindowInfo> {
+    enumerate_windows(excluded_pid, None).0
+}
+
+/// The windows, and those of them and of the skipped ones that the shell cloaks.
+fn enumerate_windows(
+    excluded_pid: u32,
+    not_elsewhere: Option<HashSet<isize>>,
+) -> (Vec<WindowInfo>, Vec<isize>) {
     unsafe {
         let fg = GetForegroundWindow();
         let mut ctx = EnumContext {
@@ -212,6 +301,8 @@ fn enumerate_app_windows_except_pid(excluded_pid: u32) -> Vec<WindowInfo> {
             fg_hwnd: fg.0 as isize,
             live_keys: HashSet::with_capacity(32),
             windows: Vec::with_capacity(32),
+            not_elsewhere,
+            shell_cloaked: Vec::new(),
         };
         let _ = EnumWindows(
             Some(enum_windows_proc),
@@ -222,7 +313,7 @@ fn enumerate_app_windows_except_pid(excluded_pid: u32) -> Vec<WindowInfo> {
                 guard.retain(|k, _| ctx.live_keys.contains(k));
             }
         }
-        ctx.windows
+        (ctx.windows, ctx.shell_cloaked)
     }
 }
 
@@ -236,9 +327,14 @@ pub fn open_settings_window() -> Option<WindowInfo> {
     unsafe {
         let hwnd = FindWindowW(SETTINGS_WINDOW_CLASS, None).ok()?;
         let hwnd_val = hwnd.0 as isize;
-        if !is_own_window(hwnd_val) || !is_trackable_app_window_base(hwnd, 0) {
+        if !is_own_window(hwnd_val) || !is_app_window(hwnd, 0) {
             return None;
         }
+        let on_other_desktop = match window_cloak(hwnd) {
+            0 => false,
+            DWM_CLOAKED_SHELL if taskbar_lists_all_desktops() => true,
+            _ => return None,
+        };
         let title = get_window_text(hwnd);
         let (exe_path, exe_name, shell_id) =
             resolve_window_identity_cached(hwnd, std::process::id(), &title);
@@ -249,6 +345,7 @@ pub fn open_settings_window() -> Option<WindowInfo> {
             exe_name,
             is_minimized: IsIconic(hwnd).as_bool(),
             is_active: GetForegroundWindow() == hwnd,
+            on_other_desktop,
             aumid: shell_id.aumid,
             relaunch_command: shell_id.relaunch_command,
             relaunch_display_name: glass_core::APP_NAME.to_string(),
@@ -295,8 +392,13 @@ pub fn take_window_list_change() {
 /// (if it is a valid visible external non-shell window such as a borderless fullscreen game)
 /// is present at index `0` so the first `Alt+Tab` press always switches away from it.
 /// Our own regular windows (Settings) are listed too; bars, popups and sheets are tool windows.
+/// Windows of other virtual desktops are listed when Windows is set to show them in Alt+Tab.
 pub fn enumerate_app_windows_including_fg(explicit_fg_hwnd: isize) -> Vec<WindowInfo> {
-    let mut list = enumerate_app_windows_except_pid(0);
+    let mut list = if alt_tab_lists_all_desktops() {
+        enumerate_everywhere_now(0)
+    } else {
+        enumerate_app_windows_except_pid(0)
+    };
     if explicit_fg_hwnd == 0 {
         return list;
     }
@@ -342,6 +444,7 @@ pub fn enumerate_app_windows_including_fg(explicit_fg_hwnd: isize) -> Vec<Window
                 exe_name,
                 is_minimized: false,
                 is_active: true,
+                on_other_desktop: false,
                 aumid: shell_id.aumid,
                 relaunch_command: shell_id.relaunch_command,
                 relaunch_display_name: shell_id.relaunch_display_name,

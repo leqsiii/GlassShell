@@ -3,8 +3,9 @@ use crate::toast::{
 };
 use glass_core::UiLang;
 use glass_win_shell::{
-    enumerate_app_windows, is_hwnd_eligible_for_placement, is_shell_system_window_class,
-    place_visible_window_verified, query_visible_window_rect, LocalDateTime,
+    enumerate_app_windows, find_windows_on_all_desktops, is_hwnd_eligible_for_placement,
+    is_shell_system_window_class, place_visible_window_verified, query_visible_window_rect,
+    LocalDateTime,
 };
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -556,7 +557,8 @@ pub fn set_center_window_enabled(enabled: bool) {
     }
     if !was {
         // Seed currently open windows so turning Center Window on does not jump existing layout.
-        let existing = enumerate_app_windows();
+        // Those of other virtual desktops too: a switch to them looks like a new window.
+        let existing = find_windows_on_all_desktops();
         let mut seeded = Vec::with_capacity(existing.len());
         for win in existing {
             let mut pid = 0u32;

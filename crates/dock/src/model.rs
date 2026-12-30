@@ -82,13 +82,23 @@ impl DockItem {
         )
     }
 
+    /// The window a click goes to. One of another virtual desktop only if none is on this one.
     pub fn primary_hwnd(&self) -> Option<isize> {
         self.windows
             .iter()
-            .find(|w| w.is_active)
-            .or_else(|| self.windows.iter().find(|w| !w.is_minimized))
-            .or_else(|| self.windows.first())
+            .min_by_key(|w| (!w.is_active, w.on_other_desktop, w.is_minimized))
             .map(|w| w.hwnd)
+    }
+
+    /// The window after the active one, if the app has several on this virtual desktop.
+    pub fn next_window_here(&self) -> Option<isize> {
+        let here: Vec<&WindowInfo> = self
+            .windows
+            .iter()
+            .filter(|w| !w.on_other_desktop)
+            .collect();
+        let active = here.iter().position(|w| w.is_active)?;
+        (here.len() > 1).then(|| here[(active + 1) % here.len()].hwnd)
     }
 }
 
@@ -2007,6 +2017,7 @@ mod tests {
                 exe_name: format!("app_{i}"),
                 is_minimized: i < 8,
                 is_active: i == 10,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2095,6 +2106,7 @@ mod tests {
             exe_name: "alpha".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2106,6 +2118,7 @@ mod tests {
             exe_name: "beta".into(),
             is_minimized: false,
             is_active: false,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2151,6 +2164,7 @@ mod tests {
                     exe_name: "browser".into(),
                     is_minimized: true,
                     is_active: false,
+                    on_other_desktop: false,
                     aumid: String::new(),
                     relaunch_command: String::new(),
                     relaunch_display_name: String::new(),
@@ -2162,6 +2176,7 @@ mod tests {
                     exe_name: "browser".into(),
                     is_minimized: false,
                     is_active: false,
+                    on_other_desktop: false,
                     aumid: String::new(),
                     relaunch_command: String::new(),
                     relaunch_display_name: String::new(),
@@ -2219,6 +2234,7 @@ mod tests {
             exe_name: "steam".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2360,6 +2376,7 @@ mod tests {
                 exe_name: "Telegram".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2371,6 +2388,7 @@ mod tests {
                 exe_name: "Antigravity".into(),
                 is_minimized: false,
                 is_active: true,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2382,6 +2400,7 @@ mod tests {
                 exe_name: "Discord".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2394,6 +2413,7 @@ mod tests {
                 exe_name: "Codex".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2444,6 +2464,7 @@ mod tests {
             exe_name: "Notepad".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2519,6 +2540,7 @@ mod tests {
             exe_name: "Code".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2547,6 +2569,7 @@ mod tests {
             exe_name: "steamwebhelper".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2566,6 +2589,7 @@ mod tests {
             exe_name: "steamwebhelper".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#.into(),
             relaunch_display_name: String::new(),
@@ -2592,6 +2616,7 @@ mod tests {
             exe_name: "calc".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2626,6 +2651,7 @@ mod tests {
             exe_name: "host".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: "Vendor.CustomApp_1234567890abc!App".into(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2662,6 +2688,7 @@ mod tests {
             exe_name: "cs2".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2673,6 +2700,7 @@ mod tests {
             exe_name: "indie".into(),
             is_minimized: false,
             is_active: false,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2684,6 +2712,7 @@ mod tests {
             exe_name: "upc".into(),
             is_minimized: false,
             is_active: false,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2708,6 +2737,7 @@ mod tests {
             exe_name: "steamwebhelper".into(),
             is_minimized: false,
             is_active: false,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2761,6 +2791,7 @@ mod tests {
             exe_name: "steamwebhelper".into(),
             is_minimized: false,
             is_active: true,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
@@ -2821,6 +2852,7 @@ mod tests {
                 exe_name: "msedge".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: "MSEdge".into(),
                 relaunch_command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe""#.into(),
                 relaunch_display_name: String::new(),
@@ -2832,6 +2864,7 @@ mod tests {
                 exe_name: "msedge".into(),
                 is_minimized: false,
                 is_active: true,
+                on_other_desktop: false,
                 aumid: "MSEdge._crx_yt123".into(),
                 relaunch_command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --app-id=yt123"#.into(),
                 relaunch_display_name: "YouTube".into(),
@@ -2843,6 +2876,7 @@ mod tests {
                 exe_name: "msedge".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: "MSEdge._crx_sp456".into(),
                 relaunch_command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --app-id=sp456"#.into(),
                 relaunch_display_name: "Spotify Web".into(),
@@ -2854,6 +2888,7 @@ mod tests {
                 exe_name: "Discord".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: "com.squirrel.Discord.Discord".into(),
                 relaunch_command: r#""C:\Users\u\AppData\Local\Discord\Update.exe" --processStart Discord.exe"#.into(),
                 relaunch_display_name: "Discord".into(),
@@ -2866,6 +2901,7 @@ mod tests {
                 exe_name: "other_tool".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2901,6 +2937,7 @@ mod tests {
             exe_name: "CalculatorApp".into(),
             is_minimized: false,
             is_active: false,
+            on_other_desktop: false,
             aumid: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
             relaunch_command: String::new(),
             relaunch_display_name: "Calculator".into(),
@@ -2953,6 +2990,7 @@ mod tests {
                 exe_name: "EpicWebHelper".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2964,6 +3002,7 @@ mod tests {
                 exe_name: "FortniteClient-Win64-Shipping".into(),
                 is_minimized: false,
                 is_active: true,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -2975,6 +3014,7 @@ mod tests {
                 exe_name: "Hades".into(),
                 is_minimized: false,
                 is_active: false,
+                on_other_desktop: false,
                 aumid: String::new(),
                 relaunch_command: String::new(),
                 relaunch_display_name: String::new(),
@@ -3245,10 +3285,51 @@ mod tests {
             exe_name: "app".into(),
             is_minimized: false,
             is_active: active,
+            on_other_desktop: false,
             aumid: String::new(),
             relaunch_command: String::new(),
             relaunch_display_name: String::new(),
         }
+    }
+
+    #[test]
+    fn a_click_prefers_windows_of_the_current_virtual_desktop() {
+        let window = |hwnd, active, minimized, elsewhere| WindowInfo {
+            is_minimized: minimized,
+            on_other_desktop: elsewhere,
+            ..test_window(hwnd, "Alpha", r"C:\Apps\alpha.exe", active)
+        };
+        let item = |windows| DockItem {
+            windows,
+            ..DockModel::make_separator("run:alpha")
+        };
+
+        // Only on another desktop: go there instead of starting the app again.
+        let away = item(vec![window(1, false, false, true)]);
+        assert!(away.is_running());
+        assert_eq!(away.primary_hwnd(), Some(1));
+        assert_eq!(away.next_window_here(), None);
+
+        // A minimized window here comes before an open one elsewhere.
+        let both = item(vec![
+            window(1, false, false, true),
+            window(2, false, true, false),
+        ]);
+        assert_eq!(both.primary_hwnd(), Some(2));
+
+        // Clicks on the active app go through the windows here and never leave the desktop.
+        let one_here = item(vec![
+            window(1, true, false, false),
+            window(2, false, false, true),
+        ]);
+        assert_eq!(one_here.primary_hwnd(), Some(1));
+        assert_eq!(one_here.next_window_here(), None);
+        let two_here = item(vec![
+            window(1, false, false, false),
+            window(2, true, false, false),
+            window(3, false, false, true),
+        ]);
+        assert_eq!(two_here.next_window_here(), Some(1));
     }
 
     #[test]

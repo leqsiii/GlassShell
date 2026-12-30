@@ -21,11 +21,8 @@ impl DockHostState {
                 }
                 DockItemKind::Pinned { path, args, .. } => {
                     self.schedule_backdrop_zorder_settle(380);
-                    if item.windows.len() > 1 {
-                        if let Some(pos) = item.windows.iter().position(|w| w.is_active) {
-                            let next = &item.windows[(pos + 1) % item.windows.len()];
-                            return DockClickAction::FocusWindow(next.hwnd);
-                        }
+                    if let Some(next) = item.next_window_here() {
+                        return DockClickAction::FocusWindow(next);
                     }
                     if let Some(hwnd) = item.primary_hwnd() {
                         if item.is_active() {
@@ -40,12 +37,9 @@ impl DockHostState {
                     }
                 }
                 DockItemKind::RunningApp { .. } => {
-                    if item.windows.len() > 1 {
-                        if let Some(pos) = item.windows.iter().position(|w| w.is_active) {
-                            let next = &item.windows[(pos + 1) % item.windows.len()];
-                            self.schedule_backdrop_zorder_settle(380);
-                            return DockClickAction::FocusWindow(next.hwnd);
-                        }
+                    if let Some(next) = item.next_window_here() {
+                        self.schedule_backdrop_zorder_settle(380);
+                        return DockClickAction::FocusWindow(next);
                     }
                     if let Some(hwnd) = item.primary_hwnd() {
                         if item.is_active() {

@@ -646,7 +646,7 @@ pub fn focus_notification_app(app_name: &str, aumid: &str) -> bool {
         return false;
     }
     let aumid_family = aumid_l.split('!').next().unwrap_or("");
-    let windows = crate::windows_tracker::enumerate_app_windows();
+    let windows = crate::windows_tracker::find_windows_on_all_desktops();
     let matched = windows
         .iter()
         .find(|w| {

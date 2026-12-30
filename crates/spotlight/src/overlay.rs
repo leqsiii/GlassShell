@@ -12,7 +12,7 @@ pub(crate) use glass_win_shell::fuzzy_app_score;
 use glass_win_shell::open_file_location;
 use glass_win_shell::{
     activate_or_toggle_window, clear_clipboard_history, copy_text_to_clipboard,
-    enumerate_app_windows, extract_icon_for_app, extract_icon_from_hwnd,
+    enumerate_switchable_windows, extract_icon_for_app, extract_icon_from_hwnd,
     get_cached_installed_apps_with_rev, is_apps_scan_in_progress, is_clipboard_history_enabled,
     is_clipboard_paused, is_installed_apps_cache_fresh, launch_app,
     load_clipboard_image_thumbnail_bgra, request_apps_scan_notify, restore_clipboard_entry,
@@ -2489,7 +2489,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang, by_key: bool) ->
             || is_apps_scan_in_progress();
         let loader_alive = Arc::new(AtomicBool::new(true));
 
-        let windows: Vec<WindowInfo> = enumerate_app_windows()
+        let windows: Vec<WindowInfo> = enumerate_switchable_windows()
             .into_iter()
             .filter(|w| {
                 !w.exe_name.eq_ignore_ascii_case("glass_shell") && !w.title.trim().is_empty()

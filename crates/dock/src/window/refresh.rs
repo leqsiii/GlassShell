@@ -48,7 +48,7 @@ impl DockHostState {
             }
         }
 
-        let mut live = enumerate_app_windows();
+        let mut live = enumerate_dock_windows();
         let prev_on_desktop = self.on_desktop;
         let prev_max = self.has_maximized_or_overlapping;
         (self.on_desktop, self.has_maximized_or_overlapping) =

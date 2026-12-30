@@ -60,6 +60,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 | Unnamed `std::thread::spawn` | weather (`topbar/weather_flyout.rs`, `widgets/manager.rs`), settings actions |
 | `glass-input-hooks` | all low-level keyboard hooks (`powertools/src/input_hooks.rs`), while at least one is needed |
 | `glass-ear-pause` | pauses and resumes the players (`win_shell/src/ear_pause.rs`); started by the first change of a bud, only with the option on |
+| `glass-desktops` | asks Windows which cloaked windows are on another virtual desktop (`win_shell/src/windows_tracker/other_desktops.rs`); started by the first one, for the Dock (only if Windows shows all desktops on the taskbar), the pinned window widget and players without a title; sleeps between window changes. `glass-desktops-now` asks once for Alt+Tab, Spotlight, a click on a notification or a track |
 | `glass-mouse-hook` | `WH_MOUSE_LL` outside-click hook for transient modals (`gfx/popover.rs`), while at least one modal is open |
 | `glass-menu-keys` | `WH_KEYBOARD_LL` of a menu that leaves the active app active (`gfx/popover.rs`), while it is open |
 | `glass-grab-move` | `WH_MOUSE_LL` of Alt+drag (`powertools/src/grab_move.rs`), only with the option on |

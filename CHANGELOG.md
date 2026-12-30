@@ -9,6 +9,11 @@ All notable changes to GlassShell are documented in this file.
 
 ### Fixed
 - **Dock when the screen resolution changes:** the Dock and its glass settle to the new size cleanly instead of showing a clipped, stretched or stale frame while Windows switches display mode. If Windows moved the Dock during the switch, it returns to its place ([#10](https://github.com/leqsiii/GlassShell/pull/10)).
+- **Dock and virtual desktops:** the Dock follows the Windows setting for windows on the taskbar (Settings → System → Multitasking → Desktops). With "On all desktops" the windows of other desktops are in the Dock and its previews, and a click goes to the open window instead of starting the app again. A window on the current desktop comes first ([#11](https://github.com/leqsiii/GlassShell/issues/11)).
+- **Alt+Tab and Spotlight and virtual desktops:** both follow the Windows setting for Alt+Tab on the same page, so with "On all desktops" they list the windows of other desktops too.
+- **A click on a notification or on the playing track** finds the window of the app on any virtual desktop. Before, a notification started the app again and the track did nothing.
+- **Pinned window widget:** the picture stays when its window is on another virtual desktop.
+- **Center new windows:** windows that were already open on other virtual desktops no longer move at the first switch to them.
 
 ## [1.2.0] - 2026-12-29
 

@@ -1,7 +1,8 @@
 use crate::com_guard::ComApartmentGuard;
 use crate::system_ops::{media_next, media_play_pause, media_prev};
 use crate::windows_tracker::{
-    enumerate_app_windows, list_hidden_tray_windows, restore_window_from_tray,
+    enumerate_windows_on_all_desktops, find_windows_on_all_desktops, list_hidden_tray_windows,
+    restore_window_from_tray,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -1293,7 +1294,7 @@ fn extract_session_info(
         } else if !artist.trim().is_empty() {
             title = std::mem::take(&mut artist);
         } else if is_playing {
-            let wins = enumerate_app_windows();
+            let wins = enumerate_windows_on_all_desktops();
             if let Some(w) = resolve_media_fallback_window(&source_app, &wins) {
                 if let Some((parsed_t, parsed_a)) =
                     parse_fallback_window_title(&source_app, &w.title)
@@ -1423,7 +1424,7 @@ fn query_wasapi_media_fallback(existing_sources: &[String]) -> Vec<MediaSessionI
         if already {
             continue;
         }
-        let wins = open_wins_cache.get_or_insert_with(enumerate_app_windows);
+        let wins = open_wins_cache.get_or_insert_with(enumerate_windows_on_all_desktops);
         if let Some(w) = resolve_media_fallback_window(&stem, wins) {
             let Some((title, artist)) = parse_fallback_window_title(&stem, &w.title) else {
                 continue;
@@ -2227,7 +2228,7 @@ pub fn score_media_window_match(
 /// (including restoring it if minimized OR hidden in GlassShell's TopBar Tray shelf!).
 pub fn focus_media_source_window(source_app: &str, track_title: &str) -> bool {
     // 1. Check live desktop/minimized windows
-    let live = enumerate_app_windows();
+    let live = find_windows_on_all_desktops();
     let mut best_live: Option<(i32, isize)> = None;
     for w in &live {
         let sc = score_media_window_match(source_app, track_title, &w.exe_path, &w.title);

@@ -27,7 +27,7 @@ use glass_gfx::{
 use glass_win_shell::{
     activate_or_toggle_window, audio_viz_is_quiet, audio_viz_set_client, capture_window_snapshot,
     check_desktop_and_dock_overlap_on_monitor, close_all_windows, close_window,
-    enforce_taskbar_hidden, enumerate_app_windows, enumerate_monitors, find_windows_terminal_exe,
+    enforce_taskbar_hidden, enumerate_dock_windows, enumerate_monitors, find_windows_terminal_exe,
     handle_end_session_window_msg, hide_window_to_tray, is_energy_saver_effective,
     is_monitor_fullscreen, is_own_window, is_protected_system_process, is_window_minimized,
     is_window_topmost, launch_app, launch_app_as_admin, open_clipboard_history, open_file_location,
@@ -2408,6 +2408,8 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         if host.taskbar_guard.is_hidden() {
                             enforce_taskbar_hidden();
                         }
+                        // The windows of other virtual desktops may have been turned on or off.
+                        host.refresh_windows();
                     }
                 }
             });

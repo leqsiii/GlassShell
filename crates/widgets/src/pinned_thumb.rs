@@ -6,7 +6,7 @@
 
 use glass_gfx::defer_window_pos_pair;
 use glass_win_shell::{
-    attach_desktop_popup_owner_1x1, detach_desktop_popup_owner, enumerate_app_windows,
+    attach_desktop_popup_owner_1x1, detach_desktop_popup_owner, enumerate_windows_on_all_desktops,
     DesktopHostInfo, WindowInfo,
 };
 use std::cell::RefCell;
@@ -69,7 +69,7 @@ pub fn find_matching_live_window(exe_path: &str, title_hint: &str) -> Option<Win
         return None;
     }
     let title_l = title_hint.trim().to_lowercase();
-    let wins = enumerate_app_windows();
+    let wins = enumerate_windows_on_all_desktops();
     if !title_l.is_empty() {
         if let Some(exact) = wins.iter().find(|w| {
             w.exe_path.to_ascii_lowercase() == exe_l && w.title.to_lowercase().contains(&title_l)

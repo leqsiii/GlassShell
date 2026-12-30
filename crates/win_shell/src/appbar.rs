@@ -1,5 +1,5 @@
 use glass_core::logging::log_msg;
-use glass_core::LogLevel;
+use glass_core::{LogLevel, TopBarConfig, TopBarMonitorMode};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
@@ -701,6 +701,66 @@ pub fn enumerate_monitors() -> Vec<MonitorDescriptor> {
             .then_with(|| a.rect.top.cmp(&b.rect.top))
     });
     list
+}
+
+/// The screens of a split bar as `(left, right)`, only while there are two to split over.
+pub fn topbar_split_monitors(
+    cfg: &TopBarConfig,
+    monitors: &[MonitorDescriptor],
+) -> Option<(usize, usize)> {
+    if cfg.monitor_mode != TopBarMonitorMode::Split || monitors.len() < 2 {
+        return None;
+    }
+    let xs: Vec<i32> = monitors.iter().map(|m| m.rect.left).collect();
+    Some(glass_core::topbar_split_screens(
+        &xs,
+        cfg.split_left,
+        cfg.split_right,
+    ))
+}
+
+/// The screen the main Top Bar is on. Settings edits the width of this screen.
+pub fn main_topbar_monitor(cfg: &TopBarConfig) -> MonitorDescriptor {
+    let monitors = enumerate_monitors();
+    // The full bar sits where the right part goes: that is where the status icons are.
+    if let Some((_, right)) = topbar_split_monitors(cfg, &monitors) {
+        return monitors[right];
+    }
+    if monitors.is_empty() {
+        return MonitorDescriptor {
+            hmonitor: 0,
+            rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            work_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            dpi: 96,
+            is_primary: true,
+        };
+    }
+    let idx = glass_core::resolve_topbar_primary_index(
+        cfg.monitor_mode,
+        cfg.monitor_index,
+        monitors.len(),
+    );
+    if matches!(
+        cfg.monitor_mode,
+        TopBarMonitorMode::Primary | TopBarMonitorMode::All
+    ) {
+        return monitors
+            .iter()
+            .copied()
+            .find(|m| m.is_primary)
+            .unwrap_or(monitors[0]);
+    }
+    monitors[idx.min(monitors.len() - 1)]
 }
 
 /// Reserves the top edge of a monitor for the macOS-style Finder Bar

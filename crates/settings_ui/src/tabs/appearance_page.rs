@@ -425,6 +425,7 @@ pub(super) fn render_appearance(
             bat,
             sliders,
             !cfg.theme.dock_sync_radius,
+            None,
         );
     }
     g5.end(p, y);

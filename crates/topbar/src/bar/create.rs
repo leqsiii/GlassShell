@@ -7,11 +7,13 @@ pub(super) fn create_bar_windows(
     height_dip: f32,
     blur: bool,
     dark_mode: bool,
+    usable_width: Option<f32>,
 ) -> windows::core::Result<(HWND, HWND, GfxSurface)> {
     unsafe {
         let hinstance = GetModuleHandleW(None)?;
         let dpi = (mon.dpi as f32).max(96.0);
-        let width_px = mon.width().max(320);
+        let (bar_offset_px, width_px) = centered_bar_geometry_px(mon.width(), dpi, usable_width);
+        let bar_left = mon.rect.left + bar_offset_px;
         let height_px = dip_to_px(height_dip, dpi).max(20);
 
         struct HwndGuard(HWND);
@@ -40,7 +42,7 @@ pub(super) fn create_bar_windows(
             w!("GlassShellTopBarBackdrop"),
             w!(""),
             WS_POPUP,
-            mon.rect.left,
+            bar_left,
             mon.rect.top,
             width_px,
             height_px,
@@ -55,7 +57,7 @@ pub(super) fn create_bar_windows(
             w!("GlassShellTopBarSecondary"),
             w!("GlassShell TopBar"),
             WS_POPUP,
-            mon.rect.left,
+            bar_left,
             mon.rect.top,
             width_px,
             height_px,
@@ -98,7 +100,7 @@ pub(super) fn create_bar_windows(
         let _ = SetWindowPos(
             bar_hwnd,
             HWND_TOPMOST,
-            mon.rect.left,
+            bar_left,
             mon.rect.top,
             width_px,
             height_px,
@@ -108,7 +110,7 @@ pub(super) fn create_bar_windows(
             let _ = SetWindowPos(
                 backdrop_hwnd,
                 bar_hwnd,
-                mon.rect.left,
+                bar_left,
                 mon.rect.top,
                 width_px,
                 height_px,
@@ -261,12 +263,15 @@ pub(super) fn create_extra_bar(
     let config = main.config.clone();
     let dpi = (mon.dpi as f32).max(96.0);
     let height_dip = main.height_dip;
-    let screen_w_px = mon.width().max(320);
+    let usable_width = config
+        .topbar
+        .usable_width_for_resolution(mon.width(), mon.height());
+    let (_, screen_w_px) = centered_bar_geometry_px(mon.width(), dpi, usable_width);
     let width_dip = screen_w_px as f32 * 96.0 / dpi;
     let height_px = dip_to_px(height_dip, dpi).max(20);
     let blur = main.effective_blur_enabled();
     let (bar_hwnd, backdrop_hwnd, surface) =
-        create_bar_windows(mon, height_dip, blur, main.effective_dark())?;
+        create_bar_windows(mon, height_dip, blur, main.effective_dark(), usable_width)?;
     let appbar_guard = config
         .topbar
         .reserve_work_area

@@ -91,8 +91,8 @@ impl DockHostState {
             && !self.model.is_fullscreen_hidden
             && self.model.config.dock.enabled
             && !self.dock_slid_hidden
+            && self.sync_overlay_bounds(self.is_expanded)
         {
-            self.sync_overlay_bounds(self.is_expanded);
             self.mark_animating();
         }
         let desktop_transition = prev_on_desktop != self.on_desktop

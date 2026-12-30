@@ -60,10 +60,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
-    GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer,
-    LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-    ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
+    GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetCursor, SetLayeredWindowAttributes, SetTimer,
+    SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
     IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOCOPYBITS,
     SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
     WINDOWPOS, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE,
@@ -89,6 +89,14 @@ const TIMER_BACKDROP_SETTLE_ID: usize = 93;
 /// Second half of the backdrop nudge: long enough for DWM to compose one frame in between.
 const BACKDROP_NUDGE_MS: u32 = 34;
 const TIMER_DRAG_ACTIVATE_ID: usize = 94;
+/// One-shot settle after a display/DPI change: Windows finishes the mode switch first.
+const TIMER_DISPLAY_SETTLE_ID: usize = 95;
+const DISPLAY_SETTLE_MS: u32 = 350;
+/// Retry after a failed surface resize, still followed by a full display re-sync.
+const DISPLAY_SETTLE_RETRY_MS: u32 = 200;
+/// A driver that keeps failing must not keep the idle Dock awake. The next display or window
+/// change tries again.
+const DISPLAY_SETTLE_MAX_RETRIES: u8 = 10;
 
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
@@ -732,6 +740,10 @@ struct DockHostState {
     backdrop_shown: bool,
     backdrop_recreate_pending: bool,
     backdrop_recreate_force: bool,
+    /// One-shot display settle is armed.
+    display_settle_pending: bool,
+    /// Failed surface resizes in a row.
+    display_settle_retries: u8,
     /// The backdrop window stands 1 px aside until the next settle tick.
     backdrop_nudged: bool,
     battery_saver_active: bool,
@@ -961,6 +973,23 @@ impl DockHostState {
             return;
         }
         self.sync_dock_viz_lease();
+        if self.overlay_w_px <= 0
+            || self.overlay_h_px <= 0
+            || placement::surface_needs_resize(
+                self.surface.width_px(),
+                self.surface.height_px(),
+                self.surface.dpi(),
+                self.overlay_w_px,
+                self.overlay_h_px,
+                self.dpi,
+            )
+        {
+            // Never paint a frame for a surface that is not at the overlay geometry yet.
+            // The display settle retry timer brings both back in sync.
+            self.animating = false;
+            self.needs_render = false;
+            return;
+        }
 
         let now = Instant::now();
         let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
@@ -2114,6 +2143,16 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         }
                     }
                 });
+            } else if wparam.0 == TIMER_DISPLAY_SETTLE_ID {
+                let _ = KillTimer(hwnd, TIMER_DISPLAY_SETTLE_ID);
+                HOST.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(host) = guard.as_mut() {
+                            host.display_settle_pending = false;
+                            host.settle_after_display_change();
+                        }
+                    }
+                });
             }
             LRESULT(0)
         }
@@ -2348,8 +2387,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
+                        host.display_settle_retries = 0;
                         host.recompute_display_metrics(true);
-                        host.schedule_backdrop_recreate(260);
+                        host.schedule_display_settle(DISPLAY_SETTLE_MS);
                         if host.taskbar_guard.is_hidden() {
                             enforce_taskbar_hidden();
                         }
@@ -2363,7 +2403,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
                         if host.recompute_display_metrics(false) {
-                            host.schedule_backdrop_recreate(260);
+                            host.schedule_display_settle(DISPLAY_SETTLE_MS);
                         }
                         if host.taskbar_guard.is_hidden() {
                             enforce_taskbar_hidden();
@@ -2473,6 +2513,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, TIMER_DISPLAY_SETTLE_ID);
             restore_taskbar();
             PostQuitMessage(0);
             LRESULT(0)
@@ -2796,6 +2837,8 @@ impl DockController {
                 backdrop_shown: false,
                 backdrop_recreate_pending: false,
                 backdrop_recreate_force: false,
+                display_settle_pending: false,
+                display_settle_retries: 0,
                 backdrop_nudged: false,
                 battery_saver_active,
                 reveal_timer_armed: false,
@@ -2991,6 +3034,7 @@ impl Drop for DockController {
                     .and_then(|mut g| g.take())
                     .map(|mut h| {
                         h.apps_notify_alive.store(false, Ordering::Release);
+                        h.cancel_display_settle();
                         h.drop_follow_sensors();
                         h.backdrop_hwnd
                     })
@@ -3003,6 +3047,7 @@ impl Drop for DockController {
             let _ = KillTimer(self.hwnd, TIMER_BACKDROP_SETTLE_ID);
             let _ = KillTimer(self.hwnd, TIMER_DRAG_ACTIVATE_ID);
             let _ = KillTimer(self.hwnd, TIMER_REVEAL_ID);
+            let _ = KillTimer(self.hwnd, TIMER_DISPLAY_SETTLE_ID);
             if !self.hwnd.0.is_null() {
                 let _ = RevokeDragDrop(self.hwnd);
                 let _ = DestroyWindow(self.hwnd);

@@ -1011,6 +1011,7 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                                 && yd <= s.hit_rect.bottom
                         }) {
                             let (kind, left, right) = (sl.kind, sl.track_left, sl.track_right);
+                            st.commit_usable_width_edit();
                             st.dragging_slider = Some((kind, left, right));
                             capture_pointer = true;
                             st.update_slider_from_x(kind, left, right, xd, rtl);
@@ -1290,6 +1291,17 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                                 if st.draft_mgr.close_confirm_open {
                                     return;
                                 }
+                                if st.usable_width_edit.is_some() {
+                                    if ch.is_ascii_digit() {
+                                        if let Some(buf) = st.usable_width_edit.as_mut() {
+                                            if buf.len() < 5 && !(buf.is_empty() && ch == '0') {
+                                                buf.push(ch);
+                                            }
+                                        }
+                                        st.render();
+                                    }
+                                    return;
+                                }
                                 if ch == ' '
                                     && !st.search_focused
                                     && ((st.kb_nav && st.focus_idx.is_some())
@@ -1326,6 +1338,25 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     let Some(st) = guard.as_mut() else { return };
                     let lang = detect_os_lang(&st.config.general.language);
+                    // Leaving the field or saving takes the typed number along.
+                    if vk == VK_TAB.0 || (ctrl_held && vk == VK_S.0) {
+                        st.commit_usable_width_edit();
+                    }
+                    if st.usable_width_edit.is_some() {
+                        if vk == VK_RETURN.0 {
+                            st.commit_usable_width_edit();
+                            st.render();
+                        } else if vk == VK_ESCAPE.0 {
+                            st.usable_width_edit = None;
+                            st.render();
+                        } else if vk == VK_BACK.0 {
+                            if let Some(buf) = st.usable_width_edit.as_mut() {
+                                buf.pop();
+                            }
+                            st.render();
+                        }
+                        return;
+                    }
 
                     if ctrl_held && vk == VK_F.0 && !st.draft_mgr.close_confirm_open {
                         st.search_focused = true;
@@ -1499,7 +1530,7 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                     if (vk == VK_LEFT.0 || vk == VK_RIGHT.0) && st.kb_nav {
                         if let Some(FocusTarget::Slider(si)) = st.focused_target() {
                             if let Some(sl) = st.sliders.get(si).copied() {
-                                let (min, max) = sl.kind.range(&st.config);
+                                let (min, max) = sl.kind.effective_range(&st.config);
                                 let cur = sl.kind.read(&st.config, &st.battery);
                                 let step = ((max - min) * 0.05).max(0.05);
                                 let rtl = lang.is_rtl();

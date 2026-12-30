@@ -9,6 +9,7 @@ pub(super) struct ClickTarget {
     pub(super) anchor_x_px: i32,
     pub(super) anchor_y_px: i32,
     pub(super) right_px: i32,
+    pub(super) popup_x_bounds: Option<(i32, i32)>,
     pub(super) theme: ThemeConfig,
     pub(super) lang: UiLang,
     pub(super) media: Option<MediaTrackInfo>,
@@ -85,10 +86,10 @@ pub(super) fn handle_topbar_click_safe(x_px: i32) {
             zone_bounds
         };
         let anchor_x_px =
-            st.monitor_rect.left + dip_to_px((anchor_bounds.0 + anchor_bounds.1) * 0.5, st.dpi);
+            st.bar_left_px() + dip_to_px((anchor_bounds.0 + anchor_bounds.1) * 0.5, st.dpi);
         let anchor_y_px =
             st.monitor_rect.top + dip_to_px(st.height_dip + TOPBAR_POPOVER_GAP_DIP, st.dpi);
-        let right_px = st.monitor_rect.right - dip_to_px(12.0, st.dpi);
+        let right_px = st.bar_left_px() + st.screen_w_px - dip_to_px(12.0, st.dpi);
         let tag = popup_zone_tag(&zone_kind);
         let popover_id = zone_to_popover_id(&zone_kind);
         let now_ms = now_epoch_ms();
@@ -145,6 +146,7 @@ pub(super) fn handle_topbar_click_safe(x_px: i32) {
                 anchor_x_px,
                 anchor_y_px,
                 right_px,
+                popup_x_bounds: st.popup_x_bounds_px(),
                 theme: st.effective_theme(),
                 lang: st.lang,
                 media: st.telemetry.media.clone(),
@@ -185,6 +187,7 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
         anchor_x_px,
         anchor_y_px,
         right_px,
+        popup_x_bounds,
         theme,
         lang,
         media,
@@ -202,6 +205,7 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
         app_name,
         exe_stem,
     } = target;
+    let _popup_bounds_guard = PopupBoundsGuard::new(popup_x_bounds);
     let _active_guard = ActiveZoneGuard {
         clear_rect: opens_popup,
         popover_id,

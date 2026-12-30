@@ -71,7 +71,7 @@ impl TopBarState {
             let _ = SetWindowPos(
                 self.bar_hwnd,
                 HWND_TOPMOST,
-                self.monitor_rect.left,
+                self.bar_left_px(),
                 self.monitor_rect.top + y_px,
                 screen_w,
                 win_h_px,
@@ -115,7 +115,7 @@ impl TopBarState {
             let _ = SetWindowPos(
                 self.bar_hwnd,
                 HWND_TOPMOST,
-                self.monitor_rect.left,
+                self.bar_left_px(),
                 self.monitor_rect.top + y_px,
                 screen_w,
                 bar_h_px,

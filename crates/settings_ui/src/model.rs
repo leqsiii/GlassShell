@@ -428,6 +428,42 @@ pub fn reset_section_to_defaults(
     }
 }
 
+/// Resolution key of the screen the Top Bar is on, for the per-resolution usable width map.
+pub fn current_usable_width_key(cfg: &AppConfig) -> String {
+    let rect = glass_win_shell::main_topbar_monitor(&cfg.topbar).rect;
+    glass_core::topbar_usable_width_key(rect.right - rect.left, rect.bottom - rect.top)
+}
+
+fn usable_width_for_key(cfg: &AppConfig, key: &str) -> f32 {
+    cfg.topbar
+        .usable_widths
+        .get(key)
+        .map(|entry| entry.width)
+        .unwrap_or(glass_core::TOPBAR_USABLE_WIDTH_DEFAULT)
+}
+
+/// Toggles the usable width for one resolution key, creating it enabled with the default width.
+pub fn toggle_topbar_usable_width_for_key(cfg: &mut AppConfig, key: &str) -> bool {
+    use std::collections::btree_map::Entry;
+    let max = SliderKind::TopBarUsableWidth.effective_range(cfg).1;
+    match cfg.topbar.usable_widths.entry(key.to_string()) {
+        Entry::Vacant(slot) => {
+            let width = glass_core::TOPBAR_USABLE_WIDTH_DEFAULT
+                .clamp(glass_core::TOPBAR_USABLE_WIDTH_MIN, max);
+            slot.insert(glass_core::TopBarUsableWidth {
+                enabled: true,
+                width,
+            });
+            true
+        }
+        Entry::Occupied(mut entry) => {
+            let entry = entry.get_mut();
+            entry.enabled = !entry.enabled;
+            entry.enabled
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliderKind {
     DockIconSize,
@@ -444,6 +480,7 @@ pub enum SliderKind {
     PreviewShowDelay,
     PreviewHideDelay,
     TopBarHeight,
+    TopBarUsableWidth,
     IslandStandaloneOffsetY,
     IslandStandaloneScale,
     GlassOpacity,
@@ -485,6 +522,10 @@ impl SliderKind {
             Self::PreviewShowDelay => (0.0, 1500.0),
             Self::PreviewHideDelay => (60.0, 800.0),
             Self::TopBarHeight => (22.0, 44.0),
+            Self::TopBarUsableWidth => (
+                glass_core::TOPBAR_USABLE_WIDTH_MIN,
+                glass_core::TOPBAR_USABLE_WIDTH_MAX,
+            ),
             Self::IslandStandaloneOffsetY => (0.0, 64.0),
             Self::IslandStandaloneScale => (0.80, 1.35),
             Self::GlassOpacity => (0.15, 0.95),
@@ -507,6 +548,17 @@ impl SliderKind {
         }
     }
 
+    /// Range clamped to the width of the Top Bar's screen for the usable-width setting.
+    pub fn effective_range(self, cfg: &AppConfig) -> (f32, f32) {
+        let (min, max) = self.range(cfg);
+        if matches!(self, Self::TopBarUsableWidth) {
+            let mon = glass_win_shell::main_topbar_monitor(&cfg.topbar);
+            let screen_w = (mon.rect.right - mon.rect.left) as f32 * 96.0 / mon.dpi.max(96) as f32;
+            return (min, screen_w.clamp(min, max));
+        }
+        (min, max)
+    }
+
     pub fn read(self, cfg: &AppConfig, bat: &BatteryDetails) -> f32 {
         match self {
             Self::DockIconSize => cfg.dock.icon_size,
@@ -523,6 +575,10 @@ impl SliderKind {
             Self::PreviewShowDelay => cfg.dock.preview_show_delay_ms as f32,
             Self::PreviewHideDelay => cfg.dock.preview_hide_delay_ms as f32,
             Self::TopBarHeight => cfg.topbar.height,
+            Self::TopBarUsableWidth => {
+                let key = current_usable_width_key(cfg);
+                usable_width_for_key(cfg, &key)
+            }
             Self::IslandStandaloneOffsetY => cfg.topbar.glass_island.standalone_offset_y,
             Self::IslandStandaloneScale => cfg.topbar.glass_island.standalone_scale,
             Self::GlassOpacity => cfg.theme.glass_opacity,
@@ -578,6 +634,19 @@ impl SliderKind {
                 cfg.dock.preview_hide_delay_ms = ((v / 10.0).round() * 10.0) as u32
             }
             Self::TopBarHeight => cfg.topbar.height = v.round(),
+            Self::TopBarUsableWidth => {
+                let key = current_usable_width_key(cfg);
+                let entry = cfg.topbar.usable_widths.entry(key).or_insert_with(|| {
+                    glass_core::TopBarUsableWidth {
+                        enabled: true,
+                        width: glass_core::TOPBAR_USABLE_WIDTH_DEFAULT,
+                    }
+                });
+                entry.width = v.round().clamp(
+                    glass_core::TOPBAR_USABLE_WIDTH_MIN,
+                    glass_core::TOPBAR_USABLE_WIDTH_MAX,
+                );
+            }
             Self::IslandStandaloneOffsetY => {
                 cfg.topbar.glass_island.standalone_offset_y = v.round()
             }
@@ -646,6 +715,10 @@ impl SliderKind {
             Self::PreviewShowDelay => format!("{} ms", cfg.dock.preview_show_delay_ms),
             Self::PreviewHideDelay => format!("{} ms", cfg.dock.preview_hide_delay_ms),
             Self::TopBarHeight => format!("{:.0} px", cfg.topbar.height),
+            Self::TopBarUsableWidth => {
+                let key = current_usable_width_key(cfg);
+                format!("{:.0} px", usable_width_for_key(cfg, &key))
+            }
             Self::IslandStandaloneOffsetY => {
                 format!("{:.0} px", cfg.topbar.glass_island.standalone_offset_y)
             }
@@ -787,6 +860,8 @@ pub enum ControlAction {
     TogglePreviewMedia,
     // TopBar
     ToggleTopBar,
+    ToggleTopBarUsableWidth,
+    FocusTopBarUsableWidth,
     ToggleReserveWorkArea,
     SetTopBarStyle(TopBarStyle),
     ToggleDesktopStrip,
@@ -1166,6 +1241,7 @@ pub struct SettingsState {
     pub tab: SettingsTab,
     pub search_query: String,
     pub search_focused: bool,
+    pub usable_width_edit: Option<String>,
     pub search_selected_idx: usize,
     pub search_cache: RefCell<Option<(String, UiLang, Vec<crate::search::SearchMatch>)>>,
     pub highlighted_setting: Option<&'static str>,
@@ -1704,6 +1780,85 @@ mod tests {
                 assert!(!t.description(lang).trim().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn topbar_usable_width_slider_reads_writes_and_clamps() {
+        let mut cfg = AppConfig::default();
+        let mut bat = test_battery();
+        let key = current_usable_width_key(&cfg);
+        cfg.topbar.usable_widths.insert(
+            key.clone(),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 2500.0,
+            },
+        );
+        assert_eq!(SliderKind::TopBarUsableWidth.read(&cfg, &bat), 2500.0);
+        assert_eq!(
+            SliderKind::TopBarUsableWidth.format_value(&cfg, &bat, UiLang::En),
+            "2500 px"
+        );
+        SliderKind::TopBarUsableWidth.write(&mut cfg, &mut bat, 99999.0);
+        assert_eq!(
+            cfg.topbar.usable_widths[&key].width,
+            glass_core::TOPBAR_USABLE_WIDTH_MAX
+        );
+        SliderKind::TopBarUsableWidth.write(&mut cfg, &mut bat, 10.0);
+        assert_eq!(
+            cfg.topbar.usable_widths[&key].width,
+            glass_core::TOPBAR_USABLE_WIDTH_MIN
+        );
+    }
+
+    #[test]
+    fn topbar_usable_width_write_only_touches_current_resolution() {
+        let mut cfg = AppConfig::default();
+        let mut bat = test_battery();
+        let key = current_usable_width_key(&cfg);
+        cfg.topbar.usable_widths.insert(
+            "9999x9999".to_string(),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 777.0,
+            },
+        );
+        SliderKind::TopBarUsableWidth.write(&mut cfg, &mut bat, 500.0);
+        assert_eq!(cfg.topbar.usable_widths[&key].width, 500.0);
+        assert_eq!(cfg.topbar.usable_widths["9999x9999"].width, 777.0);
+        assert_eq!(SliderKind::TopBarUsableWidth.read(&cfg, &bat), 500.0);
+    }
+
+    #[test]
+    fn topbar_usable_width_toggles_per_resolution() {
+        let mut cfg = AppConfig::default();
+        let max = SliderKind::TopBarUsableWidth.effective_range(&cfg).1;
+        let expected =
+            glass_core::TOPBAR_USABLE_WIDTH_DEFAULT.clamp(glass_core::TOPBAR_USABLE_WIDTH_MIN, max);
+        assert!(toggle_topbar_usable_width_for_key(&mut cfg, "5760x1080"));
+        let entry = cfg.topbar.usable_widths["5760x1080"].clone();
+        assert!(entry.enabled);
+        assert_eq!(entry.width, expected);
+        assert!(toggle_topbar_usable_width_for_key(&mut cfg, "1920x1080"));
+        assert!(!toggle_topbar_usable_width_for_key(&mut cfg, "5760x1080"));
+        assert!(!cfg.topbar.usable_widths["5760x1080"].enabled);
+        assert_eq!(cfg.topbar.usable_widths["5760x1080"].width, expected);
+        assert!(cfg.topbar.usable_widths["1920x1080"].enabled);
+    }
+
+    #[test]
+    fn resetting_topbar_clears_usable_widths() {
+        let mut cfg = AppConfig::default();
+        cfg.topbar.usable_widths.insert(
+            "5760x1080".to_string(),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 500.0,
+            },
+        );
+        let mut mods = glass_core::TopBarModulesConfig::default_minimal();
+        reset_section_to_defaults(&mut cfg, &mut mods, SettingsTab::TopBar);
+        assert!(cfg.topbar.usable_widths.is_empty());
     }
 
     #[test]

@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// `true` when the surface pixel size or DPI differs from the target overlay geometry.
+pub(super) fn surface_needs_resize(
+    surface_w: u32,
+    surface_h: u32,
+    surface_dpi: f32,
+    target_w: i32,
+    target_h: i32,
+    target_dpi: f32,
+) -> bool {
+    target_w <= 0
+        || target_h <= 0
+        || surface_w != target_w as u32
+        || surface_h != target_h as u32
+        || (surface_dpi - target_dpi).abs() > 0.01
+}
+
 impl DockHostState {
     pub(super) fn bottom_clearance_dip(&self) -> f32 {
         compute_dock_bottom_clearance_dip(
@@ -67,10 +83,6 @@ impl DockHostState {
         self.screen_w_px = screen_w;
         self.screen_h_px = screen_h;
         self.dpi = dpi;
-        self.overlay_x_px = 0;
-        self.overlay_y_px = 0;
-        self.overlay_w_px = 0;
-        self.overlay_h_px = 0;
         self.last_pill_rect_px = (0, 0, 0, 0);
         self.last_pill_radius_px = 0;
         self.last_hit_rgn_px = None;
@@ -87,11 +99,74 @@ impl DockHostState {
         {
             self.arm_edge_trigger(true);
         }
-        self.sync_overlay_bounds(self.is_expanded);
+        if !self.sync_overlay_bounds(self.is_expanded) {
+            // `sync_overlay_bounds` logged the failure and armed the retry timer.
+            return true;
+        }
         self.sync_bottom_appbar();
         self.refresh_windows_inner(true);
         self.sync_follow_sensors();
         true
+    }
+
+    /// Windows moves windows by itself when a screen goes away or changes its mode, even if the
+    /// screen comes back the same and the Dock's own numbers did not change.
+    fn window_was_moved(&self) -> bool {
+        let mut r = RECT::default();
+        // SAFETY: the Dock's own window and a valid out pointer.
+        if let Err(e) = unsafe { GetWindowRect(self.dock_hwnd, &mut r) } {
+            log_msg(
+                LogLevel::Warn,
+                "dock",
+                &format!("Dock position not read: {e}"),
+            );
+            return false;
+        }
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            != (
+                self.overlay_x_px,
+                self.overlay_y_px,
+                self.overlay_w_px,
+                self.overlay_h_px,
+            )
+    }
+
+    /// Arms (or re-arms) the one-shot timer that re-syncs the Dock once Windows has finished
+    /// the display mode change. Consecutive display messages push the single timer forward.
+    pub(super) fn schedule_display_settle(&mut self, delay_ms: u32) {
+        self.display_settle_pending = true;
+        unsafe {
+            let _ = KillTimer(self.dock_hwnd, TIMER_DISPLAY_SETTLE_ID);
+            let armed = SetTimer(self.dock_hwnd, TIMER_DISPLAY_SETTLE_ID, delay_ms, None);
+            if armed == 0 {
+                self.display_settle_pending = false;
+                log_msg(LogLevel::Warn, "dock", "Display settle timer not armed");
+            }
+        }
+    }
+
+    pub(super) fn cancel_display_settle(&mut self) {
+        if self.display_settle_pending {
+            unsafe {
+                let _ = KillTimer(self.dock_hwnd, TIMER_DISPLAY_SETTLE_ID);
+            }
+            self.display_settle_pending = false;
+        }
+    }
+
+    /// Final pass after a display/DPI change: re-reads monitor/DPI/resolution, resizes and
+    /// redraws the surface, then rebuilds the backdrop in the same tick. If the resize failed,
+    /// `sync_overlay_bounds` has already armed the retry timer and left the old frame intact.
+    pub(super) fn settle_after_display_change(&mut self) {
+        self.cancel_backdrop_recreate();
+        self.recompute_display_metrics(true);
+        if self.display_settle_retries > 0 {
+            return;
+        }
+        self.render_step();
+        if self.is_backdrop_active() {
+            self.settle_backdrop_window(true);
+        }
     }
 
     pub(super) fn drop_follow_sensors(&mut self) {
@@ -182,7 +257,7 @@ impl DockHostState {
     /// the DXGI swapchain or moves `dock_hwnd` vertically (completely eliminating the 1ms ghost
     /// copy above the dock and rapid hover blinking!).
     /// Input click-through above the resting dock is handled cleanly by `sync_dock_hit_region`.
-    pub(super) fn sync_overlay_bounds(&mut self, expanded: bool) {
+    pub(super) fn sync_overlay_bounds(&mut self, expanded: bool) -> bool {
         self.model.available_width = px_to_dip(self.screen_w_px, self.dpi) - 16.0;
         let cfg = self.model.fit();
         let max_w_dip = self
@@ -200,11 +275,55 @@ impl DockHostState {
 
         self.is_expanded = expanded;
 
+        // The surface can lag the overlay geometry after a failed resize or a DPI change.
+        let surface_stale = surface_needs_resize(
+            self.surface.width_px(),
+            self.surface.height_px(),
+            self.surface.dpi(),
+            new_w_px,
+            new_h_px,
+            self.dpi,
+        );
         if new_w_px != self.overlay_w_px
             || new_h_px != self.overlay_h_px
             || new_x_px != self.overlay_x_px
             || new_y_px != self.overlay_y_px
+            || surface_stale
+            || self.window_was_moved()
         {
+            // Render fresh content BEFORE resizing/moving the HWND so DWM never stretches stale pixels!
+            // A failed resize keeps the old surface, window and overlay geometry untouched: no
+            // frame is drawn or stretched for a size the surface does not have yet.
+            if let Err(e) = self
+                .surface
+                .resize(new_w_px as u32, new_h_px as u32, self.dpi)
+            {
+                log_msg(
+                    LogLevel::Warn,
+                    "dock",
+                    &format!(
+                        "Dock surface resize failed ({}x{} at {:.0} dpi): {e}; retrying",
+                        new_w_px, new_h_px, self.dpi
+                    ),
+                );
+                self.surface_drawn_once = false;
+                self.needs_render = true;
+                self.last_pill_rect_px = (0, 0, 0, 0);
+                self.last_pill_radius_px = 0;
+                if self.last_hit_rgn_px.take().is_some() {
+                    apply_window_hit_region(self.dock_hwnd, None);
+                    if self.composition_blur.is_some() {
+                        apply_window_hit_region(self.backdrop_hwnd, None);
+                    }
+                }
+                if self.display_settle_retries < DISPLAY_SETTLE_MAX_RETRIES {
+                    self.display_settle_retries += 1;
+                    self.schedule_display_settle(DISPLAY_SETTLE_RETRY_MS);
+                }
+                return false;
+            }
+            self.display_settle_retries = 0;
+
             self.overlay_x_px = new_x_px;
             self.overlay_y_px = new_y_px;
             self.overlay_w_px = new_w_px;
@@ -217,12 +336,8 @@ impl DockHostState {
                 }
             }
 
-            let _ = self
-                .surface
-                .resize(new_w_px as u32, new_h_px as u32, self.dpi);
             self.surface_drawn_once = false;
             self.last_visual_slide_px = f32::NAN;
-            // Render fresh content BEFORE resizing/moving the HWND so DWM never stretches stale pixels!
             let canvas_w = px_to_dip(new_w_px, self.dpi);
             let canvas_h = px_to_dip(new_h_px, self.dpi);
             let (_, metrics) = self.model.update_and_layout(0.001, canvas_w, canvas_h);
@@ -291,6 +406,7 @@ impl DockHostState {
         }
 
         self.sync_dock_hit_region(expanded);
+        true
     }
 
     /// Updates ONLY the Win32 hit-test/clip region of `dock_hwnd` and the full-overlay backdrop:
@@ -575,7 +691,15 @@ impl DockHostState {
                     let canvas_w = px_to_dip(self.overlay_w_px, self.dpi);
                     let canvas_h = px_to_dip(self.overlay_h_px, self.dpi);
                     let (_, metrics) = self.model.update_and_layout(0.001, canvas_w, canvas_h);
-                    if !self.surface_drawn_once || self.needs_render {
+                    let surface_ready = !surface_needs_resize(
+                        self.surface.width_px(),
+                        self.surface.height_px(),
+                        self.surface.dpi(),
+                        self.overlay_w_px,
+                        self.overlay_h_px,
+                        self.dpi,
+                    );
+                    if surface_ready && (!self.surface_drawn_once || self.needs_render) {
                         let effective_blur = self.effective_blur_enabled();
                         match self.renderer.draw(
                             &self.surface,
@@ -701,5 +825,20 @@ impl DockHostState {
                 self.mark_slide_animating();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::surface_needs_resize;
+
+    #[test]
+    fn surface_resize_needed_when_pixels_or_dpi_differ() {
+        assert!(!surface_needs_resize(800, 160, 96.0, 800, 160, 96.0));
+        assert!(surface_needs_resize(800, 160, 96.0, 1000, 160, 96.0));
+        assert!(surface_needs_resize(800, 160, 96.0, 800, 200, 96.0));
+        assert!(surface_needs_resize(800, 160, 96.0, 800, 160, 120.0));
+        assert!(surface_needs_resize(800, 160, 96.0, 0, 160, 96.0));
+        assert!(surface_needs_resize(800, 160, 96.0, 800, -1, 96.0));
     }
 }

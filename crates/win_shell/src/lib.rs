@@ -61,9 +61,10 @@ pub use airpods::{
 };
 pub use appbar::{
     capture_all_original_monitor_work_areas, compute_expected_monitor_work_area,
-    enumerate_monitors, is_applying_managed_work_area, restore_all_monitor_work_areas,
-    sync_managed_monitor_work_areas, unregister_all_appbars, BottomAppBarGuard, MonitorDescriptor,
-    MonitorWorkAreaSnapshot, TopAppBarGuard,
+    enumerate_monitors, is_applying_managed_work_area, main_topbar_monitor,
+    restore_all_monitor_work_areas, sync_managed_monitor_work_areas, topbar_split_monitors,
+    unregister_all_appbars, BottomAppBarGuard, MonitorDescriptor, MonitorWorkAreaSnapshot,
+    TopAppBarGuard,
 };
 pub use apps_index::{
     fuzzy_app_score, get_cached_installed_apps, get_cached_installed_apps_with_rev,

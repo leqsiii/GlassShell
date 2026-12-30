@@ -198,10 +198,12 @@ impl NotchIsland {
                         right: body_r.right,
                         bottom: (y + 38.0).min(body_r.bottom),
                     };
+                    let light = self.light(NotchHitAction::OpenTransfer);
+                    let radius = concentric_radius(bot_r, 16.0);
                     draw_transfer_card(
                         surface,
                         tr_r,
-                        concentric_radius(bot_r, 16.0),
+                        radius,
                         tr,
                         self.transfer_progress_s.value,
                         lang,
@@ -209,10 +211,14 @@ impl NotchIsland {
                         fg_primary,
                         fg_secondary,
                         accent,
-                        glass_idle,
+                        light.fill(glass_idle, glass_hover),
                         rtl,
                         ts,
                     );
+                    light.draw_glint(surface, tr_r, radius, tokens, 1.0);
+                    if tr.can_open() {
+                        self.hit_rects.push((tr_r, NotchHitAction::OpenTransfer));
+                    }
                     y = tr_r.bottom + 8.0;
                 }
             }

@@ -525,6 +525,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
                 IslandHitOutcome::CopyShelf(paths) => {
                     let _ = copy_files_to_clipboard_hdrop(&paths);
                 }
+                IslandHitOutcome::OpenTransfer => glass_win_shell::open_native_transfer(),
                 IslandHitOutcome::None => {}
             }
             LRESULT(0)

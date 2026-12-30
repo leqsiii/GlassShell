@@ -151,6 +151,11 @@ impl StandaloneState {
                     IslandHitOutcome::None
                 }
             }
+            NotchHitAction::OpenTransfer => {
+                self.view = IslandView::Resting;
+                self.retarget();
+                IslandHitOutcome::OpenTransfer
+            }
             NotchHitAction::FocusMediaApp => {
                 if let Some(ref m) = self.media {
                     focus_media_source_window(&m.source_app, &m.title);

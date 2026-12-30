@@ -1,7 +1,9 @@
 //! Home tab: player, timer and quick actions.
 
 use super::*;
-use crate::island_tabs::{draw_quick_actions, draw_seek_row, draw_transport_row};
+use crate::island_tabs::{
+    draw_quick_actions, draw_seek_row, draw_transfer_row, draw_transport_row,
+};
 use crate::lyrics_card::{
     art_rect, draw_lyrics_button, draw_lyrics_card, media_clock_ms, LyricsCard, LYRICS_BUTTON,
 };
@@ -188,29 +190,17 @@ impl StandaloneState {
             draw_inset_row_divider(surface, body_r.left, body_r.right, y, tokens, 1.0);
             y += 10.0;
         } else {
-            if self.island_cfg.show_transfers {
-                if let Some(ref tr) = self.transfer_snap {
-                    let tr_r = D2D_RECT_F {
-                        left: body_r.left,
-                        top: y,
-                        right: body_r.right,
-                        bottom: (y + 38.0).min(body_r.bottom),
-                    };
-                    draw_flat_transfer_strip(
-                        surface,
-                        tr_r,
-                        tr,
-                        self.transfer_progress_s.value,
-                        lang,
-                        tokens,
-                        fg_primary,
-                        fg_secondary,
-                        accent,
-                        rtl,
-                        ts,
-                    );
-                    y = tr_r.bottom + 8.0;
-                }
+            if self.island_cfg.show_transfers && self.transfer_snap.is_some() {
+                let tr_r = D2D_RECT_F {
+                    left: body_r.left,
+                    top: y,
+                    right: body_r.right,
+                    bottom: (y + 38.0).min(body_r.bottom),
+                };
+                self.with_tab_state(|_, state, hits| {
+                    draw_transfer_row(paint, tr_r, state, hits);
+                });
+                y = tr_r.bottom + 8.0;
             }
             if let Some(ref t) = timer_live {
                 let lbl = lang.t(t.label_key());

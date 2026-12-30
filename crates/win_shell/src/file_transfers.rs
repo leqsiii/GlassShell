@@ -48,6 +48,8 @@ pub struct NativeTransferInfo {
     pub bytes_done: u64,
     pub speed_bps: Option<u64>,
     pub source_hwnd: isize,
+    /// The partial file of a download.
+    pub path: Option<PathBuf>,
     pub completed: bool,
 }
 
@@ -62,6 +64,28 @@ fn transfer_cell() -> &'static Mutex<Option<NativeTransferInfo>> {
 /// Returns the latest active (or briefly completed) native copy/download snapshot.
 pub fn current_native_transfer() -> Option<NativeTransferInfo> {
     transfer_cell().lock().ok().and_then(|g| g.clone())
+}
+
+/// Shows what is being transferred: the progress window of Explorer, or the downloaded file in its
+/// folder. Not under a `RefCell` borrow: both can pump messages.
+pub fn open_native_transfer() {
+    let Some(transfer) = current_native_transfer() else {
+        return;
+    };
+    if let Some(partial) = transfer.path {
+        crate::system_ops::reveal_file_in_explorer(&downloaded_file(&partial, &transfer.title));
+    } else if !transfer.completed {
+        crate::windows_tracker::restore_and_focus_window(transfer.source_hwnd);
+    }
+}
+
+/// The partial file while it is there, then the file the browser renamed it to.
+fn downloaded_file(partial: &Path, final_name: &str) -> PathBuf {
+    if partial.exists() {
+        partial.to_path_buf()
+    } else {
+        partial.with_file_name(final_name)
+    }
 }
 
 /// Parses an integer percentage (`0..=100`) immediately preceding `'%'` from an Explorer
@@ -195,6 +219,7 @@ fn probe_explorer_copy_window() -> Option<NativeTransferInfo> {
         bytes_done: 0,
         speed_bps: None,
         source_hwnd: hwnd_raw,
+        path: None,
         completed: false,
     })
 }
@@ -256,7 +281,7 @@ fn scan_partial_downloads(
     }
     prev_sizes.retain(|k, _| seen_keys.contains(k));
 
-    let (_, _, display_name, bytes_done, speed_bps) = best?;
+    let (_, path, display_name, bytes_done, speed_bps) = best?;
     let subtitle = match speed_bps {
         Some(bps) if bps > 0 => format!(
             "{} · {}",
@@ -273,6 +298,7 @@ fn scan_partial_downloads(
         bytes_done,
         speed_bps,
         source_hwnd: 0,
+        path: Some(path),
         completed: false,
     })
 }
@@ -513,6 +539,25 @@ mod tests {
         );
         assert_eq!(classify_partial_download_name(".crdownload"), None);
         assert_eq!(classify_partial_download_name("notes.txt"), None);
+    }
+
+    #[test]
+    fn a_download_is_found_before_and_after_its_rename() {
+        let dir = std::env::temp_dir().join(format!("gs-transfer-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let partial = dir.join("setup.zip.crdownload");
+        fs::write(&partial, b"x").unwrap();
+
+        let running = scan_partial_downloads(&dir, &mut HashMap::new()).unwrap();
+        assert_eq!(running.path.as_deref(), Some(partial.as_path()));
+        assert_eq!(downloaded_file(&partial, &running.title), partial);
+
+        fs::rename(&partial, dir.join("setup.zip")).unwrap();
+        assert_eq!(
+            downloaded_file(&partial, &running.title),
+            dir.join("setup.zip")
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

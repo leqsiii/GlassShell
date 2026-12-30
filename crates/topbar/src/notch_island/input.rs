@@ -161,6 +161,10 @@ impl NotchIsland {
                 self.collapse_to_resting();
                 NotchActionResult::OpenNotification(id)
             }
+            NotchHitAction::OpenTransfer => {
+                self.collapse_to_resting();
+                NotchActionResult::OpenTransfer
+            }
             NotchHitAction::FocusMediaApp => {
                 if let Some(m) = media {
                     NotchActionResult::FocusMediaApp {

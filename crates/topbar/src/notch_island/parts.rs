@@ -291,7 +291,12 @@ pub(crate) unsafe fn draw_flat_transfer_strip(
     } else {
         tr.percent.unwrap_or(progress).clamp(0.0, 1.0)
     };
-    let pct_txt = format!("{}%", (frac * 100.0).round() as u32);
+    // A browser does not say how large the file will be: then the size so far and the speed.
+    let (value_txt, value_w) = if tr.completed || tr.percent.is_some() {
+        (format!("{}%", (frac * 100.0).round() as u32), 44.0)
+    } else {
+        (tr.detail.clone(), 130.0)
+    };
     let top_row = D2D_RECT_F {
         left: rect.left,
         top: rect.top + 2.0,
@@ -307,21 +312,21 @@ pub(crate) unsafe fn draw_flat_transfer_strip(
         rtl,
         D2D_RECT_F {
             left: if rtl {
-                top_row.left + 44.0
+                top_row.left + value_w
             } else {
                 top_row.left
             },
             right: if rtl {
                 top_row.right
             } else {
-                top_row.right - 44.0
+                top_row.right - value_w
             },
             ..top_row
         },
         color_with_alpha(fg_primary, 0.86),
     );
     surface.draw_tabular_line(
-        &pct_txt,
+        &value_txt,
         (glass_core::T_CAPTION * ts).min(12.5),
         FontWeight::Medium,
         if rtl {
@@ -334,10 +339,10 @@ pub(crate) unsafe fn draw_flat_transfer_strip(
             left: if rtl {
                 top_row.left
             } else {
-                top_row.right - 44.0
+                top_row.right - value_w
             },
             right: if rtl {
-                top_row.left + 44.0
+                top_row.left + value_w
             } else {
                 top_row.right
             },
@@ -574,6 +579,9 @@ pub(crate) unsafe fn draw_transfer_card(
         }
     };
     let _ = draw_vec_progress_ring(surface, ring_cx, cy, 10.0, frac, 2.2, track_col, col);
+    if !tr.completed && tr.percent.is_none() {
+        return;
+    }
     surface.draw_tabular_line(
         &format!("{}%", (frac * 100.0).round() as u32),
         (7.4 * ts).clamp(6.8, 8.8),

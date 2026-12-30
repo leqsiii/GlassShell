@@ -24,6 +24,13 @@ pub struct IslandTransferSnapshot {
     pub completed: bool,
 }
 
+impl IslandTransferSnapshot {
+    /// A finished copy has closed its window, and where the files went is not known.
+    pub fn can_open(&self) -> bool {
+        self.is_download || !self.completed
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IslandBluetoothCard {
     pub name: String,

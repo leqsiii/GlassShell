@@ -115,8 +115,8 @@ pub use drag_out::{build_dropfiles_buffer, copy_files_to_clipboard_hdrop, start_
 pub use ear_pause::{on_worn_change, shutdown_ear_pause, stop_ear_pause};
 pub use file_transfers::{
     classify_partial_download_name, current_native_transfer, format_transfer_bytes,
-    format_transfer_speed, parse_explorer_progress_percent, FileTransferMonitor,
-    NativeTransferInfo, NativeTransferKind, TransferCallback,
+    format_transfer_speed, open_native_transfer, parse_explorer_progress_percent,
+    FileTransferMonitor, NativeTransferInfo, NativeTransferKind, TransferCallback,
 };
 pub use gamepad::{gamepads, refresh_gamepads, without_listed, Gamepad, PadLevel};
 pub use global_menu::{GlobalMenuItem, GlobalMenuService};

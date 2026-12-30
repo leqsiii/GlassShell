@@ -1,6 +1,6 @@
 //! Draft / Review / Apply / Discard transaction model for Settings Center.
 
-use crate::model::{SettingsTab, SliderKind};
+use crate::model::{current_usable_width_key, SettingsTab, SliderKind};
 use glass_core::WinKeyTarget;
 use glass_core::{
     AppConfig, ConfigChangeSet, DockGlintStyle, DockMonitorMode, GlassIslandMode, LogLevel,
@@ -169,6 +169,16 @@ pub fn validate_draft(snap: &SettingsSnapshot) -> Result<(), String> {
         || !(0.80..=1.35).contains(&cfg.topbar.glass_island.standalone_scale)
     {
         return Err("topbar.glass_island.standalone_scale out of valid range (0.80..=1.35)".into());
+    }
+    for (key, entry) in &cfg.topbar.usable_widths {
+        if !entry.width.is_finite()
+            || !(glass_core::TOPBAR_USABLE_WIDTH_MIN..=glass_core::TOPBAR_USABLE_WIDTH_MAX)
+                .contains(&entry.width)
+        {
+            return Err(format!(
+                "topbar.usable_widths.{key} out of valid range (480..=10240)"
+            ));
+        }
     }
     if !cfg.theme.text_scale.is_finite() || !(0.75..=1.5).contains(&cfg.theme.text_scale) {
         return Err("theme.text_scale out of valid range (0.75..=1.5)".into());
@@ -1406,6 +1416,43 @@ impl SettingsDraftManager {
             SliderKind::TopBarHeight,
             old_c.topbar.height != new_c.topbar.height,
         );
+        let usable_key = current_usable_width_key(new_c);
+        let old_usable = old_c.topbar.usable_widths.get(&usable_key);
+        let new_usable = new_c.topbar.usable_widths.get(&usable_key);
+        let old_usable_enabled = old_usable.is_some_and(|e| e.enabled);
+        let new_usable_enabled = new_usable.is_some_and(|e| e.enabled);
+        let old_usable_width = old_usable
+            .map(|e| e.width)
+            .unwrap_or(glass_core::TOPBAR_USABLE_WIDTH_DEFAULT);
+        let new_usable_width = new_usable
+            .map(|e| e.width)
+            .unwrap_or(glass_core::TOPBAR_USABLE_WIDTH_DEFAULT);
+        if old_usable_enabled != new_usable_enabled {
+            let fmt = |enabled: bool, width: f32| {
+                if enabled {
+                    format!("{:.0} px", width)
+                } else {
+                    "—".to_string()
+                }
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::TopBar,
+                setting_id: "topbar.usable_width",
+                label_key: "tb_cfg.usable_width",
+                old_value: fmt(old_usable_enabled, old_usable_width),
+                new_value: fmt(new_usable_enabled, new_usable_width),
+                requires_restart: false,
+            });
+        } else if new_usable_enabled && (old_usable_width - new_usable_width).abs() > 0.01 {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::TopBar,
+                setting_id: "topbar.usable_width_value",
+                label_key: "tb_cfg.usable_width_value",
+                old_value: format!("{:.0} px", old_usable_width),
+                new_value: format!("{:.0} px", new_usable_width),
+                requires_restart: false,
+            });
+        }
 
         // Appearance
         let old_tm = old_c.theme.resolved_mode();
@@ -2446,6 +2493,56 @@ mod tests {
             let tag = if pct == 20 { "rb:saver" } else { "apply:saver" };
             self.record("saver_threshold", format!("{tag}({pct})"))
         }
+    }
+
+    #[test]
+    fn draft_rejects_invalid_topbar_usable_width_entries() {
+        let mut snap = sample_snapshot();
+        snap.config.topbar.usable_widths.insert(
+            "5760x1080".to_string(),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 10.0,
+            },
+        );
+        let err = validate_draft(&snap).expect_err("out of range width must fail");
+        assert!(err.contains("topbar.usable_widths"), "{err}");
+        snap.config.topbar.usable_widths.insert(
+            "5760x1080".to_string(),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: f32::NAN,
+            },
+        );
+        let err = validate_draft(&snap).expect_err("NaN width must fail");
+        assert!(err.contains("topbar.usable_widths"), "{err}");
+        snap.config.topbar.usable_widths.insert(
+            "5760x1080".to_string(),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 500.0,
+            },
+        );
+        assert!(validate_draft(&snap).is_ok());
+    }
+
+    #[test]
+    fn review_ignores_usable_width_of_other_resolutions() {
+        let committed = sample_snapshot();
+        let mgr = SettingsDraftManager::new(committed.clone());
+        let mut draft = committed.clone();
+        draft.config.topbar.usable_widths.insert(
+            "9999x9999".to_string(),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 500.0,
+            },
+        );
+        let items = mgr.diff_items(&draft, UiLang::En);
+        assert!(
+            !items.iter().any(|it| it.setting_id == "topbar.usable_width"
+                || it.setting_id == "topbar.usable_width_value")
+        );
     }
 
     #[test]

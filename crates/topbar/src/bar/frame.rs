@@ -110,7 +110,7 @@ impl TopBarState {
                     (
                         self.bar_hwnd,
                         HWND_TOPMOST,
-                        self.monitor_rect.left,
+                        self.bar_left_px(),
                         self.monitor_rect.top + y_px,
                         screen_w,
                         bar_win_h_px,
@@ -119,7 +119,7 @@ impl TopBarState {
                     (
                         self.backdrop_hwnd,
                         self.bar_hwnd,
-                        self.monitor_rect.left,
+                        self.bar_left_px(),
                         self.monitor_rect.top + y_px,
                         screen_w,
                         height_px,
@@ -132,7 +132,7 @@ impl TopBarState {
                 let _ = SetWindowPos(
                     self.bar_hwnd,
                     HWND_TOPMOST,
-                    self.monitor_rect.left,
+                    self.bar_left_px(),
                     self.monitor_rect.top + y_px,
                     screen_w,
                     bar_win_h_px,
@@ -238,7 +238,7 @@ impl TopBarState {
                     let _ = SetWindowPos(
                         self.bar_hwnd,
                         HWND_TOPMOST,
-                        self.monitor_rect.left,
+                        self.bar_left_px(),
                         self.monitor_rect.top + self.last_slide_px,
                         self.screen_w_px,
                         bar_h_px,
@@ -265,7 +265,7 @@ impl TopBarState {
                 let _ = SetWindowPos(
                     self.bar_hwnd,
                     HWND_TOPMOST,
-                    self.monitor_rect.left,
+                    self.bar_left_px(),
                     self.monitor_rect.top + self.last_slide_px,
                     self.screen_w_px,
                     want_win_h_px,
@@ -505,7 +505,7 @@ impl TopBarState {
 
     pub(super) fn compute_backdrop_rect_px(&self) -> (i32, i32, i32, i32) {
         compute_topbar_backdrop_rect_px(
-            self.monitor_rect.left,
+            self.bar_left_px(),
             self.monitor_rect.top,
             self.screen_w_px,
             self.height_dip,

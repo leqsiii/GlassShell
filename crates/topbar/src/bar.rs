@@ -37,13 +37,11 @@ use clicks::{
 };
 pub use controller::TopBarController;
 use create::{create_extra_bar, new_bar_state};
-use glass_core::TopBarMonitorMode;
 use glass_core::{
-    resolve_topbar_primary_index, topbar_split_screens, topbar_uses_secondary_monitors,
-    topbar_zone_mask, wcag_relative_luminance, AppConfig, BatteryDisplayMode, BoundedLruCache,
-    GlassIslandMode, GlassPreset, ModuleVisibility, Spring, SpringConfig, SurfaceRole, ThemeConfig,
-    TopBarConfig, TopBarModuleId, TopBarModulesConfig, TopBarZone, UiLang, ZoneMask, DARK_BASE_RGB,
-    LIGHT_BASE_RGB, LIGHT_INK_RGB,
+    topbar_uses_secondary_monitors, topbar_zone_mask, wcag_relative_luminance, AppConfig,
+    BatteryDisplayMode, BoundedLruCache, GlassIslandMode, GlassPreset, ModuleVisibility, Spring,
+    SpringConfig, SurfaceRole, ThemeConfig, TopBarConfig, TopBarModuleId, TopBarModulesConfig,
+    TopBarZone, UiLang, ZoneMask, DARK_BASE_RGB, LIGHT_BASE_RGB, LIGHT_INK_RGB,
 };
 use glass_gfx::{
     active_modal_hwnd, apply_backdrop_ex, color_with_alpha, defer_until_modal_closed,
@@ -52,10 +50,10 @@ use glass_gfx::{
     draw_vec_glass_emblem, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
     draw_vec_media_prev, draw_vec_mic, draw_vec_music_note, draw_vec_plug, draw_vec_search,
     draw_vec_speaker, draw_vec_wifi, draw_weather_icon, os_backdrop_tier,
-    paint_transparent_backdrop, show_glass_popover_themed_rtl, show_macos_confirm_dialog,
-    was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon, ConfirmDialogOptions,
-    DesignTokens, FontWeight, GfxSurface, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry,
-    RoundedBlurBackdrop, TextAlign,
+    paint_transparent_backdrop, persistent_modal_open, show_glass_popover_themed_rtl,
+    show_macos_confirm_dialog, was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon,
+    ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface, IconBitmap, OsBackdropTier,
+    PopoverAnchor, PopoverEntry, PopupBoundsGuard, RoundedBlurBackdrop, TextAlign,
 };
 use glass_powertools::{
     emit_level_status, emit_power_status, emit_system_status, get_ddc_brightness, is_awake_enabled,
@@ -71,17 +69,18 @@ use glass_win_shell::{
     get_keyboard_layout_code, get_master_mic_volume, get_master_volume,
     handle_end_session_window_msg, has_connected_bt_device_cached, hidden_tray_count,
     hide_window_to_tray, is_energy_saver_effective, is_light_color, is_monitor_fullscreen,
-    list_audio_output_devices, list_recent_items, open_battery_settings, open_clipboard_history,
-    open_emoji_picker, open_recent_item, open_snipping_tool, open_user_folder,
-    parse_energy_saver_broadcast, restore_all_hidden_tray_windows, sample_window_top_color,
-    set_bluetooth_radio_enabled, set_default_audio_output_device, set_master_mic_volume,
-    set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
+    list_audio_output_devices, list_recent_items, main_topbar_monitor, open_battery_settings,
+    open_clipboard_history, open_emoji_picker, open_recent_item, open_snipping_tool,
+    open_user_folder, parse_energy_saver_broadcast, restore_all_hidden_tray_windows,
+    sample_window_top_color, set_bluetooth_radio_enabled, set_default_audio_output_device,
+    set_master_mic_volume, set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
     show_desktop_during_drag, snap_window_left, snap_window_right, start_native_file_drag,
-    toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute, AudioVizFrame,
-    GlobalMenuItem, GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService,
-    MediaTrackInfo, MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor,
-    PowerSettingNotifyGuard, SystemTrayMirror, TopAppBarGuard, TopColorSample, TrayAppIcon,
-    TrayIconKey, TrayMouseEvent, WinXAction, DRAG_HOVER_ACTIVATE_MS,
+    toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute,
+    topbar_split_monitors, AudioVizFrame, GlobalMenuItem, GlobalMenuService, LocalDateTime,
+    MediaControlCmd, MediaSessionService, MediaTrackInfo, MicrophoneActivityService,
+    MicrophoneUsageState, MonitorDescriptor, PowerSettingNotifyGuard, SystemTrayMirror,
+    TopAppBarGuard, TopColorSample, TrayAppIcon, TrayIconKey, TrayMouseEvent, WinXAction,
+    DRAG_HOVER_ACTIVATE_MS,
 };
 pub use menus::open_system_logo_menu;
 use menus::{execute_preset_menu, handle_topbar_rclick_safe, open_system_logo_menu_at};
@@ -1048,6 +1047,21 @@ fn drag_is_on_desktop_corner(x_dip: f32, y_dip: f32, width_dip: f32, height_dip:
 }
 
 impl TopBarState {
+    fn bar_left_px(&self) -> i32 {
+        self.monitor_rect.left
+            + ((self.monitor_rect.right - self.monitor_rect.left - self.screen_w_px).max(0) / 2)
+    }
+
+    fn popup_x_bounds_px(&self) -> Option<(i32, i32)> {
+        let monitor_w = (self.monitor_rect.right - self.monitor_rect.left).max(1);
+        if self.screen_w_px < monitor_w {
+            let left = self.bar_left_px();
+            Some((left, left + self.screen_w_px))
+        } else {
+            None
+        }
+    }
+
     /// Lights the corner up and starts or stops the wait before the windows are minimized.
     fn set_drag_on_desktop_corner(&mut self, on: bool) {
         if self.drag_on_desktop_corner == on {
@@ -1114,7 +1128,7 @@ impl IslandDropCallbacks for NotchBarDropCb {
             if !st.notch_mode_active() || !st.config.topbar.glass_island.show_shelf {
                 return false;
             }
-            let x_dip = (screen_x - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
+            let x_dip = (screen_x - st.bar_left_px()) as f32 * 96.0 / st.dpi;
             let y_dip = (screen_y - st.monitor_rect.top) as f32 * 96.0 / st.dpi;
             let in_notch = st.notch.point_in_notch(x_dip, y_dip, st.height_dip);
             let in_trig = st
@@ -1138,7 +1152,7 @@ impl IslandDropCallbacks for NotchBarDropCb {
             if !st.notch_mode_active() || !st.config.topbar.glass_island.show_shelf {
                 return false;
             }
-            let x_dip = (screen_x - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
+            let x_dip = (screen_x - st.bar_left_px()) as f32 * 96.0 / st.dpi;
             let y_dip = (screen_y - st.monitor_rect.top) as f32 * 96.0 / st.dpi;
             st.notch.drag_hover
                 || st.notch.point_in_notch(x_dip, y_dip, st.height_dip)
@@ -1656,20 +1670,11 @@ fn bar_monitor(cfg: &TopBarConfig, extra: Option<ExtraScreen>) -> MonitorDescrip
                 .into_iter()
                 .find(|m| m.hmonitor == e.hmonitor)
         })
-        .unwrap_or_else(|| resolve_main_topbar_monitor(cfg))
-}
-
-/// The screens of a split bar as `(left, right)`, only while there are two to split over.
-fn split_screens(cfg: &TopBarConfig, monitors: &[MonitorDescriptor]) -> Option<(usize, usize)> {
-    if cfg.monitor_mode != TopBarMonitorMode::Split || monitors.len() < 2 {
-        return None;
-    }
-    let xs: Vec<i32> = monitors.iter().map(|m| m.rect.left).collect();
-    Some(topbar_split_screens(&xs, cfg.split_left, cfg.split_right))
+        .unwrap_or_else(|| main_topbar_monitor(cfg))
 }
 
 fn zone_mask_for(cfg: &TopBarConfig, monitors: &[MonitorDescriptor], hmonitor: isize) -> ZoneMask {
-    let Some((left, right)) = split_screens(cfg, monitors) else {
+    let Some((left, right)) = topbar_split_monitors(cfg, monitors) else {
         return ZoneMask::FULL;
     };
     let screen = monitors.iter().position(|m| m.hmonitor == hmonitor);
@@ -1678,47 +1683,51 @@ fn zone_mask_for(cfg: &TopBarConfig, monitors: &[MonitorDescriptor], hmonitor: i
     })
 }
 
-fn resolve_main_topbar_monitor(cfg: &TopBarConfig) -> MonitorDescriptor {
-    let monitors = enumerate_monitors();
-    // The full bar sits where the right part goes: that is where the status icons are.
-    if let Some((_, right)) = split_screens(cfg, &monitors) {
-        return monitors[right];
-    }
-    if monitors.is_empty() {
-        return MonitorDescriptor {
-            hmonitor: 0,
-            rect: RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-            work_rect: RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-            dpi: 96,
-            is_primary: true,
-        };
-    }
-    let idx = resolve_topbar_primary_index(cfg.monitor_mode, cfg.monitor_index, monitors.len());
-    if matches!(
-        cfg.monitor_mode,
-        glass_core::TopBarMonitorMode::Primary | glass_core::TopBarMonitorMode::All
-    ) {
-        return monitors
-            .iter()
-            .copied()
-            .find(|m| m.is_primary)
-            .unwrap_or(monitors[0]);
-    }
-    monitors[idx.min(monitors.len() - 1)]
-}
-
 fn dip_to_px(dip: f32, dpi: f32) -> i32 {
     (dip * dpi / 96.0).round() as i32
+}
+
+/// The bar moved: its popups would stay behind. Settings and other windows with unsaved input are
+/// not the bar's popups, and applying a new width from Settings must not close Settings.
+fn dismiss_bar_popups() {
+    if !persistent_modal_open() {
+        let _ = dismiss_active_modal();
+    }
+    hide_tray_tooltip();
+}
+
+/// Keeps the popups of the active bar inside it while the guard lives.
+fn active_bar_popup_bounds() -> PopupBoundsGuard {
+    PopupBoundsGuard::new(TOPBAR.with(|c| {
+        let guard = c.try_borrow().ok()?;
+        guard.as_ref()?.popup_x_bounds_px()
+    }))
+}
+
+/// Computes `(left_offset_px, width_px)` for a TopBar centered inside a monitor.
+/// `usable_width_dip` is the enabled per-resolution width; `None` uses the full monitor.
+pub(crate) fn centered_bar_geometry_px(
+    monitor_w_px: i32,
+    dpi: f32,
+    usable_width_dip: Option<f32>,
+) -> (i32, i32) {
+    let mon_w_px = monitor_w_px.max(1);
+    let dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        96.0
+    };
+    let mon_w_dip = mon_w_px as f32 * 96.0 / dpi;
+    let width_dip = match usable_width_dip {
+        Some(width) => glass_core::topbar_effective_width(true, width, mon_w_dip),
+        None => mon_w_dip,
+    };
+    let width_px = if width_dip >= mon_w_dip {
+        mon_w_px
+    } else {
+        dip_to_px(width_dip, dpi).clamp(1, mon_w_px)
+    };
+    (((mon_w_px - width_px) / 2).max(0), width_px)
 }
 
 /// Resolves the Top Bar surface style, exact sRGB color, WCAG ink blend,.
@@ -2247,15 +2256,23 @@ impl TopBarState {
     fn recompute_display_metrics(&mut self, force: bool) {
         let mon = bar_monitor(&self.config.topbar, self.extra);
         self.zone_mask = zone_mask_for(&self.config.topbar, &enumerate_monitors(), mon.hmonitor);
-        let screen_w = mon.width().max(320);
         let dpi = (mon.dpi as f32).max(96.0);
-        let changed = force
-            || mon.hmonitor != self.monitor_hmonitor
+        let usable_width = self
+            .config
+            .topbar
+            .usable_width_for_resolution(mon.width(), mon.height());
+        let (bar_offset_px, screen_w) = centered_bar_geometry_px(mon.width(), dpi, usable_width);
+        let bar_left = mon.rect.left + bar_offset_px;
+        let geometry_changed = mon.hmonitor != self.monitor_hmonitor
             || mon.rect != self.monitor_rect
             || screen_w != self.screen_w_px
+            || bar_left != self.bar_left_px()
             || (dpi - self.dpi).abs() > 0.5;
-        if !changed {
+        if !force && !geometry_changed {
             return;
+        }
+        if geometry_changed {
+            dismiss_bar_popups();
         }
         self.monitor_hmonitor = mon.hmonitor;
         self.monitor_rect = mon.rect;
@@ -2290,7 +2307,7 @@ impl TopBarState {
                         (
                             self.bar_hwnd,
                             HWND_TOPMOST,
-                            mon.rect.left,
+                            bar_left,
                             mon.rect.top + y_px,
                             screen_w,
                             bar_win_h_px,
@@ -2299,7 +2316,7 @@ impl TopBarState {
                         (
                             self.backdrop_hwnd,
                             self.bar_hwnd,
-                            mon.rect.left,
+                            bar_left,
                             mon.rect.top + y_px,
                             screen_w,
                             height_px,
@@ -2312,7 +2329,7 @@ impl TopBarState {
                     let _ = SetWindowPos(
                         self.bar_hwnd,
                         HWND_TOPMOST,
-                        mon.rect.left,
+                        bar_left,
                         mon.rect.top + y_px,
                         screen_w,
                         bar_win_h_px,
@@ -2642,6 +2659,8 @@ impl TopBarState {
         let old_screen_w = self.screen_w_px;
         let old_mon_rect = self.monitor_rect;
         let old_mon_hmon = self.monitor_hmonitor;
+        let old_dpi = self.dpi;
+        let old_bar_left = self.bar_left_px();
         let old_blur = self.effective_blur_enabled();
         let old_dark = self.effective_dark();
 
@@ -2653,8 +2672,17 @@ impl TopBarState {
         );
         glass_win_shell::set_tray_reader_bar_enabled(enabled);
         let mon = bar_monitor(&cfg.topbar, self.extra);
-        let screen_w = mon.width().max(320);
         let dpi = (mon.dpi as f32).max(96.0);
+        let usable_width = cfg
+            .topbar
+            .usable_width_for_resolution(mon.width(), mon.height());
+        let (bar_offset_px, screen_w) = centered_bar_geometry_px(mon.width(), dpi, usable_width);
+        let bar_left = mon.rect.left + bar_offset_px;
+        let monitor_changed = mon.hmonitor != old_mon_hmon || mon.rect != old_mon_rect;
+        let geometry_changed = monitor_changed
+            || (dpi - old_dpi).abs() > 0.5
+            || screen_w != old_screen_w
+            || bar_left != old_bar_left;
         self.monitor_hmonitor = mon.hmonitor;
         self.monitor_rect = mon.rect;
         self.screen_w_px = screen_w;
@@ -2677,7 +2705,10 @@ impl TopBarState {
             && self.telemetry.adaptive_rgb.is_some();
         let blur = blur && !solid_adapted;
 
-        let monitor_changed = mon.hmonitor != old_mon_hmon || mon.rect != old_mon_rect;
+        if geometry_changed {
+            dismiss_bar_popups();
+        }
+
         if enabled != old_enabled
             || reserve != old_reserve
             || height_px != old_height_px
@@ -2698,11 +2729,7 @@ impl TopBarState {
             }
         }
 
-        if enabled != old_enabled
-            || height_px != old_height_px
-            || screen_w != old_screen_w
-            || monitor_changed
-        {
+        if enabled != old_enabled || height_px != old_height_px || geometry_changed {
             unsafe {
                 if !enabled {
                     self.cancel_adaptive_debounce();
@@ -2736,7 +2763,7 @@ impl TopBarState {
                             (
                                 self.bar_hwnd,
                                 HWND_TOPMOST,
-                                mon.rect.left,
+                                bar_left,
                                 mon.rect.top,
                                 screen_w,
                                 height_px,
@@ -2745,7 +2772,7 @@ impl TopBarState {
                             (
                                 self.backdrop_hwnd,
                                 self.bar_hwnd,
-                                mon.rect.left,
+                                bar_left,
                                 mon.rect.top,
                                 screen_w,
                                 height_px,
@@ -2758,7 +2785,7 @@ impl TopBarState {
                         let _ = SetWindowPos(
                             self.bar_hwnd,
                             HWND_TOPMOST,
-                            mon.rect.left,
+                            bar_left,
                             mon.rect.top,
                             screen_w,
                             height_px,
@@ -2766,9 +2793,16 @@ impl TopBarState {
                         );
                         self.backdrop_visible = false;
                     }
-                    let _ = self
-                        .surface
-                        .resize(screen_w as u32, height_px as u32, self.dpi);
+                }
+            }
+            if enabled {
+                let size = (screen_w as u32, height_px as u32);
+                if let Err(e) = self.surface.resize(size.0, size.1, self.dpi) {
+                    glass_core::logging::log_msg(
+                        glass_core::LogLevel::Warn,
+                        "topbar",
+                        &format!("Top Bar surface resize failed ({}x{}): {e}", size.0, size.1),
+                    );
                 }
             }
         }
@@ -3040,7 +3074,7 @@ fn scroll_notch_notifications(hwnd: HWND, raw_delta: i16) -> bool {
         if !st.notch_mode_active() || unsafe { GetCursorPos(&mut pt) }.is_err() {
             return false;
         }
-        let x_dip = (pt.x - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
+        let x_dip = (pt.x - st.bar_left_px()) as f32 * 96.0 / st.dpi;
         let y_dip = (pt.y - st.monitor_rect.top - st.last_slide_px) as f32 * 96.0 / st.dpi;
         if !st.notch.scrolls_list_at(x_dip, y_dip) {
             return false;
@@ -3071,6 +3105,56 @@ pub(crate) fn refresh_notch_notifications() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn centered_bar_geometry_respects_usable_width_and_dpi() {
+        assert_eq!(
+            centered_bar_geometry_px(1920, 96.0, Some(1920.0)),
+            (0, 1920)
+        );
+        assert_eq!(
+            centered_bar_geometry_px(5000, 96.0, Some(1000.0)),
+            (2000, 1000)
+        );
+        assert_eq!(
+            centered_bar_geometry_px(1920, 96.0, Some(5000.0)),
+            (0, 1920)
+        );
+        assert_eq!(centered_bar_geometry_px(1920, 96.0, None), (0, 1920));
+        assert_eq!(
+            centered_bar_geometry_px(2400, 120.0, Some(1000.0)),
+            (575, 1250)
+        );
+        assert_eq!(centered_bar_geometry_px(0, 0.0, Some(1000.0)), (0, 1));
+    }
+
+    #[test]
+    fn centered_bar_geometry_follows_each_resolution_entry() {
+        let mut cfg = TopBarConfig::default();
+        cfg.usable_widths.insert(
+            glass_core::topbar_usable_width_key(5760, 1080),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 500.0,
+            },
+        );
+        cfg.usable_widths.insert(
+            glass_core::topbar_usable_width_key(1920, 1080),
+            glass_core::TopBarUsableWidth {
+                enabled: true,
+                width: 900.0,
+            },
+        );
+        let surround =
+            centered_bar_geometry_px(5760, 96.0, cfg.usable_width_for_resolution(5760, 1080));
+        let single =
+            centered_bar_geometry_px(1920, 96.0, cfg.usable_width_for_resolution(1920, 1080));
+        let unknown =
+            centered_bar_geometry_px(2560, 96.0, cfg.usable_width_for_resolution(2560, 1440));
+        assert_eq!(surround, (2630, 500));
+        assert_eq!(single, (510, 900));
+        assert_eq!(unknown, (0, 2560));
+    }
 
     #[test]
     fn preset_menus_adapt_to_browser_and_language() {

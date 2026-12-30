@@ -1,6 +1,7 @@
 //! What a click in Settings does.
 
 use super::*;
+use crate::model::{current_usable_width_key, toggle_topbar_usable_width_for_key};
 
 impl SettingsState {
     /// Saves the Spaces file and says how it went. `done` is the text of a success, if it needs one.
@@ -23,10 +24,17 @@ impl SettingsState {
             })
             .map(|c| c.action.clone())
         else {
+            self.commit_usable_width_edit();
             self.search_focused = false;
             return None;
         };
-        if !matches!(act, ControlAction::FocusSearch) {
+        if !matches!(act, ControlAction::FocusTopBarUsableWidth) {
+            self.commit_usable_width_edit();
+        }
+        if !matches!(
+            act,
+            ControlAction::FocusSearch | ControlAction::FocusTopBarUsableWidth
+        ) {
             self.search_focused = false;
         }
         self.kb_nav = false;
@@ -58,6 +66,7 @@ impl SettingsState {
                 self.snap_scroll(0.0);
                 self.search_query.clear();
                 self.search_focused = false;
+                self.usable_width_edit = None;
                 self.search_selected_idx = 0;
                 self.highlighted_setting = None;
                 self.pending_scroll_to_setting = None;
@@ -89,6 +98,7 @@ impl SettingsState {
                 self.snap_scroll(0.0);
                 self.search_query.clear();
                 self.search_focused = false;
+                self.usable_width_edit = None;
                 self.search_selected_idx = 0;
                 self.draft_mgr.review_open = false;
                 self.highlighted_setting = Some(setting_id);
@@ -443,6 +453,31 @@ impl SettingsState {
                 self.config.topbar.adaptive_preserve_bright_dark =
                     !self.config.topbar.adaptive_preserve_bright_dark;
                 self.on_draft_mutated();
+            }
+            ControlAction::ToggleTopBarUsableWidth => {
+                let key = current_usable_width_key(&self.config);
+                let enabled = toggle_topbar_usable_width_for_key(&mut self.config, &key);
+                if !enabled {
+                    self.usable_width_edit = None;
+                }
+                self.on_draft_mutated();
+            }
+            ControlAction::FocusTopBarUsableWidth => {
+                if self.usable_width_edit.is_none() {
+                    let (min, max) = SliderKind::TopBarUsableWidth.effective_range(&self.config);
+                    let key = current_usable_width_key(&self.config);
+                    let cur = self
+                        .config
+                        .topbar
+                        .usable_widths
+                        .get(&key)
+                        .map(|e| e.width)
+                        .unwrap_or(glass_core::TOPBAR_USABLE_WIDTH_DEFAULT)
+                        .clamp(min, max);
+                    self.usable_width_edit = Some(format!("{:.0}", cur));
+                    self.search_focused = false;
+                    self.kb_nav = false;
+                }
             }
             ControlAction::ToggleMediaToast => {
                 let next = !self.config.notifications.media_toast;

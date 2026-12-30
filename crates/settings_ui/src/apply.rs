@@ -99,6 +99,23 @@ impl SettingsState {
             .clamp(6.0, R_WINDOW + 8.0)
     }
 
+    pub(super) fn commit_usable_width_edit(&mut self) {
+        let Some(buf) = self.usable_width_edit.take() else {
+            return;
+        };
+        let Ok(parsed) = buf.trim().parse::<f32>() else {
+            return;
+        };
+        let (min, max) = SliderKind::TopBarUsableWidth.effective_range(&self.config);
+        let value = parsed.round().clamp(min, max);
+        let cur = SliderKind::TopBarUsableWidth.read(&self.config, &self.battery);
+        if (cur - value).abs() > 0.1 {
+            let bat = &mut self.battery;
+            SliderKind::TopBarUsableWidth.write(&mut self.config, bat, value);
+            self.on_draft_mutated();
+        }
+    }
+
     pub(super) fn request_close(&mut self) {
         self.pending_tab = None;
         if self.draft_mgr.apply_state == ApplyBarState::Applying {

@@ -2599,6 +2599,42 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         ],
     ),
     (
+        "tb_cfg.usable_width",
+        [
+            "Limit Top Bar usable width", "Обмежити корисну ширину верхньої панелі", "Ограничить полезную ширину верхней панели", "تحديد عرض الاستخدام المفيد للشريط العلوي",
+            "Ограничаване полезната ширина на горната лента", "限制顶部栏可用宽度", "限制頂部欄可用寬度", "Omezit použitelnou šířku horní lišty",
+            "Bruikbare breedte van TopBar beperken", "Limiter la largeur utile de la TopBar", "Nutzbare Breite der TopBar begrenzen", "Περιορισμός ωφέλιμου πλάτους της επάνω μπάρας",
+            "A felső sáv hasznos szélességének korlátozása", "Limita larghezza utile della barra superiore", "トップバーの有効幅を制限", "상단 바 사용 가능 너비 제한",
+            "Ogranicz użyteczną szerokość górnego paska", "Limitar largura útil da Barra Superior", "Limitar largura útil da Barra Superior",
+            "Obmedziť použiteľnú šírku hornej lišty", "Limitar ancho útil de la barra superior", "Begränsa TopBars användbara bredd",
+            "จำกัดความกว้างใช้งานของแถบบน", "Üst Çubuğun kullanılabilir genişliğini sınırla", "Giới hạn chiều rộng khả dụng của Thanh trên",
+        ],
+    ),
+    (
+        "tb_cfg.usable_width_desc",
+        [
+            "For AMD Eyefinity and NVIDIA Surround", "Для AMD Eyefinity та NVIDIA Surround", "Для AMD Eyefinity и NVIDIA Surround", "لأنظمة AMD Eyefinity وNVIDIA Surround",
+            "За AMD Eyefinity и NVIDIA Surround", "适用于 AMD Eyefinity 和 NVIDIA Surround", "適用於 AMD Eyefinity 與 NVIDIA Surround", "Pro AMD Eyefinity a NVIDIA Surround",
+            "Voor AMD Eyefinity en NVIDIA Surround", "Pour AMD Eyefinity et NVIDIA Surround", "Für AMD Eyefinity und NVIDIA Surround", "Για AMD Eyefinity και NVIDIA Surround",
+            "AMD Eyefinity és NVIDIA Surround rendszerekhez", "Per AMD Eyefinity e NVIDIA Surround", "AMD Eyefinity と NVIDIA Surround 向け", "AMD Eyefinity 및 NVIDIA Surround용",
+            "Dla AMD Eyefinity i NVIDIA Surround", "Para AMD Eyefinity e NVIDIA Surround", "Para AMD Eyefinity e NVIDIA Surround",
+            "Pre AMD Eyefinity a NVIDIA Surround", "Para AMD Eyefinity y NVIDIA Surround", "För AMD Eyefinity och NVIDIA Surround",
+            "สำหรับ AMD Eyefinity และ NVIDIA Surround", "AMD Eyefinity ve NVIDIA Surround için", "Cho AMD Eyefinity và NVIDIA Surround",
+        ],
+    ),
+    (
+        "tb_cfg.usable_width_value",
+        [
+            "Usable width", "Корисна ширина", "Полезная ширина", "العرض المفيد",
+            "Полезна ширина", "可用宽度", "可用寬度", "Použitelná šířka",
+            "Bruikbare breedte", "Largeur utile", "Nutzbare Breite", "Ωφέλιμο πλάτος",
+            "Hasznos szélesség", "Larghezza utile", "有効幅", "사용 가능 너비",
+            "Użyteczna szerokość", "Largura útil", "Largura útil",
+            "Použiteľná šírka", "Ancho útil", "Användbar bredd",
+            "ความกว้างใช้งาน", "Kullanılabilir genişlik", "Chiều rộng khả dụng",
+        ],
+    ),
+    (
         "app_cfg.theme_mode",
         [
             "Theme",

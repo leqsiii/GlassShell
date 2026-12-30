@@ -787,7 +787,16 @@ pub(super) fn render_topbar(
     let adaptive = style != TopBarStyle::Glass;
     let light_can_show =
         cfg.animations.enabled && cfg.theme.chromatic_edge != glass_core::ChromaticEdgeMode::Off;
-    let rows = 4.0 + f32::from(u8::from(adaptive)) + f32::from(u8::from(light_can_show));
+    let usable_key = current_usable_width_key(cfg);
+    let usable_enabled = tb
+        .usable_widths
+        .get(&usable_key)
+        .is_some_and(|entry| entry.enabled);
+    let rows = 4.0
+        + f32::from(u8::from(adaptive))
+        + f32::from(u8::from(light_can_show))
+        + 1.0
+        + f32::from(u8::from(usable_enabled));
     let mut g = InsetGroup::begin(p, *y, tiles_row_h() + th * rows);
     let items = [
         (t("tb.style_glass"), TopBarStyle::Glass),
@@ -880,6 +889,36 @@ pub(super) fn render_topbar(
         ControlAction::ToggleDesktopStrip,
         controls,
     );
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "topbar.usable_width",
+        t("tb_cfg.usable_width"),
+        t("tb_cfg.usable_width_desc"),
+        usable_enabled,
+        ControlAction::ToggleTopBarUsableWidth,
+        controls,
+    );
+    if usable_enabled {
+        // The value belongs to this resolution only, and slider rows show no description.
+        let title = format!(
+            "{} · {}",
+            t("tb_cfg.usable_width_value"),
+            usable_key.replace('x', "×")
+        );
+        group_usable_width_row(
+            &mut g,
+            p,
+            y,
+            "topbar.usable_width_value",
+            &title,
+            cfg,
+            bat,
+            sliders,
+            controls,
+        );
+    }
     g.end(p, y);
 
     section_heading(p, y, t("set.sec_clock_weather"));

@@ -939,9 +939,9 @@ pub fn open_system_logo_menu() {
             let rtl = st.lang.is_rtl();
             let (ax, ay) = if st.config.topbar.enabled && !st.is_fullscreen_hidden {
                 let x = if rtl {
-                    st.monitor_rect.right - (18.0 * s).round() as i32
+                    st.bar_left_px() + st.screen_w_px - (18.0 * s).round() as i32
                 } else {
-                    st.monitor_rect.left + (18.0 * s).round() as i32
+                    st.bar_left_px() + (18.0 * s).round() as i32
                 };
                 (
                     x,
@@ -958,6 +958,7 @@ pub fn open_system_logo_menu() {
             Some((ax, ay))
         })
     });
+    let _popup_bounds_guard = active_bar_popup_bounds();
     if let Some((ax, ay)) = meta {
         open_system_logo_menu_at(ax, ay, false);
     } else {
@@ -1229,6 +1230,7 @@ pub(super) fn run_context_menu(
     theme: &ThemeConfig,
     entries: Vec<PopoverEntry>,
 ) -> Option<usize> {
+    let _popup_bounds_guard = active_bar_popup_bounds();
     let _guard = ActiveZoneGuard {
         clear_rect: false,
         popover_id: Some(PopoverId::ContextMenu),
@@ -1253,7 +1255,14 @@ pub(super) fn run_context_menu(
 }
 
 pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
+    let _popup_bounds_guard = active_bar_popup_bounds();
     hide_tray_tooltip();
+    let screen_x_px = TOPBAR.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.bar_left_px() + x_px))
+            .unwrap_or(x_px)
+    });
     // Collapse any open Notch on right-click so TopBar context menus never overlap it.
     let mut collapsed_notch = false;
     TOPBAR.with(|c| {
@@ -1306,7 +1315,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                     danger: false,
                 },
             ];
-            match run_context_menu(x_px, ay, &theme, entries) {
+            match run_context_menu(screen_x_px, ay, &theme, entries) {
                 Some(1) => {
                     set_topbar_tray_pin_state(key, !is_promoted);
                 }
@@ -1341,7 +1350,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                         },
                     );
                     if let FlyoutOutcome::PinTrayIcon { key: pk } =
-                        show_tray_flyout(x_px, ay, all_icons, lang, &theme, dispatcher)
+                        show_tray_flyout(screen_x_px, ay, all_icons, lang, &theme, dispatcher)
                     {
                         set_topbar_tray_pin_state(pk, true);
                     }
@@ -1349,7 +1358,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                 _ => {}
             }
         } else {
-            let (sx, sy) = current_cursor_screen_pos(x_px, ay);
+            let (sx, sy) = current_cursor_screen_pos(screen_x_px, ay);
             TOPBAR.with(|c| {
                 if let Ok(guard) = c.try_borrow() {
                     if let Some(st) = guard.as_ref() {
@@ -1375,7 +1384,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
             .map(|z| z.kind.clone());
         Some((
             hit_kind,
-            st.monitor_rect.left + x_px,
+            st.bar_left_px() + x_px,
             st.monitor_rect.top + dip_to_px(st.height_dip + TOPBAR_POPOVER_GAP_DIP, st.dpi),
             st.effective_theme(),
             st.lang,

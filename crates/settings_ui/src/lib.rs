@@ -596,7 +596,7 @@ impl SettingsState {
     fn update_slider_from_x(&mut self, kind: SliderKind, left: f32, right: f32, x: f32, rtl: bool) {
         let raw_t = ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
         let t = if rtl { 1.0 - raw_t } else { raw_t };
-        let (min, max) = kind.range(&self.config);
+        let (min, max) = kind.effective_range(&self.config);
         let val = min + (max - min) * t;
         let old_val = kind.read(&self.config, &self.battery);
         kind.write(&mut self.config, &mut self.battery, val);
@@ -1072,6 +1072,7 @@ where
             tab: initial_tab,
             search_query: String::new(),
             search_focused: false,
+            usable_width_edit: None,
             search_selected_idx: 0,
             search_cache: RefCell::new(None),
             highlighted_setting: None,
@@ -1550,6 +1551,7 @@ mod tests {
             tab: SettingsTab::General,
             search_query: String::new(),
             search_focused: false,
+            usable_width_edit: None,
             search_selected_idx: 0,
             search_cache: RefCell::new(None),
             highlighted_setting: None,

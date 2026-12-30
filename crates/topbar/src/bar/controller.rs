@@ -56,8 +56,14 @@ impl TopBarController {
             };
             RegisterClassExW(&sc);
 
-            let main_mon = resolve_main_topbar_monitor(&config.topbar);
-            let screen_w_px = main_mon.width().max(320);
+            let main_mon = main_topbar_monitor(&config.topbar);
+            let main_dpi = (main_mon.dpi as f32).max(96.0);
+            let main_usable_width = config
+                .topbar
+                .usable_width_for_resolution(main_mon.width(), main_mon.height());
+            let (main_bar_offset_px, screen_w_px) =
+                centered_bar_geometry_px(main_mon.width(), main_dpi, main_usable_width);
+            let main_bar_left = main_mon.rect.left + main_bar_offset_px;
 
             struct HwndGuard(HWND);
             impl HwndGuard {
@@ -85,7 +91,7 @@ impl TopBarController {
                 w!("GlassShellTopBarBackdrop"),
                 w!(""),
                 WS_POPUP,
-                main_mon.rect.left,
+                main_bar_left,
                 main_mon.rect.top,
                 screen_w_px,
                 28,
@@ -100,7 +106,7 @@ impl TopBarController {
                 w!("GlassShellTopBar"),
                 w!("GlassShell TopBar"),
                 WS_POPUP,
-                main_mon.rect.left,
+                main_bar_left,
                 main_mon.rect.top,
                 screen_w_px,
                 28,
@@ -129,7 +135,7 @@ impl TopBarController {
                 std::mem::size_of_val(&corner) as u32,
             );
 
-            let dpi = (main_mon.dpi as f32).max(96.0);
+            let dpi = main_dpi;
             let height_dip = config.topbar.height;
             let height_px = dip_to_px(height_dip, dpi).max(20);
             let width_dip = screen_w_px as f32 * 96.0 / dpi;
@@ -153,7 +159,7 @@ impl TopBarController {
                         (
                             bar_hwnd,
                             HWND_TOPMOST,
-                            main_mon.rect.left,
+                            main_bar_left,
                             main_mon.rect.top,
                             screen_w_px,
                             height_px,
@@ -162,7 +168,7 @@ impl TopBarController {
                         (
                             backdrop_hwnd,
                             bar_hwnd,
-                            main_mon.rect.left,
+                            main_bar_left,
                             main_mon.rect.top,
                             screen_w_px,
                             height_px,
@@ -174,7 +180,7 @@ impl TopBarController {
                     let _ = SetWindowPos(
                         bar_hwnd,
                         HWND_TOPMOST,
-                        main_mon.rect.left,
+                        main_bar_left,
                         main_mon.rect.top,
                         screen_w_px,
                         height_px,
@@ -445,20 +451,26 @@ impl TopBarController {
             let st = guard.as_ref()?;
             let mon = glass_gfx::monitor_from_cursor();
             let edge = dip_to_px(12.0, mon.dpi);
+            let under_this_bar = st.monitor_rect.left == mon.rect.left && !st.is_fullscreen_hidden;
+            let (left, right) = st
+                .popup_x_bounds_px()
+                .filter(|_| under_this_bar)
+                .unwrap_or((mon.work_rect.left, mon.work_rect.right));
             let x = if st.lang.is_rtl() {
-                mon.work_rect.left + edge
+                left + edge
             } else {
-                mon.work_rect.right - edge
+                right - edge
             };
             let under_bar =
                 st.monitor_rect.top + dip_to_px(st.height_dip + TOPBAR_POPOVER_GAP_DIP, st.dpi);
-            let y = if st.monitor_rect.left == mon.rect.left && !st.is_fullscreen_hidden {
+            let y = if under_this_bar {
                 under_bar
             } else {
                 mon.work_rect.top + edge
             };
             Some((x, y, st.lang, st.effective_theme()))
         });
+        let _popup_bounds_guard = active_bar_popup_bounds();
         if let Some((x, y, lang, theme)) = meta {
             let _ = show_projection_flyout_ex(x, y, lang, &theme, false);
         }

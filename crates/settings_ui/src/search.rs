@@ -573,6 +573,15 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "topbar height px висота",
     },
     SearchEntry {
+        id: "topbar.usable_width",
+        tab: SettingsTab::TopBar,
+        title_key: "tb_cfg.usable_width",
+        fallback_title: None,
+        desc_key: "tb_cfg.usable_width_desc",
+        keywords:
+            "topbar eyefinity surround usable width max width ancho útil ширина",
+    },
+    SearchEntry {
         id: "topbar.weather_enabled",
         tab: SettingsTab::TopBar,
         title_key: "tb_cfg.weather_title",

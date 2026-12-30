@@ -173,7 +173,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
             let sy = lparam.0 as i32;
             for_each_bar(|st| {
                 if st.notch.is_expanded() {
-                    let x_dip = (sx - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
+                    let x_dip = (sx - st.bar_left_px()) as f32 * 96.0 / st.dpi;
                     let y_dip =
                         (sy - st.monitor_rect.top - st.last_slide_px) as f32 * 96.0 / st.dpi;
                     let in_notch = st.notch.point_in_notch(x_dip, y_dip, st.height_dip);
@@ -296,7 +296,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                     let x = dip_to_px((r.left + r.right) * 0.5, st.dpi);
                                     let y = dip_to_px(r.bottom + 6.0, st.dpi);
                                     (
-                                        st.monitor_rect.left + x,
+                                        st.bar_left_px() + x,
                                         st.monitor_rect.top + st.last_slide_px + y,
                                         text.to_string(),
                                         st.config.theme.dark_mode,
@@ -429,7 +429,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                         let lang = st.lang;
                         if let Some(z) = hovered_zone {
                             let cx_px = dip_to_px((z.left + z.right) * 0.5, st.dpi);
-                            let screen_cx_px = st.monitor_rect.left + cx_px;
+                            let screen_cx_px = st.bar_left_px() + cx_px;
                             if modal_active {
                                 hide_tip_now = true;
                             } else {
@@ -693,8 +693,8 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                                     st.height_dip + TOPBAR_POPOVER_GAP_DIP,
                                                     st.dpi,
                                                 );
-                                            let ar =
-                                                st.monitor_rect.right - dip_to_px(12.0, st.dpi);
+                                            let ar = st.bar_left_px() + st.screen_w_px
+                                                - dip_to_px(12.0, st.dpi);
                                             pending_notch_act = Some((
                                                 other,
                                                 ay,
@@ -815,6 +815,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 }
             });
             if let Some((act, ay, ar, lang, theme, cc_cfg)) = pending_notch_act {
+                let _popup_bounds_guard = active_bar_popup_bounds();
                 match act {
                     NotchActionResult::ToggleMicMute => {
                         let _ = toggle_master_mic_mute_returning();
@@ -1105,7 +1106,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 let st = guard.as_mut()?;
                 let mut pt = POINT::default();
                 let hovered_kind = if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                    let x_dip = (pt.x - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
+                    let x_dip = (pt.x - st.bar_left_px()) as f32 * 96.0 / st.dpi;
                     let y_dip =
                         (pt.y - st.monitor_rect.top - st.last_slide_px) as f32 * 96.0 / st.dpi;
                     if st.notch_mode_active()
@@ -1564,6 +1565,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
             glass_powertools::glass_island_update_media_info(media_for_bus, track_changed);
             match action {
                 MediaBannerAction::Show(track, top_y_px, theme) => {
+                    let _popup_bounds_guard = active_bar_popup_bounds();
                     show_media_banner_themed(track, top_y_px, &theme);
                 }
                 MediaBannerAction::Sync(track) => {
@@ -1575,23 +1577,30 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
             LRESULT(0)
         }
         WM_DPICHANGED => {
-            if let Some((new_dpi, suggested)) = dpi_from_wm_dpichanged(wparam, lparam) {
+            if let Some((new_dpi, _)) = dpi_from_wm_dpichanged(wparam, lparam) {
                 TOPBAR.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
-                            st.dpi = new_dpi;
+                            let dpi = new_dpi.max(96.0);
+                            st.dpi = dpi;
                             st.cached_fonts = None;
                             st.last_notch_win_h_px = 0;
                             let mon = bar_monitor(&st.config.topbar, st.extra);
                             st.monitor_hmonitor = mon.hmonitor;
                             st.monitor_rect = mon.rect;
-                            let screen_w =
-                                mon.width().max((suggested.right - suggested.left).max(320));
-                            let height_px = dip_to_px(st.height_dip, new_dpi).max(20);
+                            let usable_width = st
+                                .config
+                                .topbar
+                                .usable_width_for_resolution(mon.width(), mon.height());
+                            let (bar_offset_px, screen_w) =
+                                centered_bar_geometry_px(mon.width(), dpi, usable_width);
+                            let bar_left = mon.rect.left + bar_offset_px;
+                            let height_px = dip_to_px(st.height_dip, dpi).max(20);
                             let bar_win_h_px =
-                                dip_to_px(st.effective_bar_window_height_dip(), new_dpi).max(20);
+                                dip_to_px(st.effective_bar_window_height_dip(), dpi).max(20);
                             st.screen_w_px = screen_w;
-                            st.width_dip = screen_w as f32 * 96.0 / new_dpi;
+                            st.width_dip = screen_w as f32 * 96.0 / dpi;
+                            dismiss_bar_popups();
                             if st.appbar_guard.is_some() {
                                 glass_win_shell::deferred::post_display_change(
                                     hwnd,
@@ -1599,11 +1608,9 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                     WPARAM(0),
                                 );
                             }
-                            let _ =
-                                st.surface
-                                    .resize(screen_w as u32, bar_win_h_px as u32, new_dpi);
+                            let _ = st.surface.resize(screen_w as u32, bar_win_h_px as u32, dpi);
                             if st.config.topbar.enabled && !st.bar_window_hidden {
-                                let y_px = dip_to_px(st.slide_y.value, new_dpi);
+                                let y_px = dip_to_px(st.slide_y.value, dpi);
                                 st.last_slide_px = y_px;
                                 let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
                                 if st.backdrop_visible {
@@ -1611,7 +1618,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                         (
                                             st.bar_hwnd,
                                             HWND_TOPMOST,
-                                            mon.rect.left,
+                                            bar_left,
                                             mon.rect.top + y_px,
                                             screen_w,
                                             bar_win_h_px,
@@ -1620,7 +1627,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                         (
                                             st.backdrop_hwnd,
                                             st.bar_hwnd,
-                                            mon.rect.left,
+                                            bar_left,
                                             mon.rect.top + y_px,
                                             screen_w,
                                             height_px,
@@ -1631,7 +1638,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                     let _ = SetWindowPos(
                                         st.bar_hwnd,
                                         HWND_TOPMOST,
-                                        mon.rect.left,
+                                        bar_left,
                                         mon.rect.top + y_px,
                                         screen_w,
                                         bar_win_h_px,

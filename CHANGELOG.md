@@ -13,6 +13,9 @@ All notable changes to GlassShell are documented in this file.
 - **Alt+Tab and Spotlight and virtual desktops:** both follow the Windows setting for Alt+Tab on the same page, so with "On all desktops" they list the windows of other desktops too.
 - **A click on a notification or on the playing track** finds the window of the app on any virtual desktop. Before, a notification started the app again and the track did nothing.
 - **Pinned window widget:** the picture stays when its window is on another virtual desktop.
+- **Color editor and other dialogs of Settings:** a click on Settings no longer covers the open dialog, which left both windows impossible to close. Settings takes no input until the dialog is closed. Closing Settings from the Dock or Alt+Tab closes the dialog too.
+- **A window blocked by its own dialog:** opening it from the Dock or Alt+Tab puts the keyboard into the dialog, as the Windows taskbar does.
+- **Accent from Wallpaper** (Settings → Wallpaper) works when it is turned on with a wallpaper that was set in Windows. Before, nothing changed until a wallpaper was chosen in GlassShell. The accent also follows a wallpaper changed later in Windows.
 - **Center new windows:** windows that were already open on other virtual desktops no longer move at the first switch to them.
 
 ## [1.2.0] - 2026-12-29

@@ -125,6 +125,8 @@ const WM_APP_WP_APPLY_DONE: u32 = WM_APP + 217;
 const WM_APP_WP_IMPORT_DONE: u32 = WM_APP + 218;
 /// Another window was activated: let it cover Settings.
 const WM_APP_YIELD_TOPMOST: u32 = WM_APP + 219;
+/// Settings was activated while a dialog blocks it: the focus belongs to the dialog.
+const WM_APP_FOCUS_DIALOG: u32 = WM_APP + 220;
 
 struct WpThumbDecoded {
     tab_gen: u64,
@@ -1288,7 +1290,7 @@ pub(crate) fn hit_test_hover_rects(
     HoverTarget::None
 }
 
-fn set_accent(theme: &mut ThemeConfig, rgb: [u8; 3]) {
+pub fn set_accent(theme: &mut ThemeConfig, rgb: [u8; 3]) {
     theme.accent_color = [
         rgb[0] as f32 / 255.0,
         rgb[1] as f32 / 255.0,
@@ -1309,11 +1311,15 @@ fn take_wallpaper_accent(payload: &mut ApplyPayload) -> Option<[u8; 3]> {
     if !(payload.wallpaper_changed || turned_on)
         || !wp.auto_accent_from_wallpaper
         || wp.mode == WallpaperMode::SolidColor
-        || wp.active_wallpaper.is_empty()
     {
         return None;
     }
-    let (rgb, _) = extract_accent_from_wallpaper_file(std::path::Path::new(&wp.active_wallpaper))?;
+    let mut path = wp.active_wallpaper.clone();
+    // Nothing was ever chosen here: take the picture Windows shows.
+    if path.is_empty() {
+        path = get_current_windows_wallpaper().wallpaper_path;
+    }
+    let (rgb, _) = extract_accent_from_wallpaper_file(std::path::Path::new(&path))?;
     set_accent(&mut payload.target.config.theme, rgb);
     Some(rgb)
 }

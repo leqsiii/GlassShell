@@ -14,9 +14,10 @@ mod win_events;
 
 use appearance::{
     apply_day_night_wallpaper, backdrop_settled, cover_screen_for_theme_change,
-    desktop_picture_changed, is_echo_of_own_picture_change, reapply_wallpaper_effects,
-    repaint_theme_behind_popup, show_next_wallpaper, show_theme_behind_popup,
-    theme_flips_on_screen, toggled_wallpaper_blur, OWN_PICTURE_CHANGE_MS,
+    desktop_picture_changed, follow_windows_wallpaper_accent, picture_changed_in_windows,
+    put_accent_into_open_settings, reapply_wallpaper_effects, repaint_theme_behind_popup,
+    show_next_wallpaper, show_theme_behind_popup, theme_flips_on_screen, toggled_wallpaper_blur,
+    OWN_PICTURE_CHANGE_MS,
 };
 use cli::{
     export_diagnostics_interactive, handle_cli_args, init_portable_paths_from_args,
@@ -250,6 +251,8 @@ const WM_APP_BACKDROP_SETTLED: u32 = windows::Win32::UI::WindowsAndMessaging::WM
 const WM_APP_WALLPAPER_CHANGING: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 263;
 const WM_APP_THEME_BEHIND_POPUP: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 264;
 const WM_APP_WINDOWS_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 265;
+/// The registry watcher saw a new wallpaper.
+const WM_APP_WALLPAPER_WATCHED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 266;
 const _: () = {
     let msgs = [
         WM_APP_NOTIF_BRIDGE_UPDATE,
@@ -262,6 +265,7 @@ const _: () = {
         WM_APP_WALLPAPER_CHANGING,
         WM_APP_THEME_BEHIND_POPUP,
         WM_APP_WINDOWS_THEME,
+        WM_APP_WALLPAPER_WATCHED,
         WM_APP_QUICK_LOOK_SPACE,
         WM_APP_QUICK_LOOK_READY,
         WM_APP_POWERTOOL_HOTKEY,
@@ -1512,7 +1516,11 @@ fn main() {
     let mut powertools = PowerToolsManager::new_with_hwnd(session_hwnd, config.powertools.clone());
     set_win_key_menu_enabled(config.general.win_key_opens_menu, session_hwnd.0 as isize);
     set_win_p_enabled(config.topbar.enabled, session_hwnd.0 as isize);
-    let toggle_watcher = SystemToggleWatcher::start(session_hwnd.0 as isize, WM_APP_SYSTEM_TOGGLES);
+    let toggle_watcher = SystemToggleWatcher::start(
+        session_hwnd.0 as isize,
+        WM_APP_SYSTEM_TOGGLES,
+        WM_APP_WALLPAPER_WATCHED,
+    );
     if toggle_watcher.is_none() {
         log_msg(LogLevel::Warn, "toggles", "watcher did not start");
     }
@@ -3160,6 +3168,7 @@ fn main() {
                         if glass_gfx::wallpaper_follow::is_running() {
                             continue;
                         }
+                        follow_windows_wallpaper_accent(&config.wallpaper, session_hwnd);
                         if let Some((applied_path, extracted_accent)) = PENDING_WALLPAPER_APPLIED
                             .lock()
                             .ok()
@@ -3174,13 +3183,7 @@ fn main() {
                                 }
                             }
                             if let Some(rgb) = extracted_accent {
-                                next_cfg.theme.accent_color = [
-                                    rgb[0] as f32 / 255.0,
-                                    rgb[1] as f32 / 255.0,
-                                    rgb[2] as f32 / 255.0,
-                                    1.0,
-                                ];
-                                next_cfg.theme.push_recent_accent(rgb);
+                                glass_settings_ui::set_accent(&mut next_cfg.theme, rgb);
                                 changed = true;
                             }
                             if changed {
@@ -4522,9 +4525,9 @@ mod tests {
 
     #[test]
     fn windows_repeating_our_own_picture_change_is_not_a_new_one() {
-        assert!(!is_echo_of_own_picture_change(5_000, 0));
-        assert!(is_echo_of_own_picture_change(5_200, 5_000));
-        assert!(!is_echo_of_own_picture_change(60_000, 5_000));
+        assert!(!appearance::is_echo_of_own_picture_change(5_000, 0));
+        assert!(appearance::is_echo_of_own_picture_change(5_200, 5_000));
+        assert!(!appearance::is_echo_of_own_picture_change(60_000, 5_000));
     }
 
     #[test]

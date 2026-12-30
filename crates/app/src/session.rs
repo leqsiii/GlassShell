@@ -126,17 +126,7 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
             if !is_applying_managed_work_area() {
                 let picture = windows::Win32::UI::WindowsAndMessaging::SPI_SETDESKWALLPAPER;
                 if msg == WM_SETTINGCHANGE && wparam.0 == picture.0 as usize {
-                    let own = OWN_PICTURE_CHANGE_MS.load(Ordering::Relaxed);
-                    if !is_echo_of_own_picture_change(now_millis(), own) {
-                        OWN_PICTURE_CHANGE_MS.store(now_millis(), Ordering::Relaxed);
-                        // Posted: a broadcast can arrive while a surface is busy, and the change
-                        // would be lost for it.
-                        let posted =
-                            PostMessageW(hwnd, WM_APP_WALLPAPER_CHANGING, WPARAM(0), LPARAM(0));
-                        if let Err(e) = posted {
-                            log_msg(LogLevel::Warn, "wallpaper", &format!("not followed: {e}"));
-                        }
-                    }
+                    picture_changed_in_windows(hwnd);
                     return LRESULT(0);
                 }
                 push_cmd(ShellCommand::SyncSystemSettings);
@@ -235,8 +225,16 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
         m if m == WM_APP_WALLPAPER_APPLIED => {
             // Not from the queue: an open popup would hold the picture on screen.
             glass_gfx::theme_fade::release();
+            put_accent_into_open_settings();
             push_cmd(ShellCommand::WallpaperApplied);
             wake_main_loop();
+            LRESULT(0)
+        }
+        m if m == WM_APP_WALLPAPER_WATCHED => {
+            // The surfaces follow our own pictures already.
+            if !glass_win_shell::wallpaper::just_set_a_picture() {
+                picture_changed_in_windows(hwnd);
+            }
             LRESULT(0)
         }
         m if m == WM_APP_WALLPAPER_CHANGING => {
@@ -262,6 +260,9 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
                 return LRESULT(0);
             }
             backdrop_settled();
+            if let Some(cfg) = glass_settings_ui::open_settings_config() {
+                follow_windows_wallpaper_accent(&cfg.wallpaper, hwnd);
+            }
             push_cmd(ShellCommand::BackdropSettled);
             wake_main_loop();
             LRESULT(0)

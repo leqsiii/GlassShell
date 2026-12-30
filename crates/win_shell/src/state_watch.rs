@@ -1,5 +1,5 @@
 //! Event-driven watcher for system switches that Windows changes without telling the shell:
-//! night light, airplane mode and the Wi-Fi / Bluetooth radios. Zero polling: one thread sleeps
+//! night light, airplane mode, the Wi-Fi / Bluetooth radios and the wallpaper. Zero polling: one thread sleeps
 //! on registry change events and `Radio.StateChanged`.
 
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,7 @@ const NIGHT_LIGHT_KEY: PCWSTR = w!(
     r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate"
 );
 const RADIO_KEY: PCWSTR = w!(r"SYSTEM\CurrentControlSet\Control\RadioManagement");
+const WALLPAPER_KEY: PCWSTR = w!(r"Control Panel\Desktop");
 
 /// `None` means the state cannot be read on this machine.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -225,15 +226,16 @@ pub struct SystemToggleWatcher {
 }
 
 impl SystemToggleWatcher {
-    /// Posts `msg` to `notify_hwnd` whenever a watched switch changes.
-    pub fn start(notify_hwnd: isize, msg: u32) -> Option<Self> {
+    /// Posts `msg` to `notify_hwnd` whenever a watched switch changes, and `wallpaper_msg` for the
+    /// wallpaper: `IDesktopWallpaper` changes it without a `WM_SETTINGCHANGE`.
+    pub fn start(notify_hwnd: isize, msg: u32, wallpaper_msg: u32) -> Option<Self> {
         let stop = Event::new()?;
         let pending = Arc::new(Mutex::new(Vec::new()));
         let shared = Arc::clone(&pending);
         let stop_raw = stop.raw();
         let thread = std::thread::Builder::new()
             .name("glass-toggle-watch".into())
-            .spawn(move || watch(stop_raw, notify_hwnd, msg, &shared))
+            .spawn(move || watch(stop_raw, notify_hwnd, [msg, wallpaper_msg], &shared))
             .ok()?;
         Some(Self {
             stop,
@@ -259,13 +261,13 @@ impl Drop for SystemToggleWatcher {
     }
 }
 
-fn watch(stop_raw: isize, notify_hwnd: isize, msg: u32, pending: &Mutex<Vec<ToggleChange>>) {
+fn watch(stop_raw: isize, notify_hwnd: isize, msgs: [u32; 2], pending: &Mutex<Vec<ToggleChange>>) {
     // SAFETY: COM apartment for this thread, released after every WinRT object is dropped.
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         log_msg(LogLevel::Warn, "toggles", "COM initialization failed");
         return;
     }
-    watch_in_apartment(stop_raw, notify_hwnd, msg, pending);
+    watch_in_apartment(stop_raw, notify_hwnd, msgs, pending);
     // SAFETY: Pairs with the successful `CoInitializeEx` above.
     unsafe { CoUninitialize() };
 }
@@ -273,9 +275,17 @@ fn watch(stop_raw: isize, notify_hwnd: isize, msg: u32, pending: &Mutex<Vec<Togg
 fn watch_in_apartment(
     stop_raw: isize,
     notify_hwnd: isize,
-    msg: u32,
+    [msg, wallpaper_msg]: [u32; 2],
     pending: &Mutex<Vec<ToggleChange>>,
 ) {
+    let notify = |msg: u32| {
+        // SAFETY: Posting to the shell's listener window; no pointers are passed.
+        let posted =
+            unsafe { PostMessageW(HWND(notify_hwnd as *mut _), msg, WPARAM(0), LPARAM(0)) };
+        if posted.is_err() {
+            log_msg(LogLevel::Warn, "toggles", "could not notify the shell");
+        }
+    };
     let Some(changed) = Event::new() else {
         log_msg(LogLevel::Warn, "toggles", "no event for the watcher");
         return;
@@ -283,6 +293,7 @@ fn watch_in_apartment(
     let keys: Vec<Key> = [
         Key::open(HKEY_CURRENT_USER, NIGHT_LIGHT_KEY),
         Key::open(HKEY_LOCAL_MACHINE, RADIO_KEY),
+        Key::open(HKEY_CURRENT_USER, WALLPAPER_KEY),
     ]
     .into_iter()
     .flatten()
@@ -293,6 +304,7 @@ fn watch_in_apartment(
     }
     let radios = Radios::subscribe(changed.raw());
     let mut last = read_toggles(&radios);
+    let mut last_wallpaper = crate::wallpaper::windows_wallpaper_mark();
 
     let handles = [HANDLE(stop_raw as *mut _), changed.0];
     loop {
@@ -306,6 +318,11 @@ fn watch_in_apartment(
         for key in &keys {
             key.arm(&changed);
         }
+        let wallpaper = crate::wallpaper::windows_wallpaper_mark();
+        if wallpaper != last_wallpaper {
+            last_wallpaper = wallpaper;
+            notify(wallpaper_msg);
+        }
         let now = read_toggles(&radios);
         let changes = toggle_changes(last, now);
         last = now;
@@ -316,12 +333,7 @@ fn watch_in_apartment(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(changes);
-        // SAFETY: Posting to the shell's listener window; no pointers are passed.
-        let posted =
-            unsafe { PostMessageW(HWND(notify_hwnd as *mut _), msg, WPARAM(0), LPARAM(0)) };
-        if posted.is_err() {
-            log_msg(LogLevel::Warn, "toggles", "could not notify the shell");
-        }
+        notify(msg);
     }
 }
 

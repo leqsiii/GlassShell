@@ -531,9 +531,41 @@ fn set_wallpaper_on_all_monitors(path: &Path, fit: WallpaperFit) -> Result<(), S
 
 /// Call right before setting `path`, so the surfaces can already judge by it.
 pub fn expect_wallpaper(path: &Path) {
+    if let Ok(mut last) = LAST_SET_BY_US.lock() {
+        *last = Some(std::time::Instant::now());
+    }
     if let Ok(mut just_set) = JUST_SET.lock() {
         *just_set = Some((path.to_path_buf(), std::time::Instant::now()));
     }
+}
+
+/// `true` right after we set a picture: Windows announces our own changes too.
+pub fn just_set_a_picture() -> bool {
+    LAST_SET_BY_US
+        .lock()
+        .is_ok_and(|last| last.is_some_and(|at| at.elapsed() < JUST_SET_TTL))
+}
+
+/// Differs after each change of the wallpaper: a slideshow may keep the name and replace the file.
+pub(crate) fn windows_wallpaper_mark() -> (Option<String>, Option<std::time::SystemTime>) {
+    let shown = std::env::var_os("APPDATA").and_then(|dir| {
+        let file = Path::new(&dir).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
+        std::fs::metadata(file).ok()?.modified().ok()
+    });
+    (
+        read_hkcu_string(r"Control Panel\Desktop", "WallPaper"),
+        shown,
+    )
+}
+
+/// The accent of the picture Windows shows. `None` for a solid color and for our dimmed or blurred
+/// copy, whose colors are not those of the picture.
+pub fn accent_of_windows_wallpaper() -> Option<[u8; 3]> {
+    let path = PathBuf::from(get_current_windows_wallpaper().wallpaper_path);
+    if path.starts_with(paths::wallpaper_fx_cache_dir()) {
+        return None;
+    }
+    extract_accent_from_wallpaper_file(&path).map(|(rgb, _)| rgb)
 }
 
 pub fn apply_wallpaper_solid_color(rgb: [u8; 3]) -> Result<(), String> {
@@ -1067,6 +1099,8 @@ pub fn decode_wallpaper_thumbnail_bgra(path: &Path) -> Option<(u32, u32, Vec<u8>
 /// The picture we have just set. Windows goes on naming the old file for about half a second.
 static JUST_SET: std::sync::Mutex<Option<(PathBuf, std::time::Instant)>> =
     std::sync::Mutex::new(None);
+/// Outlives `JUST_SET`, which ends as soon as Windows names the new file.
+static LAST_SET_BY_US: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 /// After this long Windows is right even if it names another file.
 const JUST_SET_TTL: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -1786,6 +1820,19 @@ mod tests {
             px[3] = 255;
         }
         out
+    }
+
+    #[test]
+    fn a_picture_we_set_is_known_as_ours() {
+        assert!(!just_set_a_picture());
+        expect_wallpaper(Path::new(r"C:\w\ours.png"));
+        assert!(just_set_a_picture());
+        *JUST_SET.lock().unwrap() = None;
+        assert!(
+            just_set_a_picture(),
+            "Windows caught up, the change is still ours"
+        );
+        *LAST_SET_BY_US.lock().unwrap() = None;
     }
 
     #[test]

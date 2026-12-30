@@ -7,10 +7,11 @@
 use glass_core::logging::log_msg;
 use glass_core::LogLevel;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, PostMessageW, SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, SC_CLOSE,
-    SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SHOW_WINDOW_CMD, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    WM_CLOSE, WM_SYSCOMMAND,
+    GetLastActivePopup, IsWindow, PostMessageW, SetForegroundWindow, ShowWindowAsync,
+    SwitchToThisWindow, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SHOW_WINDOW_CMD,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE, WM_SYSCOMMAND,
 };
 
 fn system_command(hwnd: HWND, command: u32) {
@@ -65,13 +66,19 @@ pub fn request_window_close(hwnd: HWND) {
     }
 }
 
-/// Makes `hwnd` the foreground window.
+/// Makes `hwnd` the foreground window. If a dialog blocks it, the dialog gets the focus, as from the
+/// Windows taskbar: a blocked window takes no keys.
 pub fn bring_to_front(hwnd: HWND) {
     // SAFETY: as above.
     unsafe {
         if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
             return;
         }
+        let hwnd = if IsWindowEnabled(hwnd).as_bool() {
+            hwnd
+        } else {
+            GetLastActivePopup(hwnd)
+        };
         if !SetForegroundWindow(hwnd).as_bool() {
             // The path Alt+Tab uses; it is not subject to the foreground lock.
             SwitchToThisWindow(hwnd, true);

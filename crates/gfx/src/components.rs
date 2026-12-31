@@ -3097,7 +3097,8 @@ fn draw_bubble_chrome(
         bottom: box_bottom,
     };
     let radius = (label_h * 0.5).min(R_CAPSULE);
-    let base_fill = if tokens.effects.high_contrast || !tokens.effects.blur_enabled {
+    let base_fill = if tokens.solid || tokens.effects.high_contrast || !tokens.effects.blur_enabled
+    {
         tokens.popover_bg
     } else {
         // Sheet 02 neutral `#1A1A1C` / `#F5F6F8` FloatingPopover boosted for crisp tooltip legibility.

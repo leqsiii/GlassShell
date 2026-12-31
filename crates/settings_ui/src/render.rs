@@ -623,6 +623,7 @@ impl SettingsState {
                 },
                 tokens.text,
             );
+            let mut reset_tip = false;
             if show_reset_btn {
                 let rst_hov = self
                     .hover_pos
@@ -671,18 +672,7 @@ impl SettingsState {
                         tokens.text_secondary
                     },
                 );
-                if rst_hov {
-                    draw_tooltip_bubble(
-                        &self.surface,
-                        (rst_r.left + rst_r.right) * 0.5,
-                        rst_r.bottom + 6.0,
-                        lang.t("settings.reset_section"),
-                        false,
-                        &tokens,
-                        1.0,
-                        rtl,
-                    );
-                }
+                reset_tip = rst_hov;
                 self.controls.push(HitControl {
                     rect: rst_r,
                     action: ControlAction::ResetSection(self.tab),
@@ -1205,6 +1195,20 @@ impl SettingsState {
 
             if !overlay_controls.is_empty() {
                 self.controls.splice(0..0, overlay_controls);
+            }
+
+            // Drawn after the page: it hangs from the header over the first card.
+            if reset_tip {
+                draw_tooltip_bubble(
+                    &self.surface,
+                    (rst_r.left + rst_r.right) * 0.5,
+                    rst_r.bottom,
+                    lang.t("settings.reset_section"),
+                    false,
+                    &tokens,
+                    1.0,
+                    rtl,
+                );
             }
 
             // Modal Unsaved Changes Close Confirmation Overlay (Card 5C: 45% black scrim + R_POPOVER=24 + ModalSheet 84%)

@@ -299,8 +299,14 @@ impl DockHostState {
         self.sync_watchdog_timer();
         self.mark_animating();
         let ms = started.elapsed().as_millis();
+        // The default log keeps warnings only, and a slow move is what a report needs to show.
+        let level = if ms < 250 {
+            LogLevel::Info
+        } else {
+            LogLevel::Warn
+        };
         log_msg(
-            LogLevel::Info,
+            level,
             "dock",
             &format!("Moved to another screen in {ms} ms"),
         );

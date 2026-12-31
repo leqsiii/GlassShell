@@ -57,6 +57,8 @@ pub const CARD_ENTER_SCALE: f32 = 0.94;
 pub const CARD_PRESS_SCALE: f32 = 0.985;
 /// Subtle replace-in-place micro-pulse peak delta (`1.0 -> 1.025 -> 1.0`).
 pub const CARD_PULSE_PEAK_DELTA: f32 = 0.025;
+/// Repeated pulses add up to this at most. A window that is cut to its card needs this much room.
+pub const CARD_PULSE_MAX_DELTA: f32 = 2.0 * CARD_PULSE_PEAK_DELTA;
 
 fn safe_unit(t: f32) -> f32 {
     if t.is_nan() {
@@ -256,16 +258,23 @@ impl MotionTokens {
     }
 
     /// Color or opacity change in place. Unlike [`Self::approach`] it stays with Reduced Motion, as
-    /// a fade over [`REDUCED_MOTION_FADE_MS`].
+    /// a fade over [`REDUCED_MOTION_FADE_MS`]. It ends when what is left is less than one level of
+    /// an 8-bit color: those last frames would look the same.
     pub fn crossfade(&self, current: f32, target: f32, dt: f32, duration_ms: f32) -> (f32, bool) {
-        if self.enabled {
-            return self.approach(current, target, dt, duration_ms);
+        let (next, moving) = if self.enabled {
+            self.approach(current, target, dt, duration_ms)
+        } else {
+            Self {
+                enabled: true,
+                ..*self
+            }
+            .approach(current, target, dt, REDUCED_MOTION_FADE_MS)
+        };
+        if (target - next).abs() < 1.0 / 255.0 {
+            (target, false)
+        } else {
+            (next, moving)
         }
-        Self {
-            enabled: true,
-            ..*self
-        }
-        .approach(current, target, dt, REDUCED_MOTION_FADE_MS)
     }
 
     /// Frame-rate-independent exponential smoothing toward `target`.
@@ -1395,7 +1404,8 @@ impl CardMotion {
 
     /// Combined scale multiplier (`enter/exit * micro-pulse * press compression`).
     pub fn effective_scale(&self) -> f32 {
-        let raw = self.scale.value * self.pulse_scale.value * self.press_scale.value;
+        let pulse = self.pulse_scale.value.min(1.0 + CARD_PULSE_MAX_DELTA);
+        let raw = self.scale.value * pulse * self.press_scale.value;
         if raw.is_finite() {
             raw.clamp(0.75, 1.12)
         } else {
@@ -1491,6 +1501,13 @@ mod tests {
         assert_eq!(reduced().enter_scale(WINDOW_ENTER_SCALE, 0.0), 1.0);
         let (next, moving) = reduced().crossfade(0.0, 1.0, 1.0 / 60.0, 120.0);
         assert!(moving && next > 0.0 && next < 1.0);
+    }
+
+    #[test]
+    fn a_fade_ends_when_the_rest_is_invisible() {
+        let full = MotionTokens::from_config(&AnimationConfig::default(), false);
+        assert_eq!(full.crossfade(0.997, 1.0, 1.0 / 240.0, 240.0), (1.0, false));
+        assert!(full.crossfade(0.98, 1.0, 1.0 / 240.0, 240.0).1);
     }
 
     #[test]
@@ -1910,6 +1927,17 @@ mod tests {
         );
         assert!(m.pulse_scale.is_settled());
         assert!((m.pulse_scale.value - 1.0).abs() < 0.001);
+
+        // A held volume key at 100%: the strip must not outgrow the room its window leaves.
+        let mut largest = 1.0_f32;
+        for step in 0..480 {
+            if step % 8 == 0 {
+                m.trigger_replace_pulse(false);
+            }
+            m.step(1.0 / 240.0, false);
+            largest = largest.max(m.effective_scale());
+        }
+        assert!(largest > 1.025 && largest <= 1.0 + CARD_PULSE_MAX_DELTA + 1e-4);
     }
 
     #[test]

@@ -511,6 +511,14 @@ impl MediaBanner {
             || self.hover.is_moving()
     }
 
+    /// Paints now, unless a frame of the running change is about to: two in one refresh would make
+    /// the whole frame loop wait for the next.
+    fn render_unless_moving(&self) {
+        if !self.content_moving() {
+            self.render();
+        }
+    }
+
     fn pause_target(&self) -> f32 {
         f32::from(u8::from(self.track.is_playing))
     }
@@ -1135,7 +1143,12 @@ impl MediaBanner {
 
             drop(_opacity_layer);
         }
-        let _ = frame.finish_immediate(surface);
+        // No other frame follows the last one of a change: dropped, it would leave the old track.
+        let _ = if self.anim.is_settled() && !self.content_moving() {
+            frame.finish_always_shown(surface)
+        } else {
+            frame.finish_immediate(surface)
+        };
     }
 }
 
@@ -1216,7 +1229,7 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 b.art_mix = 0.0;
                             }
                             b.sync_timer();
-                            b.render();
+                            b.render_unless_moving();
                         }
                     }
                 });
@@ -1612,7 +1625,7 @@ pub fn update_media_banner_state(track: &MediaTrackInfo) {
                 }
                 b.adopt_track(track.clone());
                 b.sync_timer();
-                b.render();
+                b.render_unless_moving();
             }
         }
     });

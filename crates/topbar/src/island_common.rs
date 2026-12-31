@@ -66,14 +66,21 @@ impl TrackSwap {
         let next = media
             .filter(|m| m.has_track())
             .map(|m| (m.title.clone(), media_artist_display(m)));
+        self.follow_lines(next);
+    }
+
+    /// The same for a title with any second line. Returns `true` when a swap starts.
+    pub(crate) fn follow_lines(&mut self, next: Option<(String, String)>) -> bool {
         if next == self.shown {
-            return;
+            return false;
         }
+        let mut started = false;
         match (self.shown.take(), &next) {
             (Some((title, second)), Some(new)) if title != new.0 => {
                 let visible = text_swap_alphas(self.text_mix).1;
                 self.prev = Some((title, second, visible));
                 self.text_mix = 0.0;
+                started = true;
             }
             (Some(_), Some(_)) => {}
             _ => {
@@ -82,6 +89,12 @@ impl TrackSwap {
             }
         }
         self.shown = next;
+        started
+    }
+
+    /// How far the new text has come, 0 to 1: a pill that fits its text changes its width with it.
+    pub(crate) fn text_travel(&self) -> f32 {
+        glass_gfx::global_motion().travel(self.text_mix)
     }
 
     /// Puts the new cover into `slot`; the old one stays under it until it has faded in.
@@ -129,20 +142,14 @@ impl TrackSwap {
         rtl: bool,
         lines: &[(f32, FontWeight, D2D_RECT_F, D2D1_COLOR_F)],
     ) {
-        let (Some((title, second)), Some(first), Some(last)) =
-            (&self.shown, lines.first(), lines.last())
-        else {
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
             return;
         };
         let block = D2D_RECT_F {
             bottom: last.2.bottom,
             ..first.2
         };
-        let draw = |title: &str, second: &str, dx: f32, opacity: f32| {
-            if opacity <= 0.0 {
-                return;
-            }
-            let _fade = surface.push_opacity_layer(opacity, block);
+        self.draw_with(surface, block, 1.0, |title, second, dx| {
             for (text, (size, weight, r, color)) in [title, second].into_iter().zip(lines) {
                 let r = D2D_RECT_F {
                     left: r.left + dx,
@@ -160,10 +167,34 @@ impl TrackSwap {
                     *color,
                 );
             }
+        });
+    }
+
+    /// Calls `draw` with the two texts and their shift for the leaving track, then for the coming
+    /// one, each at its opacity.
+    ///
+    /// # Safety
+    /// Call between `BeginDraw` and `EndDraw` of `surface`.
+    pub(crate) unsafe fn draw_with(
+        &self,
+        surface: &GfxSurface,
+        block: D2D_RECT_F,
+        scale: f32,
+        draw_texts: impl Fn(&str, &str, f32),
+    ) {
+        let Some((title, second)) = &self.shown else {
+            return;
+        };
+        let draw = |title: &str, second: &str, dx: f32, opacity: f32| {
+            if opacity <= 0.0 {
+                return;
+            }
+            let _fade = surface.push_opacity_layer(opacity, block);
+            draw_texts(title, second, dx);
         };
         let motion = glass_gfx::global_motion();
         let (leaving, coming) = text_swap_alphas(self.text_mix);
-        let way = self.dir * SWAP_SLIDE_DIP;
+        let way = self.dir * SWAP_SLIDE_DIP * scale;
         let done = motion.travel(self.text_mix);
         if let Some((title, second, visible)) = &self.prev {
             let dx = if motion.enabled { -way * done } else { 0.0 };
@@ -323,6 +354,9 @@ mod tests {
         assert!(frames > 1 && frames < 600);
         assert!(swap.prev.is_none() && !swap.is_moving());
         assert_eq!(swap.dir, 1.0, "the way back counts once");
+
+        assert!(swap.follow_lines(Some(("Two and a half".into(), String::new()))));
+        assert!(!swap.follow_lines(Some(("Two and a half".into(), "D".into()))));
 
         swap.follow(None);
         swap.follow(Some(&song("Three", "D")));

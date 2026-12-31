@@ -59,7 +59,8 @@ Rules of the stack (`gfx/popover.rs`):
 | Window list, full screen, Settings open | the Dock and the bar are told directly: `queue_waits_for_settings` |
 | The search hotkey, Settings open | the search opens over Settings: `open_spotlight_over_settings` |
 | PowerTools hotkeys, Settings open | run directly: `dispatch_live_powertool_hotkey_guarded` |
-| A lone Win tap or Win+P, Settings open | nothing |
+| A lone Win tap, Settings open | Settings closes (`close_open_settings`), then the chosen menu opens; the answer "stay" drops the tap |
+| Win+P, Settings open | nothing |
 | Timers and probes (`SlideshowTick`, `CheckLightSwitch`, `ScanPods`, …) | one of each waits, see `is_catch_up_command` |
 | Windows notifications, Settings open | Windows shows them itself; they are not shown again afterwards |
 
@@ -126,5 +127,5 @@ For every new switch, popup or setting:
 ## 9. Known limits
 
 - The question before an uninstall is a plain Windows dialog: its text does not fit the glass one.
-- A lone Win tap and Win+P do nothing while Settings is open, but the Start button of the Dock closes Settings and opens Start.
+- Win+P does nothing while Settings is open.
 - Volume and brightness cards that wait for a closed window are shown with the level of that moment, not of the key press.

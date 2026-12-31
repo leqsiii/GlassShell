@@ -335,6 +335,25 @@ impl TopBarState {
         });
     }
 
+    /// Hands the track of the player pill to its swap; one that was not on screen just appears.
+    pub(super) fn follow_media_pill(&mut self) {
+        let next = self
+            .telemetry
+            .media
+            .as_ref()
+            .filter(|m| {
+                m.has_track()
+                    && self
+                        .modules_cfg
+                        .is_visible(TopBarModuleId::MediaPlayer, true)
+            })
+            .map(|m| (m.title.clone(), m.full_line()));
+        if self.media_swap.follow_lines(next) {
+            self.media_text_from = self.media_text_w;
+            self.mark_animating();
+        }
+    }
+
     pub(super) fn step_animation_frame(&mut self) {
         if !self.config.topbar.enabled {
             self.animating = false;
@@ -403,6 +422,7 @@ impl TopBarState {
                 }
             }
         }
+        still |= self.media_swap.step(dt);
         let prev_slide = self.slide_y.value;
         // The bar comes and goes together with the Dock.
         self.slide_y.config = SpringConfig {
@@ -500,7 +520,8 @@ impl TopBarState {
             }
         }
         self.springs_moved_last_frame = still;
-        self.animating = still || eq_vsync_active;
+        // A new track may have begun its swap while this frame was painted.
+        self.animating = still || eq_vsync_active || self.media_swap.is_moving();
     }
 
     pub(super) fn compute_backdrop_rect_px(&self) -> (i32, i32, i32, i32) {

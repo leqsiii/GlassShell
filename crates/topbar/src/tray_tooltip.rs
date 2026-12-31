@@ -243,53 +243,14 @@ pub fn show_tray_tooltip(anchor_x_px: i32, top_y_px: i32, text: &str, dark_mode:
     show_tray_tooltip_themed(anchor_x_px, top_y_px, text, &theme);
 }
 
-/// Strips trailing numeric technical IDs or counters in parentheses/brackets
-/// (e.g. `"Telegram Desktop (19982)"` -> `"Telegram Desktop"`) while preserving
-/// human-readable parentheticals such as `"App (64-bit)"` or `"Wi-Fi (5 GHz)"`.
+/// Up to five lines without empty ones. The text stays whole: "Telegram (12)" counts unread messages.
 pub fn sanitize_tray_tooltip(raw: &str) -> String {
-    let mut out_lines: Vec<String> = Vec::new();
-    for line in raw.lines().take(5) {
-        let mut s = line.trim();
-        loop {
-            let trimmed = strip_trailing_numeric_group(s);
-            if trimmed.len() == s.len() {
-                break;
-            }
-            s = trimmed;
-        }
-        if !s.is_empty() {
-            out_lines.push(s.to_string());
-        }
-    }
-    out_lines.join("\n")
-}
-
-fn strip_trailing_numeric_group(s: &str) -> &str {
-    let (open, close) = if s.ends_with(')') {
-        ('(', ')')
-    } else if s.ends_with(']') {
-        ('[', ']')
-    } else {
-        return s;
-    };
-    let Some(open_idx) = s.rfind(open) else {
-        return s;
-    };
-    let prefix = s[..open_idx].trim_end();
-    if prefix.is_empty() {
-        return s;
-    }
-    let inside = s[open_idx + 1..s.len() - close.len_utf8()].trim();
-    if !inside.is_empty()
-        && inside
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '+' || c == ',' || c == ' ')
-        && inside.chars().any(|c| c.is_ascii_digit())
-    {
-        prefix
-    } else {
-        s
-    }
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(5)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Theme-aware variant of `show_tray_tooltip` using centralized `DesignTokens`.
@@ -576,19 +537,11 @@ mod tests {
     use super::sanitize_tray_tooltip;
 
     #[test]
-    fn tray_tooltip_strips_trailing_numeric_ids_and_preserves_labels() {
+    fn tray_tooltip_keeps_counters_and_drops_empty_lines() {
         assert_eq!(
-            sanitize_tray_tooltip("Telegram Desktop (19982)"),
-            "Telegram Desktop"
+            sanitize_tray_tooltip("Telegram Desktop (12)\r\n\n 2 chats "),
+            "Telegram Desktop (12)\n2 chats"
         );
-        assert_eq!(sanitize_tray_tooltip("Discord (3)"), "Discord");
-        assert_eq!(sanitize_tray_tooltip("Steam [1204]"), "Steam");
-        assert_eq!(sanitize_tray_tooltip("App (64-bit) (99)"), "App (64-bit)");
-        assert_eq!(sanitize_tray_tooltip("Wi-Fi (5 GHz)"), "Wi-Fi (5 GHz)");
-        assert_eq!(
-            sanitize_tray_tooltip("Telegram Desktop (19982)\n2 unread"),
-            "Telegram Desktop\n2 unread"
-        );
-        assert_eq!(sanitize_tray_tooltip("(19982)"), "(19982)");
+        assert_eq!(sanitize_tray_tooltip(" \n"), "");
     }
 }

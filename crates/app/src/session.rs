@@ -333,11 +333,18 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
                 let _ = glass_gfx::dismiss_active_modal();
                 return LRESULT(0);
             }
-            if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
-                return LRESULT(0);
-            }
             if is_spotlight_open() {
                 let _ = close_spotlight_if_open();
+                return LRESULT(0);
+            }
+            if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
+                // The hook has already kept Windows from opening its own Start. The tap waits for
+                // Settings to close; `forget_waiting_windows` drops it if the user stays.
+                if glass_settings_ui::close_open_settings()
+                    && !WIN_MENU_TOGGLE_QUEUED.swap(true, Ordering::AcqRel)
+                {
+                    push_cmd(ShellCommand::WinKeyTap);
+                }
                 return LRESULT(0);
             }
             if close_start_if_open() || close_launchpad_if_open() {

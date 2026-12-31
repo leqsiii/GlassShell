@@ -141,7 +141,7 @@ pub use media_session::{
     format_media_duration, is_dedicated_media_player_stem, is_supported_media_exe_stem,
     media_memory_limits, media_source_count, pick_next_media_source,
     poke_active_media_session_monitor, query_all_media_sessions_with_artwork,
-    query_primary_media_with_artwork, seek_media_session, set_media_memory_limits,
+    query_primary_media_with_artwork, seek_media_session, set_media_memory_limits, shorten_line,
     should_fallback_to_global_media_key, validate_thumbnail_dimensions, MediaAppKind,
     MediaAppProfile, MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaSessionService,
     MediaThumbnail, MediaTrackInfo, KNOWN_MEDIA_APPS,

@@ -374,6 +374,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
+                        st.end_tray_hover();
                         let mut dirty = st.surface.move_pointer(None);
                         dirty |= st.hover_row.take().is_some();
                         if st.hover_route_slot.take().is_some() {
@@ -1081,11 +1082,13 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                             } else {
                                 None
                             };
+                            let key_at = |i: Option<usize>| Some(icons.get(i?)?.key);
+                            let (key_before, key_now) = (key_at(*hovered), key_at(next));
                             if next != *hovered || next_h != *hovered_hidden {
                                 *hovered = next;
                                 *hovered_hidden = next_h;
                                 let tip_info = next.and_then(|idx| {
-                                    let it = icons.get(idx)?;
+                                    let it = icons.get(idx).filter(|it| !it.draws_own_tip())?;
                                     let txt = if !it.tooltip.trim().is_empty() {
                                         it.tooltip.clone()
                                     } else {
@@ -1106,6 +1109,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                     hide_tray_tooltip();
                                 }
                             }
+                            st.tell_tray_hover(key_before, key_now, x_px, y_px);
                         } else if let FlyoutKind::Battery {
                             ref details,
                             ref plans,
@@ -2686,6 +2690,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
             FLYOUT.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        st.end_tray_hover();
                         st.drag_target = DragTarget::None;
                         st.closed = true;
                     }

@@ -928,7 +928,10 @@ impl MediaTrackInfo {
                 Some((prefix, suffix))
                     if suffix.len() == 13 && suffix.bytes().all(|b| b.is_ascii_alphanumeric()) =>
                 {
+                    // A package is named `Publisher.Product`: only the product means something.
                     prefix
+                        .split_once('.')
+                        .map_or(prefix, |(_, product)| product)
                 }
                 _ => no_exe,
             };
@@ -944,19 +947,26 @@ impl MediaTrackInfo {
 
     /// Formats compact `"Title — Artist"` (or just `"Title"` if artist is empty).
     pub fn display_line(&self, max_chars: usize) -> String {
-        let raw = if self.artist.trim().is_empty() {
+        shorten_line(&self.full_line(), max_chars)
+    }
+
+    pub fn full_line(&self) -> String {
+        if self.artist.trim().is_empty() {
             self.title.trim().to_string()
         } else {
             format!("{} — {}", self.title.trim(), self.artist.trim())
-        };
-        if raw.chars().count() <= max_chars {
-            raw
-        } else {
-            let mut s: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
-            s.push('…');
-            s
         }
     }
+}
+
+/// Cuts `line` to `max_chars` characters, the ellipsis included.
+pub fn shorten_line(line: &str, max_chars: usize) -> String {
+    if line.chars().count() <= max_chars {
+        return line.to_string();
+    }
+    let mut s: String = line.chars().take(max_chars.saturating_sub(1)).collect();
+    s.push('…');
+    s
 }
 
 /// Decodes a WinRT `IRandomAccessStreamReference` thumbnail (PNG/JPG/BMP) into a crisp
@@ -3122,6 +3132,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(custom.pretty_source_app(), "MyPlayer");
+        let packaged = MediaTrackInfo {
+            source_app: "ContosoServices.NicePlayer_8wekyb3d8bbwe!App".into(),
+            ..Default::default()
+        };
+        assert_eq!(packaged.pretty_source_app(), "NicePlayer");
         assert!(
             rank_media_session_priority(true, false) < rank_media_session_priority(false, true)
         );

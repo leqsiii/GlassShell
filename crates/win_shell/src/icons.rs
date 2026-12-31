@@ -577,8 +577,8 @@ fn is_jumbo_boxed_placeholder(src: &[u8], w: u32, h: u32) -> bool {
 
 /// Normalizes an extracted premultiplied BGRA8 icon by:
 /// 1. Stripping any disconnected `SHIL_JUMBO` / Shell outer placeholder border box.
-/// 2. Cropping and re-centering undersized UWP/system glyphs (excess transparent margins)
-///    to ~83% optical canvas fill so icons never appear tiny inside an empty square.
+/// 2. Cropping and re-centering undersized glyphs (excess transparent margins) to the margin of
+///    `ICON_MARGIN` so icons never appear tiny inside an empty square.
 /// 3. Area-averaging downscaling to `max_dim`.
 pub fn normalize_extracted_icon_bgra(
     mut src: Vec<u8>,
@@ -677,10 +677,11 @@ pub fn normalize_extracted_icon_bgra(
         let bh = by1 - by0 + 1;
         let bbox_span = bw.max(bh);
         // Only crop when the glyph is genuinely substantial (>= 1/6th of canvas, avoiding tiny noise specks)
-        // yet undersized (< 70% of canvas due to UWP tile padding or stripped SHIL_JUMBO canvas).
-        if bbox_span >= (min_dim / 6).max(14) && bbox_span < (min_dim * 70 / 100) {
-            // Target ~83% optical fill (8.5% margin on each side), matching Dock/Launchpad squircles.
-            let desired_canvas = ((bbox_span * 100 + 41) / 83)
+        // yet clearly smaller than the fill all icons get (tile padding, stripped SHIL_JUMBO canvas).
+        if bbox_span >= (min_dim / 6).max(14) && bbox_span < (min_dim * 88 / 100) {
+            // The same margin as the Dock/Launchpad squircles.
+            let fill = 1.0 - 2.0 * glass_core::design::ICON_MARGIN;
+            let desired_canvas = ((bbox_span as f32 / fill).round() as usize)
                 .max(bbox_span + 4)
                 .min(min_dim);
             let mut out = vec![0u8; desired_canvas * desired_canvas * 4];
@@ -1712,7 +1713,7 @@ mod tests {
 
         let (nw, nh, norm) = normalize_extracted_icon_bgra(jumbo, 256, 256, 64);
         assert_eq!(nw, nh);
-        assert!((54..=64).contains(&nw));
+        assert!((50..=64).contains(&nw));
         // Center pixel of normalized icon must now contain the opaque blue-orange app icon, NOT transparent void!
         let mid = ((nh as usize / 2) * nw as usize + (nw as usize / 2)) * 4;
         assert_eq!(norm[mid + 3], 255);
@@ -1729,7 +1730,7 @@ mod tests {
         }
         assert!(!is_jumbo_boxed_placeholder(&full_tile, 256, 256));
 
-        // 3. Undersized centered UWP 96x96 glyph inside 256x256 transparent canvas gets cropped to ~83% fill
+        // 3. Undersized centered UWP 96x96 glyph inside 256x256 transparent canvas gets cropped to ~92% fill
         let mut uwp = vec![0u8; 256 * 256 * 4];
         for y in 80..176usize {
             for x in 80..176usize {
@@ -1739,8 +1740,26 @@ mod tests {
         }
         let (uw, uh, unorm) = normalize_extracted_icon_bgra(uwp, 256, 256, 64);
         assert_eq!((uw, uh), (64, 64));
-        // At ~83% fill on a 64x64 output, pixel (10, 32) is well inside the cropped glyph!
-        let sample = (32 * 64 + 10) * 4;
+        // At ~92% fill on a 64x64 output, pixel (4, 32) is inside the cropped glyph!
+        let sample = (32 * 64 + 4) * 4;
         assert!(unorm[sample + 3] > 200);
+
+        // 4. Glyphs that fill a part of the canvas end up as wide as each other.
+        let width_of = |side: usize| {
+            let mut src = vec![0u8; 256 * 256 * 4];
+            let from = (256 - side) / 2;
+            for y in from..from + side {
+                for x in from..from + side {
+                    src[(y * 256 + x) * 4 + 3] = 255;
+                }
+            }
+            let (w, _, out) = normalize_extracted_icon_bgra(src, 256, 256, 64);
+            let row = 32 * w as usize;
+            (0..w as usize)
+                .filter(|x| out[(row + x) * 4 + 3] > 128)
+                .count()
+        };
+        assert!(width_of(150).abs_diff(width_of(200)) <= 1);
+        assert!(width_of(200).abs_diff(width_of(230)) <= 2);
     }
 }

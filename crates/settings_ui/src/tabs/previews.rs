@@ -510,8 +510,10 @@ pub(super) fn draw_previews_live_preview(p: &PageCtx, stage: D2D_RECT_F) {
         } else {
             0
         };
-        let cw = cfg.preview_card_size.clamp(140.0, 320.0) * 0.52;
-        let ch = if cfg.preview_compact_mode { 30.0 } else { 78.0 };
+        // The cards keep their window picture in compact mode and only get smaller, as in the Dock.
+        let scale = if cfg.preview_compact_mode { 0.76 } else { 1.0 };
+        let cw = cfg.preview_card_size.clamp(140.0, 320.0) * 0.52 * scale;
+        let ch = 78.0 * scale;
         let gap = 8.0;
         let total = count as f32 * (cw + gap) - gap;
         let bottom = dock.top - 9.0;
@@ -545,15 +547,13 @@ pub(super) fn draw_previews_live_preview(p: &PageCtx, stage: D2D_RECT_F) {
                 },
                 p.glass.text,
             );
-            if !cfg.preview_compact_mode {
-                let shot = D2D_RECT_F {
-                    left: card.left + 8.0,
-                    top: icon.bottom + 6.0,
-                    right: card.right - 8.0,
-                    bottom: card.bottom - 8.0,
-                };
-                draw_preview_window(p, shot, app == 1 && cfg.preview_media_controls);
-            }
+            let shot = D2D_RECT_F {
+                left: card.left + 8.0,
+                top: icon.bottom + 6.0,
+                right: card.right - 8.0,
+                bottom: card.bottom - 8.0,
+            };
+            draw_preview_window(p, shot, app == 1 && cfg.preview_media_controls);
         }
     }
 }

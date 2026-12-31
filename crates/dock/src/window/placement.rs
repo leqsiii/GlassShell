@@ -99,13 +99,14 @@ impl DockHostState {
         {
             self.arm_edge_trigger(true);
         }
+        // Before anything can fail: without a strip on the screen it left, the Dock cannot come back.
+        self.sync_follow_sensors();
         if !self.sync_overlay_bounds(self.is_expanded) {
             // `sync_overlay_bounds` logged the failure and armed the retry timer.
             return true;
         }
         self.sync_bottom_appbar();
         self.refresh_windows_inner(true);
-        self.sync_follow_sensors();
         true
     }
 
@@ -238,6 +239,34 @@ impl DockHostState {
                         self.follow_sensors.push(hwnd);
                     }
                     Err(e) => log_msg(LogLevel::Warn, "dock", &format!("No edge sensor: {e}")),
+                }
+            }
+        }
+    }
+
+    /// A taskbar or another topmost window may rise over a strip, which then feels no pointer.
+    pub(super) fn raise_covered_sensors(&self) {
+        for &sensor in &self.follow_sensors {
+            let mut r = RECT::default();
+            // SAFETY: windows this host owns and a valid out pointer.
+            unsafe {
+                if GetWindowRect(sensor, &mut r).is_err() {
+                    continue;
+                }
+                let mid = POINT {
+                    x: (r.left + r.right) / 2,
+                    y: (r.top + r.bottom) / 2,
+                };
+                if windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(mid) == sensor
+                    || glass_win_shell::is_monitor_in_fullscreen_game(
+                        glass_gfx::monitor_from_point(mid).rect,
+                    )
+                {
+                    continue;
+                }
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                if let Err(e) = SetWindowPos(sensor, HWND_TOPMOST, 0, 0, 0, 0, flags) {
+                    log_msg(LogLevel::Warn, "dock", &format!("Sensor not raised: {e}"));
                 }
             }
         }

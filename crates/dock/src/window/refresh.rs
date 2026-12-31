@@ -11,6 +11,7 @@ impl DockHostState {
         if self.last_cache_prune.elapsed() >= Duration::from_secs(60) {
             self.prune_caches_now();
         }
+        self.raise_covered_sensors();
         let fg_now = unsafe { GetForegroundWindow() };
         let fg_raw = fg_now.0 as isize;
         if fg_raw != self.last_fg_hwnd {

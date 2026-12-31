@@ -13,7 +13,8 @@ All notable changes to GlassShell are documented in this file.
 
 ### Fixed
 - **Cover of the playing track:** every player shows the cover of its own track. Browsers name the new track first and bring its cover later, and a quick skip could give a track the cover of another one, so the old picture stayed. Now a cover that comes late replaces the old one, and a track without a cover no longer keeps the previous one.
-- **Dock on another screen:** it comes 0.12 s after the pointer reaches the bottom edge. Before, every move of the mouse started the wait again. A file dragged to that edge brings the Dock too.
+- **Dock on another screen:** it comes 0.12 s after the pointer reaches the bottom edge. Before, every move of the mouse started the wait again. A file dragged to that edge brings the Dock too. It can always come back: the strip that feels the pointer rises again when the taskbar or another window covers it.
+- **Compact previews:** the picture in Settings shows what the mode does, smaller cards with the window in them. Before, it promised cards with a title only.
 - **Track banner:** it no longer stutters or stays on the previous track while the Top Bar moves too. All windows shared a queue of one frame, so the banner lost up to a third of its frames. Fades also end a little earlier, once the rest cannot be seen, which saves work.
 - **Volume and brightness strip:** "100%" and "Muted" are no longer cut in any language, and the icon at 10%, 20% and up to 100% is no longer the crossed-out one of a muted sound. The edges of the strip stay whole when it bounces, such as at 100% with the key held.
 - **Windows Security in the tray:** a click opens it. It says where its clicks go only after the taskbar refuses an update of an icon that was never added, and GlassShell refused only the first one.

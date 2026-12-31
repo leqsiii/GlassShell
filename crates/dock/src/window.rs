@@ -1269,9 +1269,10 @@ unsafe fn edge_trigger_wnd_proc_inner(
         }
         WM_TIMER => {
             if wparam.0 == TIMER_REVEAL_ID {
-                let _ = KillTimer(hwnd, TIMER_REVEAL_ID);
                 HOST.with(|cell| {
+                    // A busy Dock gets the next tick: the timer stops only once it was heard.
                     if let Ok(mut guard) = cell.try_borrow_mut() {
+                        let _ = KillTimer(hwnd, TIMER_REVEAL_ID);
                         if let Some(host) = guard.as_mut() {
                             host.reveal_timer_armed = false;
                             if host.follow_sensors.contains(&hwnd) {

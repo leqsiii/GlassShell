@@ -42,11 +42,11 @@ use glass_win_shell::{
     enumerate_monitors, fetch_weather_forecast, focus_media_source_window, get_cached_weather,
     is_energy_saver_effective, lyrics_for, monitor_device_name_for_hmonitor, open_battery_settings,
     open_windows_notification_center, parse_energy_saver_broadcast, pick_image_path,
-    query_primary_media_with_artwork, request_clear_all_bridged_notifications,
-    request_dismiss_bridged_notification, restore_and_focus_window, sample_viz_bars,
-    seek_media_session, should_strip_external_hide, store_cached_weather, BatteryDetails,
-    DesktopHostInfo, LocalDateTime, LyricsState, MediaControlCmd, MediaSessionItem, MediaTrackInfo,
-    PowerSettingNotifyGuard, WeatherSnapshot, VIZ_CLIENT_WIDGET,
+    request_clear_all_bridged_notifications, request_dismiss_bridged_notification,
+    restore_and_focus_window, sample_viz_bars, seek_media_session, should_strip_external_hide,
+    store_cached_weather, BatteryDetails, DesktopHostInfo, LocalDateTime, LyricsState,
+    MediaControlCmd, MediaSessionItem, MediaTrackInfo, PowerSettingNotifyGuard, WeatherSnapshot,
+    VIZ_CLIENT_WIDGET,
 };
 use modal::{execute_deferred_modal, open_widget_gallery_modal};
 use std::cell::RefCell;
@@ -505,6 +505,8 @@ struct WidgetsHost {
     battery: BatteryDetails,
     cached_media: Option<MediaTrackInfo>,
     cached_media_art_key: String,
+    /// The picture on screen is not the one of `cached_media_art_key` yet.
+    media_art_pending: bool,
     cached_media_art_bgra: Option<(u32, u32, Vec<u8>)>,
     cached_media_accent: Option<D2D1_COLOR_F>,
     power_paused: bool,
@@ -574,7 +576,7 @@ fn weather_retry_delay(failures: u32) -> Duration {
     Duration::from_secs(secs.min(900))
 }
 static PENDING_WIDGET_MEDIA: Mutex<Option<Option<MediaSessionItem>>> = Mutex::new(None);
-static MEDIA_FETCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static WIDGET_COVER: glass_win_shell::CoverRequest = glass_win_shell::CoverRequest::new();
 static WIDGETS_ALIVE: AtomicBool = AtomicBool::new(false);
 
 fn build_widget_tokens(cfg: &AppConfig, energy_saver_active: bool) -> DesignTokens {
@@ -605,12 +607,7 @@ fn media_art_key(track: &MediaTrackInfo) -> String {
     if !track.has_track() {
         return String::new();
     }
-    format!(
-        "{}\0{}\0{}",
-        track.title.trim(),
-        track.artist.trim(),
-        track.source_app.trim()
-    )
+    track.cover_key()
 }
 
 /// Extracts a restrained dominant cover accent using a 12-bin HSV histogram,
@@ -1766,6 +1763,7 @@ impl WidgetsController {
                 battery: query_battery_snapshot(),
                 cached_media: None,
                 cached_media_art_key: String::new(),
+                media_art_pending: false,
                 cached_media_art_bgra: None,
                 cached_media_accent: None,
                 power_paused: false,

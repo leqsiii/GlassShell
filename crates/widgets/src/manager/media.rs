@@ -305,7 +305,11 @@ impl WidgetsHost {
         self.cached_media = track;
         self.stop_lyric_timer();
         if from_art_fetch {
-            if key_changed || thumbnail.is_some() != self.cached_media_art_bgra.is_some() {
+            if key_changed
+                || self.media_art_pending
+                || thumbnail.is_some() != self.cached_media_art_bgra.is_some()
+            {
+                self.media_art_pending = false;
                 self.cached_media_art_key = next_key.clone();
                 if let Some((tw, th, bytes)) = thumbnail {
                     let accent = if self.tokens.effects.high_contrast {
@@ -324,10 +328,18 @@ impl WidgetsHost {
             }
         } else if key_changed {
             self.cached_media_art_key = next_key.clone();
-            self.cached_media_art_bgra = None;
-            self.cached_media_accent = None;
-            self.sync_media_art_bitmaps();
-            art_changed = true;
+            self.media_art_pending = true;
+            // Only another picture of the same track: the old one stays until it is read.
+            let same_track = prev_track
+                .as_ref()
+                .zip(self.cached_media.as_ref())
+                .is_some_and(|(before, now)| before.is_same_track(now));
+            if !same_track {
+                self.cached_media_art_bgra = None;
+                self.cached_media_accent = None;
+                self.sync_media_art_bitmaps();
+                art_changed = true;
+            }
             if !next_key.is_empty() && self.has_media_widget() {
                 self.trigger_media_fetch();
             }
@@ -399,19 +411,12 @@ impl WidgetsHost {
                 || (w.kind == WidgetKind::Notifications && w.notif_show_media)
                 || (w.kind == WidgetKind::Stack && w.stack_items.contains(&WidgetKind::Media))
         });
-        if !needs_media || MEDIA_FETCH_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        if !needs_media {
             return;
         }
+        let key = self.cached_media_art_key.clone();
         let hwnd_raw = self.coord_hwnd.0 as isize;
-        std::thread::spawn(move || {
-            struct MediaInFlightGuard;
-            impl Drop for MediaInFlightGuard {
-                fn drop(&mut self) {
-                    MEDIA_FETCH_IN_FLIGHT.store(false, Ordering::Release);
-                }
-            }
-            let _guard = MediaInFlightGuard;
-            let item = query_primary_media_with_artwork();
+        WIDGET_COVER.start(key, move |_, item| {
             if WIDGETS_ALIVE.load(Ordering::Acquire) {
                 if let Ok(mut g) = PENDING_WIDGET_MEDIA.lock() {
                     *g = Some(item);

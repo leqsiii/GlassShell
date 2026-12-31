@@ -675,7 +675,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         tab: SettingsTab::Island,
         title_key: "island.show_layout",
         fallback_title: None,
-        desc_key: "island.enable_desc",
+        desc_key: "island.show_layout_desc",
         keywords: "glass island keyboard layout flash раскладка язык островок",
     },
     SearchEntry {
@@ -715,7 +715,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         tab: SettingsTab::Island,
         title_key: "island.show_shelf",
         fallback_title: None,
-        desc_key: "island.enable_desc",
+        desc_key: "island.show_shelf_desc",
         keywords: "glass island shelf drag drop buffer files полка буфер перетаскивание файлы островок",
     },
     SearchEntry {

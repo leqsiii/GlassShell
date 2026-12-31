@@ -703,15 +703,21 @@ pub fn focus_open_settings() -> bool {
 }
 
 /// Asks the open Settings window to close, with everything above it; unsaved edits get the usual
-/// question. Returns `false` when it will not close: not open, closing already, or applying.
+/// question. Returns `false` when it will not close: not open, or applying.
 pub fn close_open_settings() -> bool {
     let hwnd = SET_ST.with(|c| {
         let g = c.try_borrow().ok()?;
-        let st = g.as_ref().filter(|st| !st.closed)?;
-        (st.draft_mgr.apply_state != ApplyBarState::Applying).then_some(st.hwnd)
+        let st = g.as_ref()?;
+        if st.closed {
+            return Some(None);
+        }
+        (st.draft_mgr.apply_state != ApplyBarState::Applying).then_some(Some(st.hwnd))
     });
-    let Some(hwnd) = hwnd else {
-        return false;
+    let hwnd = match hwnd {
+        Some(Some(hwnd)) => hwnd,
+        // On its way out already.
+        Some(None) => return true,
+        None => return false,
     };
     // SAFETY: Posts to a window of this thread; a stale handle makes the call fail, nothing more.
     match unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) } {

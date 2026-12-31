@@ -9,8 +9,11 @@ All notable changes to GlassShell are documented in this file.
 ### Added
 - **Usable width of the Top Bar** (Settings → Top Bar, off by default): limits and centers the Top Bar for AMD Eyefinity and NVIDIA Surround setups. Set it with the slider or click the number and type. Each screen resolution keeps its own width, for the screen the Top Bar is on. Menus and popups stay within the bar, also when a hotkey opens them ([#10](https://github.com/leqsiii/GlassShell/pull/10), thanks to [xCDZ4](https://github.com/xCDZ4)).
 - **Player in the Top Bar:** a new track slides in over the old one, as in the Glass Island, and the pill changes its width smoothly.
+- **Settings explain themselves:** a line under the title says what a row does where the title was not enough: the screens of the Top Bar, Dock, Start and Glass Island, the desktop menu, the delays of the Dock and its previews, and more.
 
 ### Fixed
+- **Cover of the playing track:** every player shows the cover of its own track. Browsers name the new track first and bring its cover later, and a quick skip could give a track the cover of another one, so the old picture stayed. Now a cover that comes late replaces the old one, and a track without a cover no longer keeps the previous one.
+- **Dock on another screen:** it comes 0.12 s after the pointer reaches the bottom edge. Before, every move of the mouse started the wait again. A file dragged to that edge brings the Dock too.
 - **Track banner:** it no longer stutters or stays on the previous track while the Top Bar moves too. All windows shared a queue of one frame, so the banner lost up to a third of its frames. Fades also end a little earlier, once the rest cannot be seen, which saves work.
 - **Volume and brightness strip:** "100%" and "Muted" are no longer cut in any language, and the icon at 10%, 20% and up to 100% is no longer the crossed-out one of a muted sound. The edges of the strip stay whole when it bounces, such as at 100% with the key held.
 - **Windows Security in the tray:** a click opens it. It says where its clicks go only after the taskbar refuses an update of an icon that was never added, and GlassShell refused only the first one.
@@ -27,7 +30,7 @@ All notable changes to GlassShell are documented in this file.
 - **Windows 10:** a notification whose app cannot be opened opens the Action Center. Before, nothing opened.
 - **Pinned window widget:** the picture stays when its window is on another virtual desktop.
 - **Color editor and other dialogs of Settings:** a click on Settings no longer covers the open dialog, which left both windows impossible to close. Settings takes no input until the dialog is closed. Closing Settings from the Dock or Alt+Tab closes the dialog too.
-- **Win key with Settings open:** it closes Settings and opens the menu chosen in Settings, General. Before, the key did nothing, so a newly chosen menu seemed not to work.
+- **Win key with Settings open:** it closes Settings and opens the menu chosen in Settings, General. Before, the key did nothing, so a newly chosen menu seemed not to work. The key also closes a menu together with the one it was opened from, and leaves Start to Windows if GlassShell cannot take it.
 - **A window blocked by its own dialog:** opening it from the Dock or Alt+Tab puts the keyboard into the dialog, as the Windows taskbar does.
 - **Accent from Wallpaper** (Settings → Wallpaper) works when it is turned on with a wallpaper that was set in Windows. Before, nothing changed until a wallpaper was chosen in GlassShell. The accent also follows a wallpaper changed later in Windows.
 - **Center new windows:** windows that were already open on other virtual desktops no longer move at the first switch to them.

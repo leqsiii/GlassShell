@@ -1230,14 +1230,10 @@ unsafe fn edge_trigger_wnd_proc_inner(
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
-                        if host.follow_sensors.contains(&hwnd) {
-                            // Always a short dwell, so passing by doesn't drag the Dock along.
-                            let delay = host.model.config.dock.effective_reveal_delay_ms().min(800);
-                            let _ = SetTimer(hwnd, TIMER_REVEAL_ID, delay, None);
-                            return;
-                        }
                         let delay = host.model.config.dock.effective_reveal_delay_ms();
-                        if delay <= 10 {
+                        // Another screen always gets a short dwell, so passing by doesn't drag the
+                        // Dock along. Counted from the arrival: the pointer need not stand still.
+                        if delay <= 10 && !host.follow_sensors.contains(&hwnd) {
                             host.reveal_timer_armed = false;
                             host.edge_revealed = true;
                             host.evaluate_auto_hide();
@@ -1277,11 +1273,11 @@ unsafe fn edge_trigger_wnd_proc_inner(
                 HOST.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(host) = guard.as_mut() {
+                            host.reveal_timer_armed = false;
                             if host.follow_sensors.contains(&hwnd) {
                                 host.follow_to(hwnd);
                                 return;
                             }
-                            host.reveal_timer_armed = false;
                             if host.is_cursor_in_dock_or_bottom_edge() {
                                 if host.taskbar_guard.is_hidden() {
                                     enforce_taskbar_hidden();
@@ -1822,6 +1818,37 @@ impl DropCallbacks for DockHostDropCallbacks {
                 }
             }
         });
+    }
+}
+
+/// A file dragged to the edge of another screen brings the Dock there, as the bare pointer does:
+/// Windows sends no mouse messages during a drag.
+pub(super) struct SensorDropCallbacks(pub(super) HWND);
+
+impl DropCallbacks for SensorDropCallbacks {
+    fn on_drag_enter(&self, _screen_x: i32, _screen_y: i32) {
+        HOST.with(|cell| {
+            if let Some(host) = cell.try_borrow().ok().as_deref().and_then(|h| h.as_ref()) {
+                let delay = host.model.config.dock.effective_reveal_delay_ms();
+                // SAFETY: a timer on a window of this thread.
+                if unsafe { SetTimer(self.0, TIMER_REVEAL_ID, delay.clamp(10, 800), None) } == 0 {
+                    log_msg(LogLevel::Warn, "dock", "Reveal timer not armed for a drag");
+                }
+            }
+        });
+    }
+
+    fn on_drag_over(&self, _screen_x: i32, _screen_y: i32) {}
+
+    fn on_drag_leave(&self) {
+        // SAFETY: as above; no timer to stop is fine.
+        unsafe {
+            let _ = KillTimer(self.0, TIMER_REVEAL_ID);
+        }
+    }
+
+    fn on_drop(&self, _screen_x: i32, _screen_y: i32, _paths: Vec<String>) {
+        self.on_drag_leave();
     }
 }
 

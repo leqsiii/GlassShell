@@ -1682,23 +1682,23 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                         .get(*selected)
                                         .map(|s| s.info.source_app.clone())
                                         .unwrap_or_default();
-                                    let prev_sig: Vec<(String, String, bool)> = sessions
+                                    let prev_sig: Vec<(String, String, u64)> = sessions
                                         .iter()
                                         .map(|s| {
                                             (
                                                 s.info.source_app.clone(),
                                                 s.info.title.clone(),
-                                                s.thumbnail.is_some(),
+                                                s.info.cover_id,
                                             )
                                         })
                                         .collect();
-                                    let next_sig: Vec<(String, String, bool)> = fresh_sessions
+                                    let next_sig: Vec<(String, String, u64)> = fresh_sessions
                                         .iter()
                                         .map(|s| {
                                             (
                                                 s.info.source_app.clone(),
                                                 s.info.title.clone(),
-                                                s.thumbnail.is_some(),
+                                                s.info.cover_id,
                                             )
                                         })
                                         .collect();

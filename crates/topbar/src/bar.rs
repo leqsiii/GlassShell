@@ -1468,8 +1468,7 @@ fn draw_topbar_eq_bars(
 
 static PENDING_NOTCH_ART: std::sync::Mutex<Option<(String, Option<(u32, u32, Vec<u8>)>)>> =
     std::sync::Mutex::new(None);
-static NOTCH_ART_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static NOTCH_COVER: glass_win_shell::CoverRequest = glass_win_shell::CoverRequest::new();
 
 thread_local! {
     /// The bar whose window is being served; the others wait in `PARKED`.

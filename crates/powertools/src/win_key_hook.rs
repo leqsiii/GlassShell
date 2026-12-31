@@ -390,11 +390,14 @@ unsafe extern "system" fn win_key_ll_proc(code: i32, wparam: WPARAM, lparam: LPA
                     let target_raw = WIN_TARGET_HWND.load(Ordering::Acquire);
                     if target_raw != 0 {
                         let target = HWND(target_raw as *mut _);
-                        if IsWindow(target).as_bool() {
+                        // Posted first: Windows keeps its own Start when the tap cannot reach us.
+                        if IsWindow(target).as_bool()
+                            && PostMessageW(target, WM_APP_WIN_KEY_MENU, WPARAM(0), LPARAM(0))
+                                .is_ok()
+                        {
                             WIN_LAST_TRIGGER_VALID.store(true, Ordering::Release);
                             WIN_LAST_TRIGGER_TICK_MS.store(kb.time, Ordering::Release);
                             send_win_menu_mask();
-                            let _ = PostMessageW(target, WM_APP_WIN_KEY_MENU, WPARAM(0), LPARAM(0));
                         }
                     }
                 }

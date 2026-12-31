@@ -259,24 +259,18 @@ fn title_is_enough(id: &str) -> bool {
     matches!(
         id,
         "general.autostart"
-            | "general.confirm_destructive"
-            | "general.desktop_context_menu"
             | "dock.always_desktop"
             | "dock.auto_hide_fs"
             | "dock.start_btn"
             | "dock.launchpad_btn"
             | "dock.search_btn"
             | "prev.enabled"
-            | "prev.compact"
             | "prev.media"
-            | "topbar.corner_strip"
-            | "topbar.cursor_light"
             | "media.visualizer_beat_border"
             | "media.beat_glow_island"
             | "media.beat_glow_widget"
             | "dock.visualizer_beat_border"
             | "topbar.enable"
-            | "topbar.global_menu"
             | "topbar.clock_24h"
             | "topbar.clock_date"
             | "topbar.clock_date_style"
@@ -285,11 +279,9 @@ fn title_is_enough(id: &str) -> bool {
             | "topbar.weather_enabled"
             | "topbar.weather_fahrenheit"
             | "island.show_devices"
-            | "island.show_layout"
             | "island.show_media"
             | "island.show_notifs"
             | "island.show_privacy"
-            | "island.show_shelf"
             | "island.show_timers"
             | "island.show_transfers"
             | "win_tb.auto_hide"
@@ -299,18 +291,42 @@ fn title_is_enough(id: &str) -> bool {
             | "win_tb.widgets"
             | "app.blur"
             | "anim.enabled"
-            | "anim.respect_os"
             | "bat.show_topbar"
             | "notif.enabled"
             | "notif.updates"
             | "notif.media"
             | "notif.battery"
             | "notif.sounds"
-            | "bak.auto_update"
             | "upd.auto_checks"
             | "wp.slideshow_shuffle"
             | "wp.slideshow_pause_on_battery"
     )
+}
+
+/// The line under the title of a slider or a choice that its title does not explain.
+fn row_note(p: &PageCtx, id: &str) -> Option<&'static str> {
+    use glass_core::DockMonitorMode::Follow;
+    let key = match id {
+        "dock.monitor" if p.st.config.dock.monitor_mode == Follow => "disp.follow_note",
+        "topbar.monitor" | "dock.monitor" | "start_menu.monitor" | "island.screen" => "disp.where",
+        "dock.mag_range"
+        | "dock.reveal_width"
+        | "dock.reveal_delay"
+        | "dock.auto_hide_delay"
+        | "prev.hover_delay"
+        | "prev.hide_delay"
+        | "prev.max_cards" => crate::search::SEARCH_INDEX
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.desc_key)?,
+        _ => return None,
+    };
+    Some(p.lang.t(key))
+}
+
+/// Labels are measured in the size of the title; a note is set smaller.
+fn note_w(p: &PageCtx, note: &str) -> f32 {
+    measure_label_w(p, note) * p.tokens.typography.secondary / p.tokens.typography.body
 }
 
 /// Every row has the same height: the title leads, the control trails.
@@ -1032,14 +1048,16 @@ fn group_slider_row_ex(
         // The track gives way to a long title, never the other way round.
         let room = p.cx1 - p.cx0 - pad * 2.0;
         let new_w = new_badge_room(p, setting_id);
-        let slot_w = (room - measure_label_w(p, title) - 18.0 - new_w)
-            .clamp(150.0 + val_w, 236.0 + val_w)
-            + new_w;
+        let text_room = room - 18.0 - new_w;
+        // A note that would be cut off even beside the shortest track is left out.
+        let note = row_note(p, setting_id).filter(|n| note_w(p, n) <= text_room - 150.0 - val_w);
+        let text_w = measure_label_w(p, title).max(note.map_or(0.0, |n| note_w(p, n)));
+        let slot_w = (text_room - text_w).clamp(150.0 + val_w, 236.0 + val_w) + new_w;
         let slot = draw_settings_row(
             &p.st.surface,
             row,
             title,
-            None,
+            note,
             slot_w,
             ControlState {
                 disabled: !enabled,
@@ -1403,12 +1421,14 @@ fn group_choice_row(
     let limit = free.min(room * 0.68);
     let seg_w = [equal, fitted].into_iter().find(|w| *w <= limit);
     let mid = (row.top + row.bottom) * 0.5;
+    let note = setting_id.and_then(|id| row_note(p, id));
     let draw_row = |p: &PageCtx, slot_w: f32| {
+        let note = note.filter(|n| note_w(p, n) + 18.0 + slot_w + new_w <= room);
         let slot = draw_settings_row(
             &p.st.surface,
             row,
             title,
-            None,
+            note,
             slot_w + new_w,
             ControlState::normal(),
             p.tokens,

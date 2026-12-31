@@ -111,7 +111,7 @@ impl StandaloneState {
             self.art_accent = None;
             return;
         }
-        let key = format!("{}|{}|{}", m.source_app, m.title, m.artist);
+        let key = m.cover_key();
         if self.art_key == key
             && (self.art_bitmap.is_some()
                 || self
@@ -121,37 +121,26 @@ impl StandaloneState {
         {
             return;
         }
-        if ART_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-            return;
-        }
         let target_hwnd = self.hwnd.0 as isize;
-        let expected_source = m.source_app.clone();
-        let expected_title = m.title.clone();
+        let track = m.clone();
         self.art_key = key.clone();
         self.art_retry_after = Some(Instant::now() + Duration::from_secs(3));
-        std::thread::spawn(move || {
-            struct Guard;
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    ART_IN_FLIGHT.store(false, Ordering::Release);
-                }
+        ISLAND_COVER.start(key, move |key, item| {
+            // Another track by now: its own report is on the way.
+            let Some(item) = item.filter(|item| item.info.is_same_track(&track)) else {
+                return;
+            };
+            if let Ok(mut slot) = PENDING_ART.lock() {
+                *slot = Some((key, item.thumbnail));
             }
-            let _g = Guard;
-            if let Some(item) = query_primary_media_with_artwork() {
-                if item.info.source_app == expected_source && item.info.title == expected_title {
-                    if let Some(thumb) = item.thumbnail {
-                        if let Ok(mut slot) = PENDING_ART.lock() {
-                            *slot = Some((key, thumb));
-                        }
-                        unsafe {
-                            let h = HWND(target_hwnd as *mut _);
-                            if windows::Win32::UI::WindowsAndMessaging::IsWindow(h).as_bool() {
-                                let _ =
-                                    PostMessageW(h, WM_APP_ISLAND_ART_READY, WPARAM(0), LPARAM(0));
-                            }
-                        }
-                    }
-                }
+            // SAFETY: posting to a window that is already gone only returns an error.
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(target_hwnd as *mut _),
+                    WM_APP_ISLAND_ART_READY,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
             }
         });
     }

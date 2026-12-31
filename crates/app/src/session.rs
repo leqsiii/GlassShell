@@ -351,12 +351,11 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
                 return LRESULT(0);
             }
             if glass_gfx::active_modal_hwnd() != 0 {
-                let _ = glass_gfx::defer_until_modal_closed(
-                    hwnd,
-                    WM_APP_WIN_KEY_MENU,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+                // A menu goes with everything it was opened from: a popup left behind would keep the
+                // tap waiting, with nothing on screen.
+                let (wp, lp) = (WPARAM(0), LPARAM(0));
+                let _ = glass_gfx::defer_until_popups_dismissed(hwnd, WM_APP_WIN_KEY_MENU, wp, lp)
+                    || glass_gfx::defer_until_modal_closed(hwnd, WM_APP_WIN_KEY_MENU, wp, lp);
                 return LRESULT(0);
             }
             if !WIN_MENU_TOGGLE_QUEUED.swap(true, Ordering::AcqRel) {

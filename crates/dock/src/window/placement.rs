@@ -170,8 +170,16 @@ impl DockHostState {
     }
 
     pub(super) fn drop_follow_sensors(&mut self) {
+        if !self.follow_sensors.is_empty() {
+            // A sensor that goes away under the pointer never reports that the pointer left.
+            self.reveal_timer_armed = false;
+        }
         for hwnd in self.follow_sensors.drain(..) {
             // SAFETY: windows this host created on this thread.
+            unsafe {
+                let _ = RevokeDragDrop(hwnd);
+            }
+            // SAFETY: as above.
             if let Err(e) = unsafe { DestroyWindow(hwnd) } {
                 log_msg(
                     LogLevel::Warn,
@@ -217,6 +225,14 @@ impl DockHostState {
                         if let Err(e) = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA)
                         {
                             log_msg(LogLevel::Warn, "dock", &format!("Sensor not set up: {e}"));
+                        }
+                        let target = DockDropTarget::new(SensorDropCallbacks(hwnd));
+                        if let Err(e) = RegisterDragDrop(hwnd, &target) {
+                            log_msg(
+                                LogLevel::Warn,
+                                "dock",
+                                &format!("Sensor takes no files: {e}"),
+                            );
                         }
                         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                         self.follow_sensors.push(hwnd);

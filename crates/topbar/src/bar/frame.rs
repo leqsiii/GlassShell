@@ -294,43 +294,35 @@ impl TopBarState {
         if !m.has_track() {
             return;
         }
-        let key = format!("{}|{}|{}", m.source_app, m.title, m.artist);
-        if !self.notch.can_fetch_artwork(&key)
-            || NOTCH_ART_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        let key = m.cover_key();
+        if !self.notch.can_fetch_artwork(&key) {
             return;
         }
-        let expected_source = m.source_app.clone();
-        let expected_title = m.title.clone();
+        let track = m.clone();
         let hwnd_raw = self.bar_hwnd.0 as isize;
-        std::thread::spawn(move || {
-            struct Guard;
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    NOTCH_ART_IN_FLIGHT.store(false, std::sync::atomic::Ordering::Release);
-                }
-            }
-            let _g = Guard;
-            let thumb = glass_win_shell::query_primary_media_with_artwork().and_then(|item| {
-                if item.info.source_app == expected_source && item.info.title == expected_title {
-                    item.thumbnail
-                } else {
-                    None
-                }
-            });
+        NOTCH_COVER.start(key, move |key, item| {
+            // Another track by now: its own report is on the way.
+            let Some(item) = item.filter(|item| item.info.is_same_track(&track)) else {
+                return;
+            };
             if let Ok(mut slot) = PENDING_NOTCH_ART.lock() {
-                *slot = Some((key, thumb));
+                *slot = Some((key, item.thumbnail));
             }
-            unsafe {
-                let hw = HWND(hwnd_raw as *mut _);
-                if windows::Win32::UI::WindowsAndMessaging::IsWindow(hw).as_bool() {
-                    let _ = PostMessageW(
-                        hw,
-                        glass_powertools::WM_APP_ISLAND_EVENT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
+            // SAFETY: posting to a window that is already gone only returns an error.
+            let posted = unsafe {
+                PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    glass_powertools::WM_APP_ISLAND_EVENT,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+            if let Err(e) = posted {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Debug,
+                    "topbar",
+                    &format!("Cover not delivered: {e}"),
+                );
             }
         });
     }

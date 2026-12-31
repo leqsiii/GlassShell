@@ -20,10 +20,17 @@ pub struct FeatureHighlight {
 
 pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
     FeatureHighlight {
-        id: "cursor_blur",
-        title_key: "anim.cursor_blur",
-        desc_key: "anim.cursor_blur_desc",
-        target_tab_id: "animations",
+        id: "tray",
+        title_key: "wn.tray_title",
+        desc_key: "wn.tray_desc",
+        target_tab_id: "topbar",
+        is_new: true,
+    },
+    FeatureHighlight {
+        id: "usable_width",
+        title_key: "tb_cfg.usable_width",
+        desc_key: "tb_cfg.usable_width_desc",
+        target_tab_id: "topbar",
         is_new: true,
     },
     FeatureHighlight {
@@ -31,28 +38,28 @@ pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
         title_key: "wn.lyrics_title",
         desc_key: "wn.lyrics_desc",
         target_tab_id: "music",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "island_menu",
         title_key: "wn.island_title",
         desc_key: "wn.island_desc",
         target_tab_id: "island",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "dock_volume",
         title_key: "wn.volume_title",
         desc_key: "wn.volume_desc",
         target_tab_id: "dock",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "arm64",
         title_key: "wn.arm_title",
         desc_key: "wn.arm_desc",
         target_tab_id: "updates",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "since_1_2",

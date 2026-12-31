@@ -4,6 +4,8 @@ All notable changes to GlassShell are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-31
+
 ### Added
 - **Usable width of the Top Bar** (Settings → Top Bar, off by default): limits and centers the Top Bar for AMD Eyefinity and NVIDIA Surround setups. Set it with the slider or click the number and type. Each screen resolution keeps its own width, for the screen the Top Bar is on. Menus and popups stay within the bar, also when a hotkey opens them ([#10](https://github.com/leqsiii/GlassShell/pull/10), thanks to [xCDZ4](https://github.com/xCDZ4)).
 - **Player in the Top Bar:** a new track slides in over the old one, as in the Glass Island, and the pill changes its width smoothly.

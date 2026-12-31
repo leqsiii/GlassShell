@@ -4,6 +4,7 @@ use crate::windows_tracker::{
     enumerate_windows_on_all_desktops, find_windows_on_all_desktops, list_hidden_tray_windows,
     restore_window_from_tray,
 };
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -73,6 +74,9 @@ pub struct MediaTrackInfo {
     pub is_shuffle: bool,
     pub repeat_supported: bool,
     pub repeat_mode: MediaRepeatMode,
+    /// Changes with the picture of the cover, 0 without one. Browsers name the new track first and
+    /// bring its cover later.
+    pub cover_id: u64,
 }
 
 impl Default for MediaTrackInfo {
@@ -96,6 +100,7 @@ impl Default for MediaTrackInfo {
             is_shuffle: false,
             repeat_supported: false,
             repeat_mode: MediaRepeatMode::None,
+            cover_id: 0,
         }
     }
 }
@@ -928,7 +933,10 @@ impl MediaTrackInfo {
                 Some((prefix, suffix))
                     if suffix.len() == 13 && suffix.bytes().all(|b| b.is_ascii_alphanumeric()) =>
                 {
+                    // A package is named `Publisher.Product`: only the product means something.
                     prefix
+                        .split_once('.')
+                        .map_or(prefix, |(_, product)| product)
                 }
                 _ => no_exe,
             };
@@ -944,27 +952,45 @@ impl MediaTrackInfo {
 
     /// Formats compact `"Title — Artist"` (or just `"Title"` if artist is empty).
     pub fn display_line(&self, max_chars: usize) -> String {
-        let raw = if self.artist.trim().is_empty() {
+        shorten_line(&self.full_line(), max_chars)
+    }
+
+    /// Names the cover of this track; another one means the picture has to be read again.
+    pub fn cover_key(&self) -> String {
+        format!(
+            "{}\0{}\0{}\0{}",
+            self.source_app, self.title, self.artist, self.cover_id
+        )
+    }
+
+    /// The same track of the same player, whatever its state.
+    pub fn is_same_track(&self, other: &Self) -> bool {
+        self.source_app == other.source_app
+            && self.title == other.title
+            && self.artist == other.artist
+    }
+
+    pub fn full_line(&self) -> String {
+        if self.artist.trim().is_empty() {
             self.title.trim().to_string()
         } else {
             format!("{} — {}", self.title.trim(), self.artist.trim())
-        };
-        if raw.chars().count() <= max_chars {
-            raw
-        } else {
-            let mut s: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
-            s.push('…');
-            s
         }
     }
 }
 
-/// Decodes a WinRT `IRandomAccessStreamReference` thumbnail (PNG/JPG/BMP) into a crisp
-/// square premultiplied BGRA8 bitmap via WIC (`size_px` max dimension).
-fn decode_smtc_thumbnail(
-    thumb_ref: &IRandomAccessStreamReference,
-    max_dim: u32,
-) -> Option<MediaThumbnail> {
+/// Cuts `line` to `max_chars` characters, the ellipsis included.
+pub fn shorten_line(line: &str, max_chars: usize) -> String {
+    if line.chars().count() <= max_chars {
+        return line.to_string();
+    }
+    let mut s: String = line.chars().take(max_chars.saturating_sub(1)).collect();
+    s.push('…');
+    s
+}
+
+/// The file of a cover, as the player handed it over (PNG/JPG/BMP).
+fn read_smtc_thumbnail(thumb_ref: &IRandomAccessStreamReference) -> Option<Vec<u8>> {
     let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
     let size = stream.Size().ok()? as usize;
     if size == 0 || size > 4 * 1024 * 1024 {
@@ -977,13 +1003,38 @@ fn decode_smtc_thumbnail(
     }
     let mut raw_bytes = vec![0u8; loaded];
     reader.ReadBytes(&mut raw_bytes).ok()?;
+    Some(raw_bytes)
+}
 
-    let (w, h, pixels) = crate::wic_decode::decode_bytes_fit(
-        &raw_bytes,
-        max_dim,
-        16,
-        validate_thumbnail_dimensions,
-    )?;
+fn cover_id_of(file: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    file.hash(&mut hasher);
+    hasher.finish().max(1)
+}
+
+/// The `cover_id` of what `source_app` shows now.
+fn read_cover_id(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+    source_app: &str,
+) -> u64 {
+    let read = || {
+        let sessions = manager.GetSessions().ok()?;
+        let session = (0..sessions.Size().ok()?.min(24))
+            .filter_map(|i| sessions.GetAt(i).ok())
+            .find(|s| {
+                s.SourceAppUserModelId()
+                    .is_ok_and(|id| id.to_string().eq_ignore_ascii_case(source_app))
+            })?;
+        let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+        read_smtc_thumbnail(&props.Thumbnail().ok()?)
+    };
+    read().map_or(0, |file| cover_id_of(&file))
+}
+
+/// Decodes a cover into a crisp square premultiplied BGRA8 bitmap via WIC (`max_dim` at most).
+fn decode_cover(file: &[u8], max_dim: u32) -> Option<MediaThumbnail> {
+    let (w, h, pixels) =
+        crate::wic_decode::decode_bytes_fit(file, max_dim, 16, validate_thumbnail_dimensions)?;
     let any_opaque = pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8);
     any_opaque.then_some((w, h, pixels))
 }
@@ -1357,15 +1408,12 @@ fn extract_session_info(
     let sampled_at = Instant::now();
     let seek_enabled = seek_enabled_raw && !is_live && duration_secs > 0;
 
-    let thumbnail = if include_thumbnail {
-        let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
-        props
-            .as_ref()
-            .and_then(|p| p.Thumbnail().ok())
-            .and_then(|tref| decode_smtc_thumbnail(&tref, max_px))
-    } else {
-        None
-    };
+    let cover = include_thumbnail
+        .then(|| read_smtc_thumbnail(&props.as_ref()?.Thumbnail().ok()?))
+        .flatten();
+    let cover_id = cover.as_deref().map_or(0, cover_id_of);
+    let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
+    let thumbnail = cover.and_then(|file| decode_cover(&file, max_px));
 
     Some(MediaSessionItem {
         info: MediaTrackInfo {
@@ -1387,6 +1435,7 @@ fn extract_session_info(
             is_shuffle,
             repeat_supported,
             repeat_mode,
+            cover_id,
         },
         thumbnail,
     })
@@ -1698,14 +1747,7 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
             candidates.sort_by_key(|(rank, _, _)| *rank);
             let max_sessions = MEDIA_MAX_SESSIONS.load(Ordering::Relaxed);
             for (_, sess, info) in candidates.into_iter().take(max_sessions) {
-                let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
-                let thumbnail = sess
-                    .TryGetMediaPropertiesAsync()
-                    .ok()
-                    .and_then(|op| op.get().ok())
-                    .and_then(|p| p.Thumbnail().ok())
-                    .and_then(|tref| decode_smtc_thumbnail(&tref, max_px));
-                out.push(MediaSessionItem { info, thumbnail });
+                out.push(with_cover(&sess, info));
             }
         }
 
@@ -1725,6 +1767,85 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
         out
     })
     .unwrap_or_default()
+}
+
+/// The track is read anew together with its cover: read apart, a skip in between would give a track
+/// the cover of the next one.
+fn with_cover(
+    session: &GlobalSystemMediaTransportControlsSession,
+    info: MediaTrackInfo,
+) -> MediaSessionItem {
+    extract_session_info(session, true).unwrap_or(MediaSessionItem {
+        info,
+        thumbnail: None,
+    })
+}
+
+/// The newest cover a surface waits for. An older read still under way is forgotten, so quick skips
+/// end with the cover of the last track.
+pub struct CoverRequest {
+    wanted: Mutex<Option<String>>,
+}
+
+impl CoverRequest {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Self {
+        Self {
+            wanted: Mutex::new(None),
+        }
+    }
+
+    /// `false` when `key` is being read already.
+    fn begin(&self, key: &str) -> bool {
+        let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        if wanted.as_deref() == Some(key) {
+            return false;
+        }
+        *wanted = Some(key.to_string());
+        true
+    }
+
+    /// `true` when `key` is still the one to show.
+    fn finish(&self, key: &str) -> bool {
+        let mut wanted = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+        let newest = wanted.as_deref() == Some(key);
+        if newest {
+            *wanted = None;
+        }
+        newest
+    }
+
+    /// Nobody waits any more.
+    pub fn cancel(&self) {
+        *self.wanted.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Reads the player on a worker and calls `done` there, unless a newer request came meanwhile.
+    pub fn start(
+        &'static self,
+        key: String,
+        done: impl FnOnce(String, Option<MediaSessionItem>) + Send + 'static,
+    ) {
+        if !self.begin(&key) {
+            return;
+        }
+        let worker = thread::Builder::new()
+            .name("glass-cover".into())
+            .spawn(move || {
+                let item = query_primary_media_with_artwork();
+                if self.finish(&key) {
+                    done(key, item);
+                }
+            });
+        if let Err(e) = worker {
+            self.cancel();
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Warn,
+                "media",
+                &format!("Cover not read: {e}"),
+            );
+        }
+    }
 }
 
 /// One answer for everybody who asks at the same time.
@@ -1839,16 +1960,7 @@ fn query_primary_media_now() -> Option<MediaSessionItem> {
                 return Some(fb);
             }
         }
-        best.map(|(_, sess, info)| {
-            let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
-            let thumbnail = sess
-                .TryGetMediaPropertiesAsync()
-                .ok()
-                .and_then(|op| op.get().ok())
-                .and_then(|p| p.Thumbnail().ok())
-                .and_then(|tref| decode_smtc_thumbnail(&tref, max_px));
-            MediaSessionItem { info, thumbnail }
-        })
+        best.map(|(_, sess, info)| with_cover(&sess, info))
     })
     .flatten()
 }
@@ -2313,10 +2425,14 @@ pub fn track_metadata_changed(
                 || a.is_shuffle != b.is_shuffle
                 || a.repeat_supported != b.repeat_supported
                 || a.repeat_mode != b.repeat_mode
+                || a.cover_id != b.cover_id
         }
         _ => true,
     }
 }
+
+/// Counts the reports of a new title or cover, of any player.
+static MEDIA_PROPS_CHANGES: AtomicU32 = AtomicU32::new(0);
 
 struct MediaWakeState {
     stopped: bool,
@@ -2408,6 +2524,7 @@ fn subscribe_session_events(
             MediaPropertiesChangedEventArgs,
         >::new(move |_, _| {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                MEDIA_PROPS_CHANGES.fetch_add(1, Ordering::AcqRel);
                 signal_media_wake(&w1);
             }));
             Ok(())
@@ -2542,6 +2659,9 @@ impl MediaSessionService {
                         let mut last: Option<MediaTrackInfo> = None;
                         let mut gap_since: Option<Instant> = None;
                         let mut last_sources: Vec<String> = Vec::new();
+                        // The cover is read again only after a report of a new title or cover.
+                        let mut cover_read: Option<(String, u32)> = None;
+                        let mut cover_id = 0;
                         let mut sessions_listed = false;
 
                         loop {
@@ -2600,14 +2720,20 @@ impl MediaSessionService {
                                 }
                             }
 
-                            let next = query_smtc_current(&mgr);
+                            let props_changes = MEDIA_PROPS_CHANGES.load(Ordering::Acquire);
+                            let mut next = query_smtc_current(&mgr);
                             let gap_left =
                                 track_gap_left(&last, &next, &mut gap_since, Instant::now());
-                            let next = if gap_left.is_some() {
-                                last.clone()
-                            } else {
-                                next
-                            };
+                            if gap_left.is_some() {
+                                next = last.clone();
+                            } else if let Some(track) = next.as_mut() {
+                                let now = (track.source_app.clone(), props_changes);
+                                if cover_read.as_ref() != Some(&now) {
+                                    cover_id = read_cover_id(&mgr, &track.source_app);
+                                    cover_read = Some(now);
+                                }
+                                track.cover_id = cover_id;
+                            }
 
                             // The newest position is always kept; the UI is woken only for
                             // what it cannot work out by itself.
@@ -2742,6 +2868,37 @@ impl Drop for MediaSessionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_skips_end_with_the_cover_of_the_last_track() {
+        let request = CoverRequest::new();
+        assert!(request.begin("one"));
+        assert!(!request.begin("one"), "it is being read already");
+        assert!(request.begin("two"));
+        assert!(!request.finish("one"), "the older answer is dropped");
+        assert!(request.finish("two"));
+        assert!(request.begin("two"), "it can be read again later");
+        request.cancel();
+        assert!(!request.finish("two"));
+    }
+
+    #[test]
+    fn a_cover_that_comes_after_its_title_is_a_change() {
+        let track = |cover: &[u8]| {
+            Some(MediaTrackInfo {
+                title: "Song".into(),
+                cover_id: cover_id_of(cover),
+                ..Default::default()
+            })
+        };
+        let (old, new) = (track(b"old"), track(b"new"));
+        assert!(track_metadata_changed(&old, &new));
+        assert!(!track_metadata_changed(&new, &track(b"new")));
+        let (Some(old), Some(new)) = (old, new) else {
+            unreachable!()
+        };
+        assert!(old.is_same_track(&new) && old.cover_key() != new.cover_key());
+    }
 
     #[test]
     fn the_last_track_is_kept_only_over_a_short_gap() {
@@ -3122,6 +3279,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(custom.pretty_source_app(), "MyPlayer");
+        let packaged = MediaTrackInfo {
+            source_app: "ContosoServices.NicePlayer_8wekyb3d8bbwe!App".into(),
+            ..Default::default()
+        };
+        assert_eq!(packaged.pretty_source_app(), "NicePlayer");
         assert!(
             rank_media_session_priority(true, false) < rank_media_session_priority(false, true)
         );

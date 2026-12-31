@@ -3,6 +3,50 @@
 use super::*;
 
 impl FlyoutState {
+    /// Tells tray apps where the pointer is, as `TopBarState::hover_tray_icon` does for the bar.
+    /// `x_px` and `y_px` are in this window.
+    pub(super) fn tell_tray_hover(
+        &mut self,
+        before: Option<TrayIconKey>,
+        now: Option<TrayIconKey>,
+        x_px: i32,
+        y_px: i32,
+    ) {
+        let rect = match self.kind {
+            FlyoutKind::SystemTray {
+                cols,
+                hovered: Some(idx),
+                ..
+            } => self.tray_cell_screen_rect(cols, idx),
+            _ => [0; 4],
+        };
+        let (sx, sy) = (self.win_x_px + x_px, self.win_y_px + y_px);
+        let Some(ref mut send) = self.tray_dispatcher else {
+            return;
+        };
+        if before != now {
+            if let Some(key) = before {
+                send(key, TrayMouseEvent::HoverEnd, sx, sy, [0; 4]);
+            }
+            if let Some(key) = now {
+                send(key, TrayMouseEvent::HoverStart, sx, sy, rect);
+            }
+        }
+        if let Some(key) = now {
+            send(key, TrayMouseEvent::Move, sx, sy, rect);
+        }
+    }
+
+    pub(super) fn end_tray_hover(&mut self) {
+        if let FlyoutKind::SystemTray {
+            ref icons, hovered, ..
+        } = self.kind
+        {
+            let before = hovered.and_then(|idx| icons.get(idx)).map(|it| it.key);
+            self.tell_tray_hover(before, None, 0, 0);
+        }
+    }
+
     /// Draws the panel. `false` leaves the frame unpresented.
     pub(super) unsafe fn render_tray(&self, paint: &PanelPaint) -> bool {
         let FlyoutKind::SystemTray {

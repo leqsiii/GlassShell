@@ -104,7 +104,7 @@ pub(crate) fn draw_status_kind_icon(
             let l = title_hint.to_ascii_lowercase();
             let muted = level_muted
                 || l.contains("mute")
-                || l.contains("0%")
+                || l.split_whitespace().any(|word| word == "0%")
                 || l.contains("вимкн")
                 || l.contains("без звук")
                 || l.contains("выкл");
@@ -436,9 +436,12 @@ pub(super) fn draw_status_card_into(
         };
 
         let track_y = badge_cy - LEVEL_BAR_H_DIP * 0.5;
+        // The bar gives way, never the number.
+        let value_w =
+            super::host::level_value_width_dip(surface, t, &pct_txt).unwrap_or(36.0 * t.text_scale);
         let (bar_left, bar_right, val_rect) = if rtl {
             let br = badge_x - gap;
-            let bl = (br - LEVEL_BAR_W_DIP).max(r.left + pad_x + 36.0);
+            let bl = (br - LEVEL_BAR_W_DIP).max(r.left + pad_x + value_w + gap);
             let vr = D2D_RECT_F {
                 left: r.left + pad_x,
                 top: r.top + 6.0,
@@ -448,7 +451,7 @@ pub(super) fn draw_status_card_into(
             (bl, br, vr)
         } else {
             let bl = badge_x + badge_sz + gap;
-            let br = (bl + LEVEL_BAR_W_DIP).min(r.right - pad_x - 36.0);
+            let br = (bl + LEVEL_BAR_W_DIP).min(r.right - pad_x - value_w - gap);
             let vr = D2D_RECT_F {
                 left: br + gap,
                 top: r.top + 6.0,

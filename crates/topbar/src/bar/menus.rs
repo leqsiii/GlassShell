@@ -1744,24 +1744,33 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
             return;
         }
         Some(HitZoneKind::TrayOverflow) => {
-            let (tray_expanded, all_tray): (bool, Vec<TrayAppIcon>) = TOPBAR.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| {
-                        g.as_ref().map(|s| {
-                            (
-                                s.tray_expanded,
-                                s.telemetry
-                                    .tray_icons
-                                    .iter()
-                                    .filter(|it| !it.is_hidden)
-                                    .cloned()
-                                    .collect(),
-                            )
+            type TrayMenuState = (bool, bool, Vec<TrayAppIcon>, Vec<TrayAppIcon>);
+            let (tray_expanded, inline, all_tray, overflow_icons): TrayMenuState =
+                TOPBAR.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| {
+                            g.as_ref().map(|s| {
+                                (
+                                    s.tray_expanded,
+                                    s.tray_fits_inline || s.tray_expanded,
+                                    s.telemetry
+                                        .tray_icons
+                                        .iter()
+                                        .filter(|it| !it.is_hidden)
+                                        .cloned()
+                                        .collect(),
+                                    s.telemetry
+                                        .tray_icons
+                                        .iter()
+                                        .filter(|it| s.is_under_tray_arrow(it))
+                                        .cloned()
+                                        .collect(),
+                                )
+                            })
                         })
-                    })
-                    .unwrap_or((false, Vec::new()))
-            });
+                        .unwrap_or((false, true, Vec::new(), Vec::new()))
+                });
             let mut entries = vec![
                 PopoverEntry::Item {
                     id: 1,
@@ -1805,7 +1814,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
             }
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 match cmd {
-                    1 => {
+                    1 if inline => {
                         TOPBAR.with(|c| {
                             if let Ok(mut g) = c.try_borrow_mut() {
                                 if let Some(s) = g.as_mut() {
@@ -1814,9 +1823,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                             }
                         });
                     }
-                    2 => {
-                        let overflow_icons: Vec<TrayAppIcon> =
-                            all_tray.into_iter().filter(|it| !it.is_promoted).collect();
+                    1 | 2 => {
                         let dispatcher = Box::new(
                             |key: TrayIconKey,
                              ev: TrayMouseEvent,
@@ -2052,7 +2059,7 @@ pub(super) fn handle_topbar_rclick_safe(x_px: i32) {
                                 st.telemetry
                                     .tray_icons
                                     .iter()
-                                    .filter(|it| !it.is_promoted && !it.is_hidden)
+                                    .filter(|it| st.is_under_tray_arrow(it))
                                     .cloned()
                                     .collect()
                             })

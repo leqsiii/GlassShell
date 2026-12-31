@@ -1723,7 +1723,8 @@ impl LaunchpadState {
                             );
                         } else {
                             // Optically weighted jewel-toned macOS squircle fallback tile
-                            let inset = (icon_sz * 0.085).round().max(2.0);
+                            let inset =
+                                (icon_sz * glass_core::design::ICON_MARGIN).round().max(2.0);
                             let tile_r = D2D_RECT_F {
                                 left: dest.left + inset,
                                 top: dest.top + inset,

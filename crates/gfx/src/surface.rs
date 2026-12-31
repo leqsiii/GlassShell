@@ -120,6 +120,10 @@ const HRESULT_DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
 const HRESULT_DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007u32 as i32;
 const HRESULT_DXGI_ERROR_WAS_STILL_DRAWING: i32 = 0x887A_000Au32 as i32;
 const DXGI_PRESENT_DO_NOT_WAIT_FLAG: u32 = 0x0000_0008;
+/// Frames all windows together may have in the queue: the device counts them as one. With room for
+/// one, the Top Bar took it and the track banner next to it lost a third of its frames. Each window
+/// still sends one frame per refresh, see `wait_for_free_buffer`.
+const DEVICE_FRAME_QUEUE: u32 = 8;
 
 const DEFAULT_D2D_MAX_TEXTURE_MEMORY_BYTES: u64 = 16 * 1024 * 1024;
 const MIN_D2D_MAX_TEXTURE_MEMORY_BYTES: u64 = 4 * 1024 * 1024;
@@ -597,7 +601,13 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
         let d3d_device = d3d_device.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
         if let Ok(dxgi1) = dxgi_device.cast::<IDXGIDevice1>() {
-            let _ = dxgi1.SetMaximumFrameLatency(1);
+            if let Err(e) = dxgi1.SetMaximumFrameLatency(DEVICE_FRAME_QUEUE) {
+                glass_core::logging::log_msg(
+                    LogLevel::Warn,
+                    "gfx",
+                    &format!("Frame queue left at its default: {e}"),
+                );
+            }
         }
         let dxgi_adapter = dxgi_device.GetAdapter()?;
         let dxgi_factory: IDXGIFactory2 = dxgi_adapter.GetParent()?;

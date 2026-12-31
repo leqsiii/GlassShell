@@ -361,8 +361,13 @@ impl NotchIsland {
         true
     }
 
+    /// A track without a cover must not keep the one of the track before.
     pub fn note_artwork_miss(&mut self, key: String) {
         self.last_art_key = key;
+        self.art_accent = None;
+        if self.art_bitmap.is_some() {
+            self.swap.set_cover(&mut self.art_bitmap, None);
+        }
         self.art_retry_after = Some(Instant::now() + Duration::from_secs(3));
     }
 }

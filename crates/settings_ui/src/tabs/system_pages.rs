@@ -30,7 +30,7 @@ pub(super) fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y:
         y,
         "general.confirm_destructive",
         t("set.confirm_destructive"),
-        "",
+        t("set.confirm_destructive_desc"),
         cfg.general.confirm_destructive_actions,
         ControlAction::ToggleConfirmDestructive,
         controls,

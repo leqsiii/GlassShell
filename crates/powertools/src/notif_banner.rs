@@ -127,6 +127,8 @@ const STATUS_BADGE_LAYOUT_DIP: f32 = 22.0;
 const STATUS_BADGE_COMPACT_DIP: f32 = 24.0;
 const STATUS_BADGE_TWOLINE_DIP: f32 = 28.0;
 const LEVEL_BAR_W_DIP: f32 = 104.0;
+/// Holds "Muted" in every language; the longest is the Vietnamese one.
+const LEVEL_VALUE_MAX_W_DIP: f32 = 120.0;
 const LEVEL_BAR_H_DIP: f32 = 5.5;
 
 /// Generous fixed transparent gutter inside the host HWND so enter/exit slides, micro-pulse,
@@ -283,9 +285,9 @@ pub fn compute_status_pill_width_dip(
         let value_w = measured_text_w_dip
             .filter(|w| w.is_finite() && *w > 0.0)
             .unwrap_or(36.0 * ts)
-            .clamp(30.0 * ts, 76.0 * ts);
+            .clamp(30.0 * ts, LEVEL_VALUE_MAX_W_DIP * ts);
         let raw = pad_x * 2.0 + STATUS_BADGE_COMPACT_DIP + gap + LEVEL_BAR_W_DIP + gap + value_w;
-        return raw.clamp(192.0, BANNER_W_DIP).round();
+        return raw.clamp(192.0, BANNER_W_DIP).ceil();
     }
 
     let has_sub = !subtitle.trim().is_empty();

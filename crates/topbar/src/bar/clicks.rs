@@ -21,7 +21,7 @@ pub(super) struct ClickTarget {
     pub(super) visualizer_palette: glass_core::VisualizerPalette,
     pub(super) visualizer_duo: Option<[[u8; 3]; 2]>,
     pub(super) mic_usage: MicrophoneUsageState,
-    pub(super) tray_icons: Vec<TrayAppIcon>,
+    pub(super) icons_under_arrow: Vec<TrayAppIcon>,
     pub(super) last_fg_hwnd: isize,
     pub(super) awake_now: bool,
     pub(super) app_name: String,
@@ -64,9 +64,9 @@ pub(super) fn handle_topbar_click_safe(x_px: i32) {
                 .telemetry
                 .tray_icons
                 .iter()
-                .filter(|it| !it.is_promoted && !it.is_hidden)
+                .filter(|it| st.is_under_tray_arrow(it))
                 .count();
-            if overflow_count > 0 {
+            if overflow_count > 0 && (st.tray_fits_inline || st.tray_expanded) {
                 hide_tray_tooltip();
                 st.toggle_tray_expanded();
                 return None;
@@ -158,7 +158,13 @@ pub(super) fn handle_topbar_click_safe(x_px: i32) {
                 visualizer_palette: st.config.media.visualizer_palette,
                 visualizer_duo: st.config.media.visualizer_duo,
                 mic_usage: st.telemetry.mic_usage.clone(),
-                tray_icons: st.telemetry.tray_icons.clone(),
+                icons_under_arrow: st
+                    .telemetry
+                    .tray_icons
+                    .iter()
+                    .filter(|it| st.is_under_tray_arrow(it))
+                    .cloned()
+                    .collect(),
                 last_fg_hwnd: st.last_fg_hwnd,
                 awake_now: st.config.powertools.awake,
                 app_name: st.telemetry.app_name.clone(),
@@ -199,7 +205,7 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
         visualizer_palette,
         visualizer_duo,
         mic_usage,
-        tray_icons,
+        icons_under_arrow,
         last_fg_hwnd,
         awake_now,
         app_name,
@@ -354,6 +360,7 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
         }
         HitZoneKind::MediaPrev => {
             if let Some(m) = media.as_ref().filter(|m| m.prev_enabled) {
+                set_media_swap_dir(-1.0);
                 control_media_session_async(&m.source_app, MediaControlCmd::Previous);
             }
         }
@@ -364,15 +371,12 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
         }
         HitZoneKind::MediaNext => {
             if let Some(m) = media.as_ref().filter(|m| m.next_enabled) {
+                set_media_swap_dir(1.0);
                 control_media_session_async(&m.source_app, MediaControlCmd::Next);
             }
         }
         HitZoneKind::TrayOverflow => {
             hide_tray_tooltip();
-            let overflow_icons: Vec<TrayAppIcon> = tray_icons
-                .into_iter()
-                .filter(|it| !it.is_promoted && !it.is_hidden)
-                .collect();
             let dispatcher = Box::new(
                 |key: TrayIconKey, ev: TrayMouseEvent, sx: i32, sy: i32, rect: [i32; 4]| {
                     TOPBAR.with(|c| {
@@ -390,7 +394,7 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
             let outcome = show_tray_flyout(
                 anchor_x_px,
                 anchor_y_px,
-                overflow_icons,
+                icons_under_arrow,
                 lang,
                 &theme,
                 dispatcher,
@@ -919,4 +923,15 @@ pub(super) fn hit_topbar_tray_icon(x_px: i32) -> Option<(TrayIconKey, i32, UiLan
             None
         }
     })
+}
+
+/// Which way the texts of the player pill travel at the next track: 1 to the left, -1 to the right.
+fn set_media_swap_dir(dir: f32) {
+    TOPBAR.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.media_swap.dir = dir;
+            }
+        }
+    });
 }

@@ -277,6 +277,10 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             let icon_cy = ry + row_h * 0.5;
             let icon_c = t.accent;
             let _ = match item.id {
+                "tray" => glass_gfx::draw_vec_shelf_tray(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "usable_width" => {
+                    glass_gfx::draw_vec_top_bar(surface, icon_cx, icon_cy, 24.0, icon_c)
+                }
                 "lyrics" => draw_vec_music_note(surface, icon_cx, icon_cy, 24.0, icon_c),
                 "island_menu" => {
                     glass_gfx::draw_vec_island(surface, icon_cx, icon_cy, 24.0, icon_c)
@@ -296,6 +300,8 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                 g_rect.right
             };
             let show_beta = item.id == "lyrics";
+            // A quiet credit for the contribution; a name and a heart need no translation.
+            let credit = (item.id == "usable_width").then_some("♥ xCDZ4");
             let beta_txt = st.lang.t("common.beta");
             let beta_w = if show_beta {
                 badge_font
@@ -330,6 +336,21 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                         }),
                     )
                 }
+            } else if let Some(credit) = credit {
+                // The title makes room for the name.
+                let w = surface
+                    .create_font_ex(
+                        t.typography.caption,
+                        FontWeight::Regular,
+                        TextAlign::Leading,
+                        false,
+                    )
+                    .map_or(0.0, |f| surface.measure_text_width(credit, &f).ceil() + 8.0);
+                if rtl {
+                    (tl + w, tr, None)
+                } else {
+                    (tl, tr - w, None)
+                }
             } else {
                 (tl, tr, None)
             };
@@ -354,8 +375,7 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     &tb,
                 );
             }
-            // A quiet credit for the fix; a name and a heart need no translation.
-            if item.id == "smoother" {
+            if let Some(credit) = credit {
                 let align = if rtl {
                     TextAlign::Leading
                 } else {
@@ -366,7 +386,7 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     surface.get_or_create_brush(t.text_secondary),
                 ) {
                     surface.draw_text_wrapped_ellipsis(
-                        "♥ xCDZ4",
+                        credit,
                         &f,
                         D2D_RECT_F {
                             left: tl,

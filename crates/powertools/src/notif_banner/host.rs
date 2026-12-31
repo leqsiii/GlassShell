@@ -286,17 +286,27 @@ pub(super) fn sync_settled_hit_region(st: &mut BannerHost) {
     let scale = (st.dpi / 96.0).max(1.0);
     let pal = floating_card_palette(&st.tokens);
     let ch = card_h_dip(&st.tokens);
+    // The blur behind the cards keeps to them; the window leaves room for a card that pulses.
     let mut keys: Vec<(i32, i32, i32, i32, i32)> = Vec::with_capacity(MAX_CARD_POOL);
+    let mut window_keys = Vec::with_capacity(MAX_CARD_POOL);
 
     let mut push_rect = |r: D2D_RECT_F, rad_dip: f32| {
         let r_px = (rad_dip * scale).round().max(1.0) as i32;
-        keys.push(glass_gfx::compute_aa_window_rgn_rect(
-            ((r.left - 2.0) * scale).round() as i32,
-            ((r.top - 2.0) * scale).round() as i32,
-            ((r.right + 2.0) * scale).round() as i32,
-            ((r.bottom + 2.0) * scale).round() as i32,
-            r_px,
-            4,
+        let key = |grow_x: f32, grow_y: f32| {
+            glass_gfx::compute_aa_window_rgn_rect(
+                ((r.left - 2.0 - grow_x) * scale).round() as i32,
+                ((r.top - 2.0 - grow_y) * scale).round() as i32,
+                ((r.right + 2.0 + grow_x) * scale).round() as i32,
+                ((r.bottom + 2.0 + grow_y) * scale).round() as i32,
+                r_px,
+                4,
+            )
+        };
+        keys.push(key(0.0, 0.0));
+        let half_growth = glass_gfx::motion::CARD_PULSE_MAX_DELTA * 0.5;
+        window_keys.push(key(
+            (r.right - r.left) * half_growth,
+            (r.bottom - r.top) * half_growth,
         ));
     };
 
@@ -311,9 +321,11 @@ pub(super) fn sync_settled_hit_region(st: &mut BannerHost) {
     }
     if let Some(ref s) = st.status_slot {
         if s.motion.state != CardLifecycleState::Exiting {
+            // While the strip changes its width, the wider end.
             let w = s
                 .width_s
                 .target
+                .max(s.width_s.value)
                 .clamp(COMPACT_STATUS_MIN_W_DIP, BANNER_W_DIP);
             let (left, _) = align_card_x(w, st.position, st.rtl, 0.0, st.dpi);
             let rad_s = pal.compact_radius.min(s.height_dip * 0.5);
@@ -360,7 +372,7 @@ pub(super) fn sync_settled_hit_region(st: &mut BannerHost) {
         }
     };
 
-    if let Some(rgn) = build_rgn(&keys) {
+    if let Some(rgn) = build_rgn(&window_keys) {
         // SAFETY: `SetWindowRgn` assumes ownership on non-zero return; delete on 0.
         unsafe {
             if SetWindowRgn(st.hwnd, rgn, false) == 0 {
@@ -685,6 +697,27 @@ pub(super) fn layout_and_show(st: &mut BannerHost, force_reposition: bool) {
     schedule_next_expiry_timer(st);
 }
 
+/// Room for the value of a level strip: any percent, or `text` ("Muted") if that is longer.
+pub(super) fn level_value_width_dip(
+    surface: &GfxSurface,
+    tokens: &DesignTokens,
+    text: &str,
+) -> Option<f32> {
+    let font = surface
+        .create_font_ex(
+            tokens.typography.numeric,
+            FontWeight::SemiBold,
+            TextAlign::Trailing,
+            false,
+        )
+        .ok()?;
+    let widest = surface
+        .measure_text_width("100%", &font)
+        .max(surface.measure_text_width(text.trim(), &font));
+    // Tabular digits can be a little wider than the measured ones.
+    Some((widest.ceil() + 2.0).min(LEVEL_VALUE_MAX_W_DIP * tokens.text_scale.clamp(0.85, 1.25)))
+}
+
 pub(super) fn measure_status_text_dip(
     st: &BannerHost,
     title: &str,
@@ -697,15 +730,7 @@ pub(super) fn measure_status_text_dip(
         st.fallback_surface.as_ref()
     }?;
     if has_level_bar {
-        let f = surface
-            .create_font_ex(
-                st.tokens.typography.numeric,
-                FontWeight::SemiBold,
-                TextAlign::Trailing,
-                false,
-            )
-            .ok()?;
-        return Some(surface.measure_text_width("100%", &f));
+        return level_value_width_dip(surface, &st.tokens, title);
     }
     let tf = surface
         .create_font_ex(

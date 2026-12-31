@@ -83,9 +83,9 @@ use glass_win_shell::{
     extract_icon_from_path, focus_media_source_window, get_battery_info,
     is_camera_event_driven_live, is_camera_in_use, is_foreground_window_maximized_on,
     open_windows_notification_center, pick_next_media_source, poke_active_media_session_monitor,
-    query_primary_media_with_artwork, sample_viz_bars, seek_media_session, start_native_file_drag,
-    toggle_master_mic_mute_returning, LocalDateTime, MediaControlCmd, MediaRepeatMode,
-    MediaThumbnail, MediaTrackInfo, VIZ_CLIENT_ISLAND,
+    sample_viz_bars, seek_media_session, start_native_file_drag, toggle_master_mic_mute_returning,
+    LocalDateTime, MediaControlCmd, MediaRepeatMode, MediaThumbnail, MediaTrackInfo,
+    VIZ_CLIENT_ISLAND,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -216,10 +216,10 @@ fn island_monitor(screen: IslandScreen) -> MonitorBounds {
 }
 
 static STANDALONE_HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
-static ART_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static ISLAND_COVER: glass_win_shell::CoverRequest = glass_win_shell::CoverRequest::new();
 static CAM_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static CAM_ACTIVE: AtomicBool = AtomicBool::new(false);
-static PENDING_ART: Mutex<Option<(String, MediaThumbnail)>> = Mutex::new(None);
+static PENDING_ART: Mutex<Option<(String, Option<MediaThumbnail>)>> = Mutex::new(None);
 type PendingShelfIcon = (String, Option<(u32, u32, Vec<u8>)>);
 static PENDING_SHELF_ICONS: Mutex<Vec<PendingShelfIcon>> = Mutex::new(Vec::new());
 

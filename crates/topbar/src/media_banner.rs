@@ -9,11 +9,10 @@ use glass_gfx::{
     TextAlign, POPOVER_ENTER_SLIDE_DIP, VIZ_FALLBACK_END, VIZ_FALLBACK_START, WINDOW_ENTER_SCALE,
 };
 use glass_win_shell::{
-    control_media_session_async, focus_media_source_window, query_primary_media_with_artwork,
-    sample_viz_bars, MediaControlCmd, MediaThumbnail, MediaTrackInfo,
+    control_media_session_async, focus_media_source_window, sample_viz_bars, CoverRequest,
+    MediaControlCmd, MediaThumbnail, MediaTrackInfo,
 };
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -47,10 +46,9 @@ const SIDE_BUTTON_INK: f32 = 0.72;
 /// How far the texts travel when one track replaces another.
 pub(crate) const SWAP_SLIDE_DIP: f32 = 8.0;
 
-/// The cover for the request with this number, `None` for a track without one.
-static PENDING_BANNER_ART: Mutex<Option<(u64, Option<MediaThumbnail>)>> = Mutex::new(None);
-/// The newest cover request: a slow answer to an older one is dropped.
-static BANNER_ART_REQUEST: AtomicU64 = AtomicU64::new(0);
+/// The cover for the track with this key, `None` for a track without one.
+static PENDING_BANNER_ART: Mutex<Option<(String, Option<MediaThumbnail>)>> = Mutex::new(None);
+static BANNER_COVER: CoverRequest = CoverRequest::new();
 
 struct MediaBanner {
     hwnd: HWND,
@@ -511,6 +509,14 @@ impl MediaBanner {
             || self.hover.is_moving()
     }
 
+    /// Paints now, unless a frame of the running change is about to: two in one refresh would make
+    /// the whole frame loop wait for the next.
+    fn render_unless_moving(&self) {
+        if !self.content_moving() {
+            self.render();
+        }
+    }
+
     fn pause_target(&self) -> f32 {
         f32::from(u8::from(self.track.is_playing))
     }
@@ -541,7 +547,7 @@ impl MediaBanner {
         let same = self.visible
             && self.track.title == track.title
             && self.track.source_app == track.source_app;
-        let same_artist = self.track.artist == track.artist;
+        let same_cover = self.track.cover_key() == track.cover_key();
         if self.visible && !same {
             let shown = text_swap_alphas(self.text_mix).1;
             let old = std::mem::replace(&mut self.track, track);
@@ -551,7 +557,7 @@ impl MediaBanner {
         } else {
             self.track = track;
         }
-        if !same || !same_artist {
+        if !same || !same_cover {
             self.request_art();
         }
     }
@@ -559,22 +565,16 @@ impl MediaBanner {
     /// Reads the cover on a worker. The old one stays until the answer, so skipping through tracks
     /// does not flash.
     fn request_art(&self) {
-        let request = BANNER_ART_REQUEST.fetch_add(1, Ordering::AcqRel) + 1;
         let hwnd_val = self.hwnd.0 as isize;
-        let source = self.track.source_app.clone();
-        let title = self.track.title.clone();
-        std::thread::spawn(move || {
-            let thumb = query_primary_media_with_artwork()
-                .filter(|item| item.info.source_app == source && item.info.title == title)
-                .and_then(|item| item.thumbnail);
-            let Ok(mut slot) = PENDING_BANNER_ART.lock() else {
+        let track = self.track.clone();
+        BANNER_COVER.start(track.cover_key(), move |key, item| {
+            // Another track by now: its own report is on the way.
+            let Some(item) = item.filter(|item| item.info.is_same_track(&track)) else {
                 return;
             };
-            if BANNER_ART_REQUEST.load(Ordering::Acquire) != request {
-                return;
+            if let Ok(mut slot) = PENDING_BANNER_ART.lock() {
+                *slot = Some((key, item.thumbnail));
             }
-            *slot = Some((request, thumb));
-            drop(slot);
             // SAFETY: posting to a window that is already gone only returns an error.
             unsafe {
                 let _ = PostMessageW(
@@ -673,7 +673,7 @@ impl MediaBanner {
         self.text_mix = 1.0;
         self.swap_dir = 1.0;
         // A cover still being read is for a banner that is gone.
-        BANNER_ART_REQUEST.fetch_add(1, Ordering::AcqRel);
+        BANNER_COVER.cancel();
         if let Ok(mut fc) = self.font_cache.try_borrow_mut() {
             fc.take();
         }
@@ -1135,7 +1135,12 @@ impl MediaBanner {
 
             drop(_opacity_layer);
         }
-        let _ = frame.finish_immediate(surface);
+        // No other frame follows the last one of a change: dropped, it would leave the old track.
+        let _ = if self.anim.is_settled() && !self.content_moving() {
+            frame.finish_always_shown(surface)
+        } else {
+            frame.finish_immediate(surface)
+        };
     }
 }
 
@@ -1195,11 +1200,11 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         WM_APP_BANNER_ART_READY => {
             let answer = PENDING_BANNER_ART.lock().ok().and_then(|mut g| g.take());
-            if let Some((request, thumb)) = answer {
+            if let Some((key, thumb)) = answer {
                 BANNER.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(b) = guard.as_mut() {
-                            if !b.visible || request != BANNER_ART_REQUEST.load(Ordering::Acquire) {
+                            if !b.visible || key != b.track.cover_key() {
                                 return;
                             }
                             let cover = thumb.as_ref().and_then(|(aw, ah, pixels)| {
@@ -1216,7 +1221,7 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 b.art_mix = 0.0;
                             }
                             b.sync_timer();
-                            b.render();
+                            b.render_unless_moving();
                         }
                     }
                 });
@@ -1612,7 +1617,7 @@ pub fn update_media_banner_state(track: &MediaTrackInfo) {
                 }
                 b.adopt_track(track.clone());
                 b.sync_timer();
-                b.render();
+                b.render_unless_moving();
             }
         }
     });

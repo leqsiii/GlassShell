@@ -1215,7 +1215,7 @@ fn query_microphone_usage_with_enumerator(
     merge_mic_sources(reg_entries, wasapi_apps, wasapi_unknown, now_ft)
 }
 
-struct OwnedRegKey(HKEY);
+pub(crate) struct OwnedRegKey(pub(crate) HKEY);
 impl Drop for OwnedRegKey {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
@@ -1226,13 +1226,13 @@ impl Drop for OwnedRegKey {
     }
 }
 
-struct OwnedEventHandle(HANDLE);
+pub(crate) struct OwnedEventHandle(HANDLE);
 // SAFETY: Win32 event HANDLEs are kernel objects safe to signal (`SetEvent`) and wait on across threads.
 unsafe impl Send for OwnedEventHandle {}
 unsafe impl Sync for OwnedEventHandle {}
 
 impl OwnedEventHandle {
-    fn create(manual_reset: bool) -> Option<Self> {
+    pub(crate) fn create(manual_reset: bool) -> Option<Self> {
         // SAFETY: Creating an unnamed Win32 event with default security attributes.
         unsafe {
             CreateEventW(None, manual_reset, false, PCWSTR::null())
@@ -1249,7 +1249,7 @@ impl OwnedEventHandle {
         }
     }
 
-    fn raw(&self) -> HANDLE {
+    pub(crate) fn raw(&self) -> HANDLE {
         self.0
     }
 }

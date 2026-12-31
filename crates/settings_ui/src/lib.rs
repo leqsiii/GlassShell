@@ -702,6 +702,37 @@ pub fn focus_open_settings() -> bool {
     true
 }
 
+/// Asks the open Settings window to close, with everything above it; unsaved edits get the usual
+/// question. Returns `false` when it will not close: not open, or applying.
+pub fn close_open_settings() -> bool {
+    let hwnd = SET_ST.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let st = g.as_ref()?;
+        if st.closed {
+            return Some(None);
+        }
+        (st.draft_mgr.apply_state != ApplyBarState::Applying).then_some(Some(st.hwnd))
+    });
+    let hwnd = match hwnd {
+        Some(Some(hwnd)) => hwnd,
+        // On its way out already.
+        Some(None) => return true,
+        None => return false,
+    };
+    // SAFETY: Posts to a window of this thread; a stale handle makes the call fail, nothing more.
+    match unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) } {
+        Ok(()) => true,
+        Err(e) => {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Error,
+                "settings",
+                &format!("cannot ask Settings to close: {e}"),
+            );
+            false
+        }
+    }
+}
+
 /// The applied (not the edited) config of the open Settings window.
 pub fn open_settings_config() -> Option<AppConfig> {
     SET_ST.with(|c| {
@@ -1355,6 +1386,12 @@ fn send_wallpaper(prev: &WallpaperConfig, next: &WallpaperConfig) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_win_tap_does_not_wait_for_settings_that_are_not_open() {
+        // `true` would keep the tap in the queue and open a menu much later.
+        assert!(!close_open_settings());
+    }
     use glass_core::footprint::InstallationManifest;
     use glass_win_shell::{BatteryDetails, HardwareProfile};
     use std::sync::{Mutex, OnceLock};

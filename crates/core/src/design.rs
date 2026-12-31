@@ -565,6 +565,10 @@ impl AccentPalette {
     }
 }
 
+/// Empty margin on each side of an app icon and of the built-in Dock tiles, as a part of the side, so
+/// that they look equally large next to each other.
+pub const ICON_MARGIN: f32 = 0.04;
+
 #[cfg(test)]
 mod tests {
     use super::*;

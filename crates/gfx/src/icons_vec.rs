@@ -36,8 +36,8 @@ const GEOM_KEY_PAIR_LEFT: u64 = 0x4943_0012;
 const GEOM_KEY_PAIR_RIGHT: u64 = 0x4943_0013;
 const GEOM_NS_ARC: u64 = 0x4152_0000_0000_0000;
 
-/// Helper that renders an optically balanced macOS squircle shell inside `rect` with an ~8.5%
-/// transparent margin (matching the optical mass of native `.exe` icons), soft elevation shadow,
+/// Helper that renders an optically balanced macOS squircle shell inside `rect` with a transparent
+/// margin of `ICON_MARGIN` (matching the optical mass of native `.exe` icons), soft elevation shadow,
 /// layered vertical gradient fill, top glass sheen, and 1.0 DIP vertical-gradient specular rim.
 unsafe fn draw_dock_squircle_shell(
     surface: &GfxSurface,
@@ -49,7 +49,9 @@ unsafe fn draw_dock_squircle_shell(
     let ctx = &surface.d2d_ctx;
     let w = (rect.right - rect.left).max(4.0);
     let h = (rect.bottom - rect.top).max(4.0);
-    let inset = (w.min(h) * 0.085).round().max(1.5);
+    let inset = (w.min(h) * glass_core::design::ICON_MARGIN)
+        .round()
+        .max(1.5);
     let body = D2D_RECT_F {
         left: rect.left + inset,
         top: rect.top + inset,

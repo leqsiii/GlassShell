@@ -20,6 +20,7 @@ use crate::flyouts::{
     show_projection_flyout_ex, show_sound_flyout, show_tray_flyout, show_wifi_flyout,
     FlyoutOutcome,
 };
+use crate::island_common::TrackSwap;
 use crate::island_drop::{IslandDropCallbacks, IslandDropTarget};
 use crate::media_banner::{
     close_media_banner, destroy_media_banner, hide_media_banner,
@@ -74,10 +75,10 @@ use glass_win_shell::{
     open_user_folder, parse_energy_saver_broadcast, restore_all_hidden_tray_windows,
     sample_window_top_color, set_bluetooth_radio_enabled, set_default_audio_output_device,
     set_master_mic_volume, set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
-    show_desktop_during_drag, snap_window_left, snap_window_right, start_native_file_drag,
-    toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute,
-    topbar_split_monitors, AudioVizFrame, GlobalMenuItem, GlobalMenuService, LocalDateTime,
-    MediaControlCmd, MediaSessionService, MediaTrackInfo, MicrophoneActivityService,
+    shorten_line, show_desktop_during_drag, snap_window_left, snap_window_right,
+    start_native_file_drag, toggle_master_mic_mute, toggle_master_mic_mute_returning,
+    toggle_master_mute, topbar_split_monitors, AudioVizFrame, GlobalMenuItem, GlobalMenuService,
+    LocalDateTime, MediaControlCmd, MediaSessionService, MediaTrackInfo, MicrophoneActivityService,
     MicrophoneUsageState, MonitorDescriptor, PowerSettingNotifyGuard, SystemTrayMirror,
     TopAppBarGuard, TopColorSample, TrayAppIcon, TrayIconKey, TrayMouseEvent, WinXAction,
     DRAG_HOVER_ACTIVATE_MS,
@@ -946,7 +947,13 @@ struct TopBarState {
     popover_mgr: PopoverManager,
     tray_icon_cache: BoundedLruCache<(TrayIconKey, u64, bool), Option<IconBitmap>>,
     tray_drag: Option<TrayDragState>,
+    /// The tray icon under the pointer.
+    tray_hover: Option<TrayIconKey>,
     tray_expanded: bool,
+    /// Pinned icons the bar has no room for: they stand under the arrow until there is.
+    tray_squeezed: Vec<TrayIconKey>,
+    /// The hidden icons fit into the bar next to the arrow; if not, the arrow opens a popup.
+    tray_fits_inline: bool,
     tray_expand_spring: Spring,
     tray_arrow_center_x_dip: f32,
     // Interactive TopBar Visual Edit Mode
@@ -1004,6 +1011,11 @@ struct TopBarState {
     hover_alpha: Spring,
     /// Light under the cursor: position in DIP and strength.
     cursor_light_x: Spring,
+    /// The track in the player pill making way for the next one.
+    media_swap: TrackSwap,
+    /// Text width of the pill in the last frame, and when the swap began.
+    media_text_w: f32,
+    media_text_from: f32,
     cursor_light: Spring,
     slide_y: Spring,
     last_slide_px: i32,
@@ -1187,6 +1199,14 @@ impl IslandDropCallbacks for NotchBarDropCb {
         })
         .unwrap_or(false)
     }
+}
+
+/// How many pinned tray icons fit into `room`, with the arrow next to them if one has to be hidden.
+fn tray_icons_that_fit(count: usize, room: f32, slot: f32, arrow_w: f32, has_arrow: bool) -> usize {
+    if !has_arrow && count as f32 * slot <= room {
+        return count;
+    }
+    (((room - arrow_w) / slot).max(0.0) as usize).min(count)
 }
 
 /// Computes exact symmetric width for the expanded hidden-tray pill container so left and right
@@ -1448,8 +1468,7 @@ fn draw_topbar_eq_bars(
 
 static PENDING_NOTCH_ART: std::sync::Mutex<Option<(String, Option<(u32, u32, Vec<u8>)>)>> =
     std::sync::Mutex::new(None);
-static NOTCH_ART_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static NOTCH_COVER: glass_win_shell::CoverRequest = glass_win_shell::CoverRequest::new();
 
 thread_local! {
     /// The bar whose window is being served; the others wait in `PARKED`.
@@ -2049,12 +2068,36 @@ impl TopBarState {
         self.extra.map(|e| e.index)
     }
 
+    /// Tells tray apps where the pointer is, as the Windows taskbar does.
+    fn hover_tray_icon(&mut self, now: Option<TrayIconKey>, x_px: i32, y_px: i32) {
+        let before = std::mem::replace(&mut self.tray_hover, now);
+        let send = |key, event| {
+            self.tray_mirror
+                .dispatch_mouse_event(key, event, x_px, y_px)
+        };
+        if before != now {
+            if let Some(key) = before {
+                send(key, TrayMouseEvent::HoverEnd);
+            }
+            if let Some(key) = now {
+                send(key, TrayMouseEvent::HoverStart);
+            }
+        }
+        if let Some(key) = now {
+            send(key, TrayMouseEvent::Move);
+        }
+    }
+
+    fn is_under_tray_arrow(&self, icon: &TrayAppIcon) -> bool {
+        !icon.is_hidden && (!icon.is_promoted || self.tray_squeezed.contains(&icon.key))
+    }
+
     fn toggle_tray_expanded(&mut self) {
         let overflow_count = self
             .telemetry
             .tray_icons
             .iter()
-            .filter(|it| !it.is_promoted && !it.is_hidden)
+            .filter(|it| self.is_under_tray_arrow(it))
             .count();
         if overflow_count == 0 {
             self.tray_expanded = false;
@@ -3257,6 +3300,17 @@ mod tests {
             assert!(((container_right - rightmost) - pad).abs() < 1e-4, "n={n}");
             assert!(((leftmost - container_left) - pad).abs() < 1e-4, "n={n}");
         }
+    }
+
+    #[test]
+    fn a_pinned_tray_icon_without_room_leaves_room_for_the_arrow() {
+        // Everything fits: no arrow is needed.
+        assert_eq!(tray_icons_that_fit(4, 106.0, 26.5, 18.0, false), 4);
+        // One has to go, and the arrow that leads to it takes its place.
+        assert_eq!(tray_icons_that_fit(5, 106.0, 26.5, 18.0, false), 3);
+        assert_eq!(tray_icons_that_fit(4, 106.0, 26.5, 18.0, true), 3);
+        assert_eq!(tray_icons_that_fit(3, 10.0, 26.5, 18.0, true), 0);
+        assert_eq!(tray_icons_that_fit(3, -40.0, 26.5, 18.0, false), 0);
     }
 
     #[test]

@@ -17,6 +17,7 @@ impl TopBarState {
         if self.bar_window_hidden || !self.config.topbar.enabled {
             return;
         }
+        self.follow_media_pill();
         self.redraw_requested = false;
         if self.last_audio_viz_on {
             self.painted_eq = self.current_eq_paint(&audio_viz_frame());
@@ -1524,21 +1525,28 @@ impl TopBarState {
                                     }
                                     let show_inline_viz = self.config.media.visualizer_in_topbar;
                                     let eq_reserve = if show_inline_viz { 26.0 * s } else { 0.0 };
-                                    let line = track.display_line(22);
-                                    let lw: Vec<u16> = line.encode_utf16().collect();
-                                    ctx.DrawText(
-                                        &lw,
-                                        &font_media,
-                                        &D2D_RECT_F {
-                                            left: cx + 11.0 * s,
-                                            top: 0.0,
-                                            right: cx + *item_w - 8.0 * s - eq_reserve,
-                                            bottom: h,
-                                        },
-                                        &text_b,
-                                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                                    );
+                                    let text_r = D2D_RECT_F {
+                                        left: cx + 11.0 * s,
+                                        top: 0.0,
+                                        right: cx + *item_w - 8.0 * s - eq_reserve,
+                                        bottom: h,
+                                    };
+                                    self.media_swap.draw_with(&self.surface, text_r, s, |_, line, dx| {
+                                        let line = shorten_line(line, 22);
+                                        let lw: Vec<u16> = line.encode_utf16().collect();
+                                        ctx.DrawText(
+                                            &lw,
+                                            &font_media,
+                                            &D2D_RECT_F {
+                                                left: text_r.left + dx,
+                                                right: text_r.right + dx,
+                                                ..text_r
+                                            },
+                                            &text_b,
+                                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                        );
+                                    });
                                     if show_inline_viz {
                                         self.eq_slots.push(EqSlot {
                                             cx: cx + *item_w - 17.0 * s,
@@ -2170,40 +2178,53 @@ impl TopBarState {
                             let icon_sz = 16.0 * s;
                             let top_y = (h - icon_sz) * 0.5;
                             let hidden_n = self.telemetry.hidden_tray_count;
+                            let drag_active =
+                                self.tray_drag.as_ref().map(|d| d.active).unwrap_or(false);
+                            let eff_chev_w = if hidden_n > 0 { 32.0 * s } else { 18.0 * s };
+                            let icon_gap = 10.5 * s;
+                            let pinned: Vec<TrayIconKey> = self
+                                .telemetry
+                                .tray_icons
+                                .iter()
+                                .filter(|it| it.is_promoted && !it.is_hidden)
+                                .map(|it| it.key)
+                                .collect();
+                            let has_arrow = hidden_n > 0
+                                || drag_active
+                                || self
+                                    .telemetry
+                                    .tray_icons
+                                    .iter()
+                                    .any(|it| !it.is_promoted && !it.is_hidden);
+                            let fit = tray_icons_that_fit(
+                                pinned.len(),
+                                cursor_x - min_right_x - 1.0,
+                                icon_sz + icon_gap,
+                                eff_chev_w,
+                                has_arrow,
+                            );
+                            // The icons are laid out from the right, so the first ones give way.
+                            self.tray_squeezed = pinned[..pinned.len() - fit].to_vec();
                             let overflow_items: Vec<&TrayAppIcon> = self
                                 .telemetry
                                 .tray_icons
                                 .iter()
-                                .filter(|it| !it.is_promoted && !it.is_hidden)
+                                .filter(|it| self.is_under_tray_arrow(it))
                                 .collect();
-                            let drag_active =
-                                self.tray_drag.as_ref().map(|d| d.active).unwrap_or(false);
-                            let mut chev_needed =
+                            let chev_needed =
                                 !overflow_items.is_empty() || hidden_n > 0 || drag_active;
-                            let chev_w = if hidden_n > 0 {
-                                32.0 * s
-                            } else if chev_needed {
-                                18.0 * s
-                            } else {
-                                0.0
-                            };
                             let bar_y_px = self.last_slide_px;
                             let mut drawn_rects: Vec<(TrayIconKey, [i32; 4])> = Vec::new();
                             let mut chevron_rect = [0i32; 4];
 
-                            let min_icon_x =
-                                min_right_x + chev_w + if chev_w > 0.0 { 8.0 * s } else { 2.0 * s };
                             for item in self
                                 .telemetry
                                 .tray_icons
                                 .iter()
                                 .filter(|it| it.is_promoted && !it.is_hidden)
                                 .rev()
+                                .take(fit)
                             {
-                                if cursor_x - icon_sz < min_icon_x {
-                                    chev_needed = true;
-                                    break;
-                                }
                                 let left = cursor_x - icon_sz;
                                 let is_dragged_item = self
                                     .tray_drag
@@ -2249,7 +2270,9 @@ impl TopBarState {
                                         &accent_b,
                                     );
                                 }
-                                let tip = if !item.tooltip.trim().is_empty() {
+                                let tip = if item.draws_own_tip() {
+                                    String::new()
+                                } else if !item.tooltip.trim().is_empty() {
                                     item.tooltip.clone()
                                 } else {
                                     item.name.clone()
@@ -2273,10 +2296,9 @@ impl TopBarState {
                                         tooltip: tip,
                                     },
                                 });
-                                cursor_x = left - 10.5 * s;
+                                cursor_x = left - icon_gap;
                             }
 
-                            let eff_chev_w = if hidden_n > 0 { 32.0 * s } else { 18.0 * s };
                             let chev_left = cursor_x - eff_chev_w;
                             if chev_needed && chev_left > min_right_x {
                                 let cy = h * 0.5;
@@ -2291,6 +2313,8 @@ impl TopBarState {
                                     ov_gap,
                                     ov_pad,
                                 );
+                                self.tray_fits_inline =
+                                    overflow_full_w <= chev_left - 9.0 * s - min_right_x - 6.0 * s;
                                 let expand = compute_tray_expand_layout(
                                     overflow_full_w,
                                     self.tray_expand_spring.value,
@@ -2511,7 +2535,9 @@ impl TopBarState {
                                                 if expand.progress > 0.35
                                                     && left >= container_left - 2.0
                                                 {
-                                                    let tip = if !item.tooltip.trim().is_empty() {
+                                                    let tip = if item.draws_own_tip() {
+                                                        String::new()
+                                                    } else if !item.tooltip.trim().is_empty() {
                                                         item.tooltip.clone()
                                                     } else {
                                                         item.name.clone()
@@ -2667,6 +2693,13 @@ impl TopBarState {
                                         let text_w =
                                             (measured + 20.0 * s).min(cap_dip * s).min(max_text_w);
                                         if text_w >= 64.0 * s {
+                                            // The pill grows or shrinks while the texts change.
+                                            let from = self.media_text_from.min(max_text_w);
+                                            // Laid out at the wider end: a width that moves would trim the text anew each frame.
+                                            let layout_w = text_w.max(from) - 18.0 * s;
+                                            let text_w = from
+                                                + (text_w - from) * self.media_swap.text_travel();
+                                            self.media_text_w = text_w;
                                             let pill_w = text_w + controls_w;
                                             let pill_left = cursor_x - pill_w;
                                             let pill_r = D2D_RECT_F {
@@ -2728,20 +2761,30 @@ impl TopBarState {
                                             } else {
                                                 ctx.FillRoundedRectangle(&pill_rr, &pill_b);
                                             }
-                                            let lw: Vec<u16> = line.encode_utf16().collect();
-                                            ctx.DrawText(
-                                                &lw,
-                                                &font_media,
-                                                &D2D_RECT_F {
-                                                    left: pill_left + 12.0 * s,
-                                                    top: 0.0,
-                                                    right: pill_left + text_w - 6.0 * s,
-                                                    bottom: h,
-                                                },
-                                                &text_b,
-                                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                                            );
+                                            let text_left = pill_left + 12.0 * s;
+                                            // Up to the edges of the pill, so the slide does not cut the letters.
+                                            let block = D2D_RECT_F {
+                                                left: pill_left,
+                                                top: 0.0,
+                                                right: pill_left + text_w,
+                                                bottom: h,
+                                            };
+                                            self.media_swap.draw_with(&self.surface, block, s, |_, line, dx| {
+                                                let line = shorten_line(line, 28);
+                                                let lw: Vec<u16> = line.encode_utf16().collect();
+                                                ctx.DrawText(
+                                                    &lw,
+                                                    &font_media,
+                                                    &D2D_RECT_F {
+                                                        left: text_left + dx,
+                                                        right: text_left + layout_w + dx,
+                                                        ..block
+                                                    },
+                                                    &text_b,
+                                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                                );
+                                            });
 
                                             if show_controls {
                                                 let bx = pill_left + text_w + 4.5 * s;

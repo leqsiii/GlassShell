@@ -196,6 +196,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut tip_update: Option<Option<(i32, i32, String, bool)>> = None;
             let mut hide_tip_now = false;
+            let mut tray_under: Option<TrayIconKey> = None;
             let mut notch_drag_paths: Option<Vec<String>> = None;
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
@@ -382,7 +383,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                         .telemetry
                                         .tray_icons
                                         .iter()
-                                        .any(|it| !it.is_promoted && !it.is_hidden);
+                                        .any(|it| st.is_under_tray_arrow(it));
                                     if has_overflow {
                                         st.tray_expanded = true;
                                         st.tray_expand_spring.set_target(1.0);
@@ -412,6 +413,10 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                         };
                         let next_zone = hovered_zone.map(|z| (z.left, z.right));
                         let next_kind = hovered_zone.map(|z| z.kind.clone());
+                        tray_under = match &next_kind {
+                            Some(HitZoneKind::TrayIcon { key, .. }) if !modal_active => Some(*key),
+                            _ => None,
+                        };
                         let (next_pressed, next_pressed_kind) =
                             if st.pressed_armed && st.pressed_origin_bounds.is_some() {
                                 if next_zone == st.pressed_origin_bounds {
@@ -524,6 +529,18 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 let _ = start_native_file_drag(&paths);
                 return LRESULT(0);
             }
+            TOPBAR.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        if tray_under.is_some() || st.tray_hover.is_some() {
+                            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                            let (sx, sy) =
+                                current_cursor_screen_pos((lparam.0 & 0xFFFF) as i16 as i32, y_px);
+                            st.hover_tray_icon(tray_under, sx, sy);
+                        }
+                    }
+                }
+            });
             if hide_tip_now {
                 hide_tray_tooltip();
             } else if let Some(upd) = tip_update {
@@ -548,6 +565,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
+                        st.hover_tray_icon(None, 0, 0);
                         st.aim_cursor_light(None);
                         if st.surface.move_pointer(None) {
                             st.mark_animating();
@@ -623,6 +641,13 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                             st.tray_mirror.dispatch_mouse_event(
                                 key,
                                 TrayMouseEvent::LeftDoubleClick,
+                                sx,
+                                sy,
+                            );
+                            // Windows sends the second release too; this one never arms a press.
+                            st.tray_mirror.dispatch_mouse_event(
+                                key,
+                                TrayMouseEvent::LeftUp,
                                 sx,
                                 sy,
                             );

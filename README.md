@@ -216,6 +216,8 @@ English, Українська, Русский, العربية, Deutsch, Françai
 - **App volume on the Dock:** turn the wheel over an app's icon.
 - **Pointer motion blur**, one style for all dialogs, one motion for the whole shell.
 
+**1.2.1** makes tray icons behave as in the Windows taskbar, smooths the track banner, fits the Top Bar to AMD Eyefinity and NVIDIA Surround screens, and fixes the Dock and Alt+Tab with virtual desktops.
+
 Everything else is in the [changelog](CHANGELOG.md).
 
 ## Start in one minute

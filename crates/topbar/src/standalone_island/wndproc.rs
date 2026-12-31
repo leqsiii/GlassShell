@@ -163,21 +163,23 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
             LRESULT(0)
         }
         WM_APP_ISLAND_ART_READY => {
-            if let Some((key, (aw, ah, pixels))) =
-                PENDING_ART.lock().ok().and_then(|mut g| g.take())
-            {
+            if let Some((key, thumb)) = PENDING_ART.lock().ok().and_then(|mut g| g.take()) {
                 ISLAND_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             if st.visible && st.art_key == key {
-                                st.art_accent =
-                                    crate::media_banner::extract_cover_accent_bgra(aw, ah, &pixels);
-                                let cover = st
-                                    .surface
-                                    .as_ref()
-                                    .and_then(|s| s.create_icon_bitmap(aw, ah, &pixels).ok());
-                                st.swap.set_cover(&mut st.art_bitmap, cover);
-                                st.art_retry_after = None;
+                                st.art_accent = thumb.as_ref().and_then(|(aw, ah, px)| {
+                                    crate::media_banner::extract_cover_accent_bgra(*aw, *ah, px)
+                                });
+                                let cover = thumb.as_ref().and_then(|(aw, ah, px)| {
+                                    st.surface.as_ref()?.create_icon_bitmap(*aw, *ah, px).ok()
+                                });
+                                if cover.is_some() {
+                                    st.art_retry_after = None;
+                                }
+                                if cover.is_some() || st.art_bitmap.is_some() {
+                                    st.swap.set_cover(&mut st.art_bitmap, cover);
+                                }
                                 st.render();
                             }
                         }

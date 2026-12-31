@@ -1,4 +1,5 @@
 use crate::icons::{extract_icon_from_hicon, extract_icon_from_path};
+use crate::microphone::{OwnedEventHandle, OwnedRegKey};
 use crate::taskbar::find_real_explorer_tray_hwnd;
 use glass_core::logging::log_msg;
 use glass_core::LogLevel;
@@ -7,31 +8,36 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
-    REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegEnumKeyExW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET,
+    REG_NOTIFY_CHANGE_NAME, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, INFINITE, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{
-    NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NIM_SETFOCUS, NIM_SETVERSION, NIS_HIDDEN,
+    NIF_GUID, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIS_HIDDEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW, GetMessageW,
-    GetWindowThreadProcessId, IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW, SetForegroundWindow, SetTimer,
-    SetWindowPos, TranslateMessage, ASFW_ANY, CS_DBLCLKS, HMENU, HWND_BROADCAST, HWND_MESSAGE,
-    HWND_TOPMOST, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    DestroyWindow, DispatchMessageW, EnumWindows, FindWindowExW, FindWindowW, GetMessageW,
+    GetWindowThreadProcessId, IsWindow, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SendMessageTimeoutW,
+    SendNotifyMessageW, SetForegroundWindow, SetTimer, SetWindowPos, TranslateMessage, ASFW_ANY,
+    CS_DBLCLKS, EVENT_SYSTEM_FOREGROUND, HMENU, HWND_BROADCAST, HWND_MESSAGE, HWND_TOPMOST, MSG,
+    MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SMTO_ABORTIFHUNG, SMTO_NORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -40,9 +46,17 @@ const SHELL_TRAY_SIGNATURE: u32 = 0x3475_3423;
 const SH_TRAY_NOTIFYICON: usize = 1;
 const SH_TRAY_GETRECT: usize = 3;
 const NIN_SELECT: u32 = WM_USER;
+const NIN_POPUPOPEN: u32 = WM_USER + 6;
+const NIN_POPUPCLOSE: u32 = WM_USER + 7;
 const TIMER_TRAY_MAINT_ID: usize = 71;
 const TIMER_BROADCAST_RETRY_ID: usize = 72;
 const TIMER_BROADCAST_RETRY2_ID: usize = 73;
+const TIMER_PLACE_CHECK_ID: usize = 74;
+/// Explorer raises its own taskbar a moment after the active window changes, not at once.
+const PLACE_CHECK_MS: u32 = 25;
+const PLACE_CHECKS: u32 = 20;
+/// All apps are asked to add their icons again at most this often.
+const ASK_ALL_EVERY: Duration = Duration::from_secs(60);
 const WM_APP_TRAY_SYNC_TIMER: u32 = WM_APP + 1;
 /// Hard upper bound on tracked tray icons and icon rects to keep memory & pruning O(1).
 pub const MAX_TRAY_ICONS: usize = 128;
@@ -119,6 +133,10 @@ pub enum TrayMouseEvent {
     RightUp,
     MiddleDown,
     MiddleUp,
+    Move,
+    /// The pointer came to the icon or left it: apps with a tooltip of their own show and hide it.
+    HoverStart,
+    HoverEnd,
 }
 
 #[derive(Debug, Clone)]
@@ -134,6 +152,10 @@ pub struct TrayAppIcon {
     pub pid: u32,
     pub is_promoted: bool,
     pub is_hidden: bool,
+    /// The app sent `NIM_ADD`, the only message that always tells where clicks go.
+    pub is_registered: bool,
+    /// `NIF_SHOWTIP`: the app wants the usual tooltip, although it knows version 4.
+    pub shows_standard_tip: bool,
     pub icon_revision: u64,
     pub icon_rgba: Option<Arc<(u32, u32, Vec<u8>)>>,
 }
@@ -151,12 +173,21 @@ impl PartialEq for TrayAppIcon {
             && self.pid == other.pid
             && self.is_promoted == other.is_promoted
             && self.is_hidden == other.is_hidden
+            && self.is_registered == other.is_registered
+            && self.shows_standard_tip == other.shows_standard_tip
             && self.icon_revision == other.icon_revision
             && self.icon_rgba.is_some() == other.icon_rgba.is_some()
     }
 }
 
 impl Eq for TrayAppIcon {}
+
+impl TrayAppIcon {
+    /// As in Windows: a version 4 icon without `NIF_SHOWTIP` draws its own tooltip.
+    pub fn draws_own_tip(&self) -> bool {
+        self.version >= 4 && !self.shows_standard_tip
+    }
+}
 
 struct PromotedSettings {
     by_guid: HashMap<String, bool>,
@@ -206,6 +237,23 @@ impl TraySharedState {
             }
         }
         false
+    }
+
+    /// Decides again which icons stand in the bar, and redraws it if that changed anything.
+    fn resolve_all_promoted(&mut self) {
+        let resolved: Vec<bool> = self
+            .icons
+            .iter()
+            .map(|it| self.resolve_promoted(&it.stable_id, it.guid, &it.exe_path))
+            .collect();
+        let mut changed = false;
+        for (it, promoted) in self.icons.iter_mut().zip(resolved) {
+            changed |= it.is_promoted != promoted;
+            it.is_promoted = promoted;
+        }
+        if changed {
+            self.notify_ui();
+        }
     }
 
     fn find_icon_index(&self, key: TrayIconKey, guid: Option<[u8; 16]>) -> Option<usize> {
@@ -342,15 +390,7 @@ impl SystemTrayMirror {
     pub fn set_pin_overrides(&self, overrides: HashMap<String, bool>) {
         if let Ok(mut g) = self.shared.lock() {
             g.pin_overrides = overrides;
-            let resolved: Vec<bool> = g
-                .icons
-                .iter()
-                .map(|it| g.resolve_promoted(&it.stable_id, it.guid, &it.exe_path))
-                .collect();
-            for (it, p) in g.icons.iter_mut().zip(resolved) {
-                it.is_promoted = p;
-            }
-            g.notify_ui();
+            g.resolve_all_promoted();
         }
     }
 
@@ -404,13 +444,18 @@ impl SystemTrayMirror {
                     it.callback_message,
                     it.version,
                     it.pid,
+                    it.draws_own_tip(),
                 )
             })
         };
-        let Some((hwnd_raw, uid, cb_msg, version, pid)) = target else {
+        let Some((hwnd_raw, uid, cb_msg, version, pid, own_tip)) = target else {
             return;
         };
-        if hwnd_raw == 0 {
+        let hover = matches!(
+            event,
+            TrayMouseEvent::Move | TrayMouseEvent::HoverStart | TrayMouseEvent::HoverEnd
+        );
+        if hwnd_raw == 0 || (hover && cb_msg == 0) {
             return;
         }
         let hwnd = HWND(hwnd_raw as *mut _);
@@ -430,7 +475,9 @@ impl SystemTrayMirror {
                 return;
             }
             // Grant foreground activation permission so the app can raise its window or TrackPopupMenu.
-            let _ = AllowSetForegroundWindow(if pid != 0 { pid } else { ASFW_ANY });
+            if !hover {
+                let _ = AllowSetForegroundWindow(if pid != 0 { pid } else { ASFW_ANY });
+            }
             // On right-click release, activate the tray owner window just like Explorer does, so
             // TrackPopupMenu appears cleanly on top and auto-dismisses when clicking elsewhere.
             if matches!(event, TrayMouseEvent::RightUp) {
@@ -439,7 +486,10 @@ impl SystemTrayMirror {
 
             let post_event = |msg_id: u32| {
                 let (wp, lp) = pack_tray_callback_params(uid, version, msg_id, screen_x, screen_y);
-                if let Err(e) = PostMessageW(hwnd, cb_msg, WPARAM(wp), LPARAM(lp)) {
+                let sent = PostMessageW(hwnd, cb_msg, WPARAM(wp), LPARAM(lp));
+                // An app that runs as administrator may refuse them: a line per mouse move would
+                // fill the log.
+                if let Some(e) = sent.err().filter(|_| !hover) {
                     log_msg(
                         LogLevel::Warn,
                         "tray",
@@ -452,7 +502,7 @@ impl SystemTrayMirror {
                 TrayMouseEvent::LeftDown => post_event(WM_LBUTTONDOWN),
                 TrayMouseEvent::LeftUp => {
                     post_event(WM_LBUTTONUP);
-                    if version >= 4 {
+                    if version >= 3 {
                         post_event(NIN_SELECT);
                     }
                 }
@@ -466,6 +516,10 @@ impl SystemTrayMirror {
                 }
                 TrayMouseEvent::MiddleDown => post_event(WM_MBUTTONDOWN),
                 TrayMouseEvent::MiddleUp => post_event(WM_MBUTTONUP),
+                TrayMouseEvent::Move => post_event(WM_MOUSEMOVE),
+                TrayMouseEvent::HoverStart if own_tip => post_event(NIN_POPUPOPEN),
+                TrayMouseEvent::HoverEnd if own_tip => post_event(NIN_POPUPCLOSE),
+                TrayMouseEvent::HoverStart | TrayMouseEvent::HoverEnd => {}
             }
         }
     }
@@ -929,6 +983,82 @@ fn read_win11_promoted_settings() -> PromotedSettings {
     }
 }
 
+/// Tells when Windows changed its list of tray icons, so an icon that the user turns on in the
+/// Windows settings moves into the bar without a restart. Costs nothing between changes.
+struct PromotedWatch {
+    key: OwnedRegKey,
+    changed: OwnedEventHandle,
+}
+
+impl PromotedWatch {
+    fn start() -> Option<Self> {
+        let mut key = HKEY::default();
+        // Windows 10 has no such key.
+        unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Control Panel\\NotifyIconSettings"),
+                0,
+                KEY_NOTIFY,
+                &mut key,
+            )
+        }
+        .ok()
+        .ok()?;
+        let watch = Self {
+            key: OwnedRegKey(key),
+            changed: OwnedEventHandle::create(false)?,
+        };
+        watch.arm();
+        Some(watch)
+    }
+
+    fn arm(&self) {
+        // SAFETY: both handles are owned by `self` and stay open as long as it does.
+        let res = unsafe {
+            RegNotifyChangeKeyValue(
+                self.key.0,
+                true,
+                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                self.changed.raw(),
+                true,
+            )
+        };
+        if res.is_err() {
+            log_msg(
+                LogLevel::Warn,
+                "tray",
+                &format!("cannot follow the tray icon settings of Windows: {res:?}"),
+            );
+        }
+    }
+
+    /// Sleeps until this thread has a message. Handles changes of the Windows list meanwhile.
+    /// `false` if waiting is not possible.
+    fn wait_for_message(&self, shared: &Mutex<TraySharedState>) -> bool {
+        loop {
+            let woke = unsafe {
+                MsgWaitForMultipleObjectsEx(
+                    Some(&[self.changed.raw()]),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
+            };
+            if woke != WAIT_OBJECT_0 {
+                return woke.0 == WAIT_OBJECT_0.0 + 1;
+            }
+            // Armed again first, so nothing between here and the read is lost.
+            self.arm();
+            let promoted = read_win11_promoted_settings();
+            if let Ok(mut g) = shared.lock() {
+                g.win11_promoted = promoted;
+                g.resolve_all_promoted();
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Dedicated Win32 `Shell_TrayWnd` Host Thread
 // ---------------------------------------------------------------------------
@@ -938,6 +1068,173 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     static HOST_MAINT_TIMER_STATE: std::cell::Cell<(bool, u32)> =
         const { std::cell::Cell::new((false, 0)) };
+    static HOST_PLACE: std::cell::RefCell<PlaceWatch> =
+        const { std::cell::RefCell::new(PlaceWatch { active_pid: 0, suspects: Vec::new(), checks_left: 0, ask_all: false, asked_all_at: None }) };
+}
+
+/// `Shell_NotifyIconW` talks to the topmost `Shell_TrayWnd`. While Explorer's one is on top, the
+/// icon of an app that hides itself into the tray goes to Explorer only (RivaTuner sends it once).
+struct PlaceWatch {
+    active_pid: u32,
+    /// Apps that were or became active since Explorer could have taken the place.
+    suspects: Vec<u32>,
+    checks_left: u32,
+    /// Explorer was found on top between two maintenance ticks: nobody knows whose icon it took.
+    ask_all: bool,
+    asked_all_at: Option<Instant>,
+}
+
+impl PlaceWatch {
+    /// `true` when all apps are to be asked now.
+    fn maintain(&mut self, displaced: bool, now: Instant) -> bool {
+        self.ask_all |= displaced;
+        let waits = self
+            .asked_all_at
+            .is_some_and(|at| now.duration_since(at) < ASK_ALL_EVERY);
+        if !self.ask_all || waits {
+            return false;
+        }
+        self.ask_all = false;
+        self.asked_all_at = Some(now);
+        true
+    }
+
+    fn active_changed(&mut self, pid: u32) {
+        for p in [std::mem::replace(&mut self.active_pid, pid), pid] {
+            if p != 0 && !self.suspects.contains(&p) {
+                self.suspects.push(p);
+            }
+        }
+        self.checks_left = PLACE_CHECKS;
+    }
+
+    /// `false` after the last check.
+    fn check_done(&mut self) -> bool {
+        self.checks_left = self.checks_left.saturating_sub(1);
+        if self.checks_left == 0 {
+            self.suspects.clear();
+        }
+        self.checks_left > 0
+    }
+}
+
+struct PlaceHook(HWINEVENTHOOK);
+
+impl PlaceHook {
+    fn install() -> Option<Self> {
+        // SAFETY: the callback has the required signature; this thread has a message loop.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(on_active_window_changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if hook.is_invalid() {
+            log_msg(
+                LogLevel::Warn,
+                "tray",
+                "no foreground hook: an icon added while Explorer is on top may be missed",
+            );
+            return None;
+        }
+        Some(Self(hook))
+    }
+}
+
+impl Drop for PlaceHook {
+    fn drop(&mut self) {
+        // SAFETY: installed by this thread, removed once.
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+unsafe extern "system" fn on_active_window_changed(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // The state is only a list of process ids: a panic cannot leave it broken.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let host = HWND(TRAY_HOST_HWND.load(Ordering::Acquire) as *mut _);
+        if host.0.is_null() || tray_maint_paused() {
+            return;
+        }
+        let mut pid = 0u32;
+        // SAFETY: plain queries and a timer on this thread's own window.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            HOST_PLACE.with(|p| p.borrow_mut().active_changed(pid));
+            if SetTimer(host, TIMER_PLACE_CHECK_ID, PLACE_CHECK_MS, None) == 0 {
+                log_msg(LogLevel::Warn, "tray", "no timer to check the tray's place");
+            }
+        }
+        keep_tray_place(host);
+    }));
+}
+
+/// Takes the topmost place back from Explorer, and asks the apps whose icons may have gone there
+/// to add them again.
+fn keep_tray_place(host: HWND) {
+    if !ensure_host_z_order(host) {
+        return;
+    }
+    let suspects = HOST_PLACE.with(|p| p.borrow().suspects.clone());
+    ask_apps_to_register_again(|pid| suspects.contains(&pid));
+}
+
+/// As `broadcast_taskbar_created`, for the windows of the chosen processes. Never for ours, which
+/// would hide the taskbar anew, nor for Explorer.
+fn ask_apps_to_register_again(chosen: impl Fn(u32) -> bool) {
+    let known = HOST_SHARED.with(|c| {
+        let shared = c.try_borrow().ok().and_then(|g| g.clone())?;
+        let g = shared.lock().ok()?;
+        Some((g.wm_taskbar_created, g.explorer_tray_hwnd))
+    });
+    let Some((wm_tc, explorer)) = known.filter(|k| k.0 != 0) else {
+        return;
+    };
+    unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: `list` is the vector below, alive for the whole enumeration. Push cannot unwind
+        // except when memory is out, which aborts.
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(hwnd) };
+        true.into()
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: see `collect`; the rest are queries and posts to windows that may be gone by now.
+    unsafe {
+        if let Err(e) = EnumWindows(Some(collect), LPARAM(&mut windows as *mut _ as isize)) {
+            log_msg(
+                LogLevel::Warn,
+                "tray",
+                &format!("could not list windows: {e}"),
+            );
+        }
+        let mut explorer_pid = 0u32;
+        GetWindowThreadProcessId(HWND(explorer as *mut _), Some(&mut explorer_pid));
+        let own_pid = std::process::id();
+        let mut hwnd = HWND::default();
+        while let Ok(next) = FindWindowExW(HWND_MESSAGE, hwnd, PCWSTR::null(), PCWSTR::null()) {
+            windows.push(next);
+            hwnd = next;
+        }
+        for hwnd in windows {
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner != own_pid && owner != explorer_pid && chosen(owner) {
+                // Most windows are not a tray icon's, so a refusal means nothing.
+                let _ = PostMessageW(hwnd, wm_tc, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
 }
 
 unsafe fn sync_tray_maint_timer(hwnd: HWND) {
@@ -1026,10 +1323,12 @@ fn is_filtered_system_tray_icon(guid: Option<[u8; 16]>, exe_path: &str, tooltip:
                     | "{7820ae74-23e3-4229-82c1-e41cb67d5b9c}" // Network
                     | "{7820ae75-23e3-4229-82c1-e41cb67d5b9c}" // Power / Battery
                     | "{7820ae76-23e3-4229-82c1-e41cb67d5b9c}" // Action Center
-                    | "{7820ae78-23e3-4229-82c1-e41cb67d5b9c}" // Shell Tray Host
             ) {
                 return true;
             }
+            // Everything else that names itself has no copy in the bar, such as Safely Remove
+            // Hardware ({7820ae78-...}), whose tooltip is in the language of Windows.
+            return false;
         }
     }
 
@@ -1090,8 +1389,9 @@ fn ask_to_register_again(hwnd: HWND, wm_taskbar_created: u32) {
     }
 }
 
-/// Returns what `Shell_NotifyIconW` must report to the caller. Like Explorer, a `NIM_MODIFY` for an
-/// icon we never saw fails, so the app adds it again with its callback message and version.
+/// Returns what `Shell_NotifyIconW` must report to the caller. Like Explorer, a `NIM_MODIFY` fails
+/// until the app has added the icon: only then does it add it again, with its callback message and
+/// version. Windows Security never tells where its clicks go if a single early modify succeeds.
 fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
     let my_pid = std::process::id();
     let mut pid = 0u32;
@@ -1104,7 +1404,7 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
         return true;
     }
 
-    let key = TrayIconKey {
+    let mut key = TrayIconKey {
         hwnd: pkt.hwnd,
         uid: pkt.uid,
     };
@@ -1150,9 +1450,12 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
             m if m == NIM_SETFOCUS.0 => false,
             m if m == NIM_ADD.0 || m == NIM_MODIFY.0 => {
                 if pkt.hwnd == 0 {
-                    return true;
+                    // The GUID alone names an icon too.
+                    let known = guid_opt.and_then(|_| g.find_icon_index(key, guid_opt));
+                    let Some(pos) = known else { return true };
+                    key = g.icons[pos].key;
                 }
-                let alive = unsafe { IsWindow(HWND(pkt.hwnd as *mut _)).as_bool() };
+                let alive = unsafe { IsWindow(HWND(key.hwnd as *mut _)).as_bool() };
                 if !alive {
                     return true;
                 }
@@ -1165,7 +1468,11 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
                         bumped_rev = Some(g.next_revision);
                     }
                     let icon = &mut g.icons[pos];
-                    if icon.key != key {
+                    icon.is_registered |= m == NIM_ADD.0;
+                    let registered = icon.is_registered;
+                    let mut new_id = false;
+                    // With a GUID the uid of an update means nothing: the app may leave it at 0.
+                    if m == NIM_ADD.0 && icon.key != key {
                         icon.key = key;
                         changed = true;
                     }
@@ -1177,11 +1484,15 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
                             icon.guid = Some(gd);
                             icon.stable_id =
                                 build_stable_id(icon.guid, &icon.exe_path, icon.key.uid);
+                            new_id = true;
                             changed = true;
                         }
                     }
                     if (pkt.flags & NIF_MESSAGE.0) != 0 && pkt.callback_message != 0 {
                         icon.callback_message = pkt.callback_message;
+                    }
+                    if (pkt.flags & NIF_TIP.0) != 0 {
+                        icon.shows_standard_tip = (pkt.flags & NIF_SHOWTIP.0) != 0;
                     }
                     if (pkt.flags & NIF_TIP.0) != 0 && icon.tooltip != pkt.tooltip {
                         icon.tooltip = pkt.tooltip.clone();
@@ -1208,10 +1519,13 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
                         g.notify_ui();
                         return true;
                     }
+                    if new_id {
+                        g.resolve_all_promoted();
+                    }
                     if changed {
                         g.notify_ui();
                     }
-                    false
+                    return registered;
                 } else {
                     true
                 }
@@ -1263,6 +1577,10 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
             None
         };
         let icon = &mut g.icons[pos];
+        icon.is_registered |= !unknown_modify;
+        if (pkt.flags & NIF_MESSAGE.0) != 0 && pkt.callback_message != 0 {
+            icon.callback_message = pkt.callback_message;
+        }
         if !tooltip.is_empty() && icon.tooltip != tooltip {
             icon.tooltip = tooltip;
             icon.name = name;
@@ -1319,6 +1637,8 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
         pid,
         is_promoted,
         is_hidden,
+        is_registered: !unknown_modify,
+        shows_standard_tip: (pkt.flags & NIF_SHOWTIP.0) != 0,
         icon_revision: rev,
         icon_rgba,
     });
@@ -1346,11 +1666,13 @@ fn handle_get_rect_packet(pkt: ParsedGetRectPacket) -> Option<LRESULT> {
     })
 }
 
-fn ensure_host_z_order(host_hwnd: HWND) {
+/// `true` if Explorer's taskbar was on top and the place had to be taken back.
+fn ensure_host_z_order(host_hwnd: HWND) -> bool {
     unsafe {
         let current_first = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default();
-        if current_first != host_hwnd {
-            let _ = SetWindowPos(
+        let displaced = current_first != host_hwnd;
+        if displaced {
+            if let Err(e) = SetWindowPos(
                 host_hwnd,
                 HWND_TOPMOST,
                 0,
@@ -1358,8 +1680,15 @@ fn ensure_host_z_order(host_hwnd: HWND) {
                 0,
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            ) {
+                log_msg(
+                    LogLevel::Warn,
+                    "tray",
+                    &format!("could not take the tray's place back: {e}"),
+                );
+            }
         }
+        displaced
     }
 }
 
@@ -1441,6 +1770,11 @@ unsafe fn tray_host_wnd_proc_inner(
                 });
                 broadcast_taskbar_created(wm_tc);
                 crate::taskbar::enforce_taskbar_hidden();
+            } else if wparam.0 == TIMER_PLACE_CHECK_ID {
+                keep_tray_place(hwnd);
+                if !HOST_PLACE.with(|p| p.borrow_mut().check_done()) {
+                    let _ = KillTimer(hwnd, TIMER_PLACE_CHECK_ID);
+                }
             } else if wparam.0 == TIMER_TRAY_MAINT_ID {
                 if tray_maint_paused() {
                     sync_tray_maint_timer(hwnd);
@@ -1452,7 +1786,10 @@ unsafe fn tray_host_wnd_proc_inner(
                     let _ = SetTimer(hwnd, TIMER_TRAY_MAINT_ID, desired, None);
                     HOST_MAINT_TIMER_STATE.with(|s| s.set((true, desired)));
                 }
-                ensure_host_z_order(hwnd);
+                let displaced = ensure_host_z_order(hwnd);
+                if HOST_PLACE.with(|p| p.borrow_mut().maintain(displaced, Instant::now())) {
+                    ask_apps_to_register_again(|_| true);
+                }
                 HOST_SHARED.with(|c| {
                     if let Some(shared) = c.try_borrow().ok().and_then(|g| g.clone()) {
                         if let Ok(mut g) = shared.lock() {
@@ -1637,8 +1974,28 @@ fn run_tray_host_thread(
         HOST_MAINT_TIMER_STATE.with(|s| s.set((false, 0)));
         sync_tray_maint_timer(hwnd);
 
+        let _place_hook = PlaceHook::install();
+        let mut watch = PromotedWatch::start();
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+        loop {
+            if watch.as_ref().is_some_and(|w| !w.wait_for_message(&shared)) {
+                log_msg(
+                    LogLevel::Warn,
+                    "tray",
+                    "waiting for the tray icon settings of Windows failed; they apply after a restart",
+                );
+                watch = None;
+            }
+            if watch.is_none() {
+                if GetMessageW(&mut msg, HWND::default(), 0, 0).0 <= 0 {
+                    break;
+                }
+            } else if !PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                // Only a sent message, and the peek has already delivered it.
+                continue;
+            } else if msg.message == WM_QUIT {
+                break;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -1659,6 +2016,36 @@ fn run_tray_host_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_that_hides_into_the_tray_is_asked_again_until_the_checks_end() {
+        let mut place = PlaceWatch {
+            active_pid: 7,
+            suspects: Vec::new(),
+            checks_left: 0,
+            ask_all: false,
+            asked_all_at: None,
+        };
+        place.active_changed(9);
+        place.active_changed(9);
+        assert_eq!(place.suspects, [7, 9]);
+        for _ in 1..PLACE_CHECKS {
+            assert!(place.check_done());
+        }
+        assert!(!place.check_done());
+        assert!(place.suspects.is_empty());
+        // The app that is active now is the next one that can hide.
+        place.active_changed(3);
+        assert_eq!(place.suspects, [9, 3]);
+
+        // Taken without a change of the active window: all are asked, once a minute at most.
+        let start = Instant::now();
+        assert!(!place.maintain(false, start));
+        assert!(place.maintain(true, start));
+        assert!(!place.maintain(true, start + Duration::from_secs(30)));
+        assert!(place.maintain(false, start + ASK_ALL_EVERY));
+        assert!(!place.maintain(false, start + ASK_ALL_EVERY * 3));
+    }
 
     #[test]
     fn modify_of_an_unknown_icon_fails_so_the_app_adds_it_again() {
@@ -1695,8 +2082,21 @@ mod tests {
             guid: None,
         };
         assert!(!handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
-        assert!(handle_notify_icon_packet(pkt(NIM_ADD.0)));
+        // Still not added: Windows Security adds its icon only after a refusal.
+        assert!(!handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
+        let add = ParsedShellTrayPacket {
+            flags: NIF_MESSAGE.0,
+            callback_message: 0x460,
+            ..pkt(NIM_ADD.0)
+        };
+        assert!(handle_notify_icon_packet(add));
         assert!(handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
+        HOST_SHARED.with(|c| {
+            let shared = c.borrow().clone().expect("set above");
+            let icons = shared.lock().expect("not poisoned").icons.clone();
+            assert_eq!(icons.len(), 1);
+            assert_eq!(icons[0].callback_message, 0x460);
+        });
         // The volume icon of Windows is not mirrored: refusing it would start an endless loop.
         let volume = ParsedShellTrayPacket {
             uid: 8,
@@ -2021,6 +2421,13 @@ mod tests {
             None,
             r"C:\Windows\explorer.exe",
             "Safely Remove Hardware and Eject Media"
+        ));
+        let mut eject_guid = vol_guid;
+        eject_guid[0] = 0x78;
+        assert!(!is_filtered_system_tray_icon(
+            Some(eject_guid),
+            r"C:\Windows\explorer.exe",
+            "Безпечне видалення пристроїв"
         ));
         assert!(!is_filtered_system_tray_icon(
             None,

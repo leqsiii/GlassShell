@@ -1399,7 +1399,12 @@ pub(super) fn render_island(
     ];
     let mut g = InsetGroup::begin(p, *y, th * rows.len() as f32);
     for (id, on, action) in rows {
-        group_toggle_row(&mut g, p, y, id, lang.t(id), "", on, action, controls);
+        let desc = match id {
+            "island.show_shelf" => lang.t("island.show_shelf_desc"),
+            "island.show_layout" => lang.t("island.show_layout_desc"),
+            _ => "",
+        };
+        group_toggle_row(&mut g, p, y, id, lang.t(id), desc, on, action, controls);
     }
     g.end(p, y);
 }

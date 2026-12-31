@@ -4,6 +4,12 @@ All notable changes to GlassShell are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-31
+
+### Fixed
+- **Dock that follows the pointer to another screen:** it no longer freezes the shell or makes windows flicker. A pinned Dock took its reserved space along, so every move resized the maximized windows of both screens and waited for Explorer. With several screens it now reserves no space: a window can cover it, and the bottom edge brings it back. A Dock that stays on one screen works as before.
+- **Reset button of a Settings section:** its tooltip shows in full. Before, the first card of the page covered the lower half of it.
+
 ## [1.2.1] - 2026-12-31
 
 ### Added

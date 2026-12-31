@@ -216,7 +216,7 @@ impl DockHostState {
             let _ = KillTimer(self.dock_hwnd, TIMER_DRAG_ACTIVATE_ID);
         }
         self.mark_animating();
-        if self.model.config.dock.auto_hide || self.model.config.dock.auto_hide_maximized {
+        if dock_hides(&self.model.config.dock) {
             let delay = self.model.config.dock.auto_hide_delay_ms.clamp(80, 1500);
             unsafe {
                 let _ = SetTimer(self.dock_hwnd, TIMER_AUTOHIDE_ID, delay, None);
@@ -263,7 +263,7 @@ impl DockHostState {
                 self.model.trigger_bounce(idx);
                 self.mark_animating();
                 open_paths_with_app(&app_exe, &paths);
-                if self.model.config.dock.auto_hide || self.model.config.dock.auto_hide_maximized {
+                if dock_hides(&self.model.config.dock) {
                     let delay = self.model.config.dock.auto_hide_delay_ms.clamp(120, 1500);
                     unsafe {
                         let _ = SetTimer(self.dock_hwnd, TIMER_AUTOHIDE_ID, delay, None);
@@ -335,7 +335,7 @@ impl DockHostState {
             }
         }
 
-        if self.model.config.dock.auto_hide || self.model.config.dock.auto_hide_maximized {
+        if dock_hides(&self.model.config.dock) {
             let delay = self.model.config.dock.auto_hide_delay_ms.clamp(120, 1500);
             unsafe {
                 let _ = SetTimer(self.dock_hwnd, TIMER_AUTOHIDE_ID, delay, None);

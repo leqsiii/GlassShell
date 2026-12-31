@@ -75,6 +75,7 @@ impl DockHostState {
                 && enumerate_monitors().len() != self.follow_sensors.len() + 1
             {
                 self.sync_follow_sensors();
+                self.sync_bottom_appbar();
             }
             return false;
         }
@@ -290,12 +291,19 @@ impl DockHostState {
         if glass_win_shell::is_monitor_in_fullscreen_game(mon.rect) {
             return;
         }
+        let started = Instant::now();
         FOLLOWED_MONITOR.set(mon.hmonitor);
         self.recompute_display_metrics(true);
         self.edge_revealed = true;
         self.evaluate_auto_hide();
         self.sync_watchdog_timer();
         self.mark_animating();
+        let ms = started.elapsed().as_millis();
+        log_msg(
+            LogLevel::Info,
+            "dock",
+            &format!("Moved to another screen in {ms} ms"),
+        );
     }
 
     /// Keeps `dock_hwnd` at a FIXED full expanded height so hovering/unhovering NEVER resizes

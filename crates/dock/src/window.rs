@@ -115,9 +115,22 @@ pub(crate) const fn compute_dock_watchdog_interval_ms(
     }
 }
 
+/// The Dock goes from screen to screen with the pointer.
+///
+/// Such a Dock reserves no space and lets windows cover it. Otherwise every move would resize the
+/// maximized windows of two screens and wait for Explorer.
+fn dock_roams(cfg: &DockConfig) -> bool {
+    cfg.monitor_mode == DockMonitorMode::Follow && SEVERAL_SCREENS.get()
+}
+
+/// The Dock can leave the screen, always or under windows.
+fn dock_hides(cfg: &DockConfig) -> bool {
+    cfg.auto_hide || cfg.auto_hide_maximized || dock_roams(cfg)
+}
+
 /// Whether the Dock is on the screen. `held`: the pointer, a drag, a menu or a preview keeps it.
 fn dock_should_show(cfg: &DockConfig, desktop_free: bool, covered: bool, held: bool) -> bool {
-    let hides = cfg.auto_hide || (cfg.auto_hide_maximized && covered);
+    let hides = cfg.auto_hide || ((cfg.auto_hide_maximized || dock_roams(cfg)) && covered);
     !hides || held || (cfg.always_show_on_desktop && desktop_free && !covered)
 }
 
@@ -651,6 +664,7 @@ impl DockDragState {
 
 fn resolve_dock_monitor(cfg: &DockConfig) -> MonitorDescriptor {
     let monitors = enumerate_monitors();
+    SEVERAL_SCREENS.set(monitors.len() > 1);
     if monitors.is_empty() {
         let b = glass_gfx::monitor_from_cursor();
         return MonitorDescriptor {
@@ -680,6 +694,8 @@ thread_local! {
 thread_local! {
     /// The screen the Dock last followed the pointer to.
     static FOLLOWED_MONITOR: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// More than one screen is connected, as of the last look at them.
+    static SEVERAL_SCREENS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The screen the Dock is on now.
@@ -691,7 +707,7 @@ pub fn dock_monitor_rect(cfg: &DockConfig) -> RECT {
 /// In auto-hide or smart-hide-on-overlap modes it stays disabled so maximized windows use the full
 /// screen and never flicker/relayout on hover.
 pub fn should_dock_reserve_work_area(cfg: &DockConfig) -> bool {
-    cfg.enabled && cfg.reserve_work_area && !cfg.auto_hide && !cfg.auto_hide_maximized
+    cfg.enabled && cfg.reserve_work_area && !dock_hides(cfg)
 }
 
 struct DockHostState {
@@ -1445,8 +1461,7 @@ fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
         let confirm_dest = host.model.config.general.confirm_destructive_actions;
         let lang = glass_win_shell::detect_os_lang(&host.model.config.general.language);
         let theme_now = host.effective_theme();
-        let auto_arm = (host.model.config.dock.auto_hide
-            || host.model.config.dock.auto_hide_maximized)
+        let auto_arm = dock_hides(&host.model.config.dock)
             .then(|| host.model.config.dock.auto_hide_delay_ms.clamp(50, 1500));
         let dock_hwnd = host.dock_hwnd;
         Some((confirm_dest, lang, theme_now, auto_arm, dock_hwnd))
@@ -2029,10 +2044,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                                 host.sync_watchdog_timer();
                                 host.sync_overlay_bounds(true);
                                 host.evaluate_auto_hide();
-                                if (host.model.config.dock.auto_hide
-                                    || host.model.config.dock.auto_hide_maximized)
-                                    && !host.menu_open
-                                {
+                                if dock_hides(&host.model.config.dock) && !host.menu_open {
                                     let watch_ms =
                                         host.model.config.dock.auto_hide_delay_ms.clamp(120, 400);
                                     let _ = SetTimer(hwnd, TIMER_AUTOHIDE_ID, watch_ms, None);
@@ -2059,10 +2071,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                                 p.set_hovered_icon_rect(None);
                                 p.schedule_hide_if_left();
                             }
-                            if (host.model.config.dock.auto_hide
-                                || host.model.config.dock.auto_hide_maximized)
-                                && !host.menu_open
-                            {
+                            if dock_hides(&host.model.config.dock) && !host.menu_open {
                                 let delay =
                                     host.model.config.dock.auto_hide_delay_ms.clamp(50, 1500);
                                 let _ = SetTimer(hwnd, TIMER_AUTOHIDE_ID, delay, None);
@@ -2090,10 +2099,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             p.set_hovered_icon_rect(None);
                             p.schedule_hide_if_left();
                         }
-                        if (host.model.config.dock.auto_hide
-                            || host.model.config.dock.auto_hide_maximized)
-                            && !host.menu_open
-                        {
+                        if dock_hides(&host.model.config.dock) && !host.menu_open {
                             let delay = host.model.config.dock.auto_hide_delay_ms.clamp(50, 1500);
                             let _ = SetTimer(hwnd, TIMER_AUTOHIDE_ID, delay, None);
                         }
@@ -2108,8 +2114,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 HOST.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(host) = guard.as_mut() {
-                            let auto_cfg = host.model.config.dock.auto_hide
-                                || host.model.config.dock.auto_hide_maximized;
+                            let auto_cfg = dock_hides(&host.model.config.dock);
                             if !auto_cfg
                                 || host.dock_slid_hidden
                                 || host.menu_open
@@ -2226,10 +2231,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                                 let _ = dismiss_active_modal();
                             }
                             host.cancel_reorder_drag(true);
-                            if (host.model.config.dock.auto_hide
-                                || host.model.config.dock.auto_hide_maximized)
-                                && !host.menu_open
-                            {
+                            if dock_hides(&host.model.config.dock) && !host.menu_open {
                                 let delay =
                                     host.model.config.dock.auto_hide_delay_ms.clamp(80, 1500);
                                 let _ = SetTimer(hwnd, TIMER_AUTOHIDE_ID, delay, None);
@@ -2275,10 +2277,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                                 _ => {}
                             }
                         }
-                        if (host.model.config.dock.auto_hide
-                            || host.model.config.dock.auto_hide_maximized)
-                            && !host.menu_open
-                        {
+                        if dock_hides(&host.model.config.dock) && !host.menu_open {
                             let delay = host.model.config.dock.auto_hide_delay_ms.clamp(80, 1500);
                             let _ = SetTimer(hwnd, TIMER_AUTOHIDE_ID, delay, None);
                         }
@@ -3440,6 +3439,34 @@ mod tests {
         assert!(!show(false, true, true, false, true, false));
         // Always on the screen.
         assert!(show(false, false, false, false, true, false));
+    }
+
+    #[test]
+    fn a_dock_that_changes_screens_never_resizes_windows() {
+        let cfg = DockConfig {
+            auto_hide: false,
+            auto_hide_maximized: false,
+            reserve_work_area: true,
+            monitor_mode: DockMonitorMode::Follow,
+            ..DockConfig::default()
+        };
+        // One screen: pinned, as chosen.
+        SEVERAL_SCREENS.set(false);
+        assert!(should_dock_reserve_work_area(&cfg));
+        assert!(dock_should_show(&cfg, false, true, false));
+        // Several: windows go over it, and the edge brings it back.
+        SEVERAL_SCREENS.set(true);
+        assert!(!should_dock_reserve_work_area(&cfg));
+        assert!(!dock_should_show(&cfg, false, true, false));
+        assert!(dock_should_show(&cfg, false, true, true));
+        assert!(dock_should_show(&cfg, false, false, false));
+        // A Dock that stays on its screen is not affected.
+        let fixed = DockConfig {
+            monitor_mode: DockMonitorMode::Primary,
+            ..cfg
+        };
+        assert!(should_dock_reserve_work_area(&fixed));
+        SEVERAL_SCREENS.set(false);
     }
 
     #[test]

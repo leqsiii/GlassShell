@@ -4,6 +4,9 @@ use super::*;
 
 impl TopBarState {
     pub(super) fn mark_animating(&mut self) {
+        if self.shell_suspended {
+            return;
+        }
         if !self.animating {
             self.last_frame = Instant::now();
         }
@@ -92,7 +95,7 @@ impl TopBarState {
     }
 
     pub(super) fn sync_window_slide_pos(&mut self) {
-        if !self.config.topbar.enabled {
+        if !self.config.topbar.enabled || self.shell_suspended {
             return;
         }
         let y_px = dip_to_px(self.slide_y.value, self.dpi);
@@ -186,6 +189,7 @@ impl TopBarState {
             && !self.bar_window_hidden
             && !self.is_fullscreen_hidden
             && !self.suspended
+            && !self.shell_suspended
             && !glass_gfx::global_motion().reduced_motion
             && playing;
         if want != self.last_audio_viz_on {
@@ -347,6 +351,10 @@ impl TopBarState {
     }
 
     pub(super) fn step_animation_frame(&mut self) {
+        if self.shell_suspended {
+            self.animating = false;
+            return;
+        }
         if !self.config.topbar.enabled {
             self.animating = false;
             return;
@@ -549,6 +557,7 @@ impl TopBarState {
             && self.cur_bg[3] >= 0.985;
         let should_show = self.config.topbar.enabled
             && !self.bar_window_hidden
+            && !self.shell_suspended
             && !solid_adapted
             && self.effective_blur_enabled();
         if solid_adapted {

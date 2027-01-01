@@ -15,6 +15,7 @@ pub mod file_drop;
 pub mod file_search;
 pub mod file_transfers;
 pub mod gamepad;
+pub mod gaming_experience;
 pub mod global_menu;
 pub mod haptics;
 pub mod hardware_events;
@@ -119,6 +120,9 @@ pub use file_transfers::{
     FileTransferMonitor, NativeTransferInfo, NativeTransferKind, TransferCallback,
 };
 pub use gamepad::{gamepads, refresh_gamepads, without_listed, Gamepad, PadLevel};
+pub use gaming_experience::{
+    gaming_fse_active, gaming_fse_supported, register_gaming_fse_watcher, GamingFseWatcher,
+};
 pub use global_menu::{GlobalMenuItem, GlobalMenuService};
 pub use haptics::{
     crossed_slider_detent, has_haptic_touchpad, is_haptics_enabled, set_haptics_enabled,

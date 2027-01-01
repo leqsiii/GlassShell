@@ -2,9 +2,84 @@
 
 use super::*;
 
+/// Whether the Standalone Island may be on screen.
+pub(super) fn standalone_shell_visible(
+    mode_active: bool,
+    suspended: bool,
+    fullscreen_hidden: bool,
+    shell_suspended: bool,
+) -> bool {
+    mode_active && !suspended && !fullscreen_hidden && !shell_suspended
+}
+
 impl StandaloneState {
     pub(super) fn should_be_visible(&self) -> bool {
-        Self::is_mode_active(&self.config) && !self.suspended && !self.fullscreen_hidden
+        standalone_shell_visible(
+            Self::is_mode_active(&self.config),
+            self.suspended,
+            self.fullscreen_hidden,
+            self.shell_suspended,
+        )
+    }
+
+    pub(super) fn suspend_shell(&mut self) {
+        if self.shell_suspended {
+            return;
+        }
+        self.shell_suspended = true;
+        self.hide();
+        set_glass_island_standalone_active(false);
+        register_glass_island_standalone_hwnd(0);
+        self.visible = false;
+        self.animating = false;
+        self.moving = false;
+        self.repaint = false;
+        self.hovered = false;
+        self.tracking_mouse = false;
+        self.hover_action = None;
+        self.pressed_action = None;
+        self.hover_leave_at = None;
+        self.revert_at = None;
+        self.drag_hover = false;
+        self.drag_out_origin = None;
+        self.layout_flash = None;
+        self.eq_timer_armed = false;
+        self.clock_timer_armed = false;
+        self.dwell_timer_armed = false;
+        self.mixer_timer_armed = false;
+        self.lyric_wake = None;
+        audio_viz_set_client(VIZ_CLIENT_ISLAND, false);
+        self.sync_outside_hook();
+        self.sync_timers();
+        self.backdrop.hide();
+        unsafe {
+            for id in [
+                TIMER_DEADLINE_ID,
+                TIMER_EQ_ID,
+                TIMER_CLOCK_ID,
+                TIMER_DWELL_ID,
+                TIMER_MIXER_ID,
+                TIMER_LYRIC_ID,
+            ] {
+                let _ = KillTimer(self.hwnd, id);
+            }
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        report_banner_obstacle(BannerObstacleSource::GlassIsland, None);
+    }
+
+    pub(super) fn resume_shell(&mut self) {
+        if !self.shell_suspended {
+            return;
+        }
+        self.shell_suspended = false;
+        self.animating = false;
+        self.moving = false;
+        self.sync_visibility();
+        if self.visible {
+            self.sync_timers();
+            self.sync_outside_hook();
+        }
     }
 
     pub(super) fn is_bottom(&self) -> bool {
@@ -401,6 +476,26 @@ impl StandaloneState {
     }
 
     pub(super) fn sync_timers(&mut self) {
+        if self.shell_suspended {
+            self.eq_timer_armed = false;
+            self.clock_timer_armed = false;
+            self.dwell_timer_armed = false;
+            self.mixer_timer_armed = false;
+            audio_viz_set_client(VIZ_CLIENT_ISLAND, false);
+            unsafe {
+                for id in [
+                    TIMER_DEADLINE_ID,
+                    TIMER_EQ_ID,
+                    TIMER_CLOCK_ID,
+                    TIMER_DWELL_ID,
+                    TIMER_MIXER_ID,
+                    TIMER_LYRIC_ID,
+                ] {
+                    let _ = KillTimer(self.hwnd, id);
+                }
+            }
+            return;
+        }
         let want_eq = self.wants_eq_anim();
         audio_viz_set_client(VIZ_CLIENT_ISLAND, want_eq);
         // EQ & beat rim are now stepped smoothly at native 60–360 Hz VSync via `is_animating()` /
@@ -585,5 +680,19 @@ impl StandaloneState {
             set_glass_island_standalone_active(false);
             self.hide();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::standalone_shell_visible;
+
+    #[test]
+    fn standalone_island_hides_for_shell_suspend_and_resumes_when_mode_is_active() {
+        assert!(standalone_shell_visible(true, false, false, false));
+        assert!(!standalone_shell_visible(true, false, false, true));
+        assert!(!standalone_shell_visible(false, false, false, false));
+        assert!(!standalone_shell_visible(true, true, false, false));
+        assert!(!standalone_shell_visible(true, false, true, false));
     }
 }

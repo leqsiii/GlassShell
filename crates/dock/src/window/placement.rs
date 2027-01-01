@@ -20,6 +20,9 @@ pub(super) fn surface_needs_resize(
 
 impl DockHostState {
     pub(super) fn bottom_clearance_dip(&self) -> f32 {
+        if self.shell_suspended {
+            return 0.0;
+        }
         compute_dock_bottom_clearance_dip(
             &self.model.config.dock,
             self.model.is_fullscreen_hidden,
@@ -33,6 +36,10 @@ impl DockHostState {
     }
 
     pub(super) fn sync_bottom_appbar(&mut self) {
+        if self.shell_suspended {
+            self.bottom_appbar = None;
+            return;
+        }
         if should_dock_reserve_work_area(&self.model.config.dock) {
             let h_px = self.resting_reserved_height_px();
             if let Some(ref mut guard) = self.bottom_appbar {
@@ -58,6 +65,9 @@ impl DockHostState {
     /// Dynamically adapts Dock, Backdrop, Edge Trigger, and Preview whenever monitor layout,
     /// configured target monitor, resolution, or DPI scaling changes. Returns `true` when changed.
     pub(super) fn recompute_display_metrics(&mut self, force: bool) -> bool {
+        if self.shell_suspended {
+            return false;
+        }
         let mon = resolve_dock_monitor(&self.model.config.dock);
         let screen_w = mon.width().max(320);
         let screen_h = mon.height().max(240);
@@ -193,6 +203,9 @@ impl DockHostState {
 
     /// One invisible strip per screen the Dock is not on. Idle costs nothing.
     pub(super) fn sync_follow_sensors(&mut self) {
+        if self.shell_suspended {
+            return;
+        }
         self.drop_follow_sensors();
         let cfg = &self.model.config.dock;
         if !cfg.enabled || cfg.monitor_mode != DockMonitorMode::Follow {
@@ -274,6 +287,9 @@ impl DockHostState {
 
     /// Moves the Dock to the screen whose sensor the pointer is resting on.
     pub(super) fn follow_to(&mut self, sensor: HWND) {
+        if self.shell_suspended {
+            return;
+        }
         let mut pt = POINT::default();
         // SAFETY: a valid out pointer.
         if unsafe { GetCursorPos(&mut pt) }.is_err() || !self.follow_sensors.contains(&sensor) {
@@ -303,6 +319,9 @@ impl DockHostState {
     /// copy above the dock and rapid hover blinking!).
     /// Input click-through above the resting dock is handled cleanly by `sync_dock_hit_region`.
     pub(super) fn sync_overlay_bounds(&mut self, expanded: bool) -> bool {
+        if self.shell_suspended {
+            return true;
+        }
         self.model.available_width = px_to_dip(self.screen_w_px, self.dpi) - 16.0;
         let cfg = self.model.fit();
         let max_w_dip = self
@@ -458,6 +477,9 @@ impl DockHostState {
     /// - Expanded (hover/drag/animating): `None` -> full overlay active for magnified icons & tooltips
     /// - Resting idle: tight rectangle around the resting pill so clicks above the Dock pass through to apps!
     pub(super) fn sync_dock_hit_region(&mut self, expanded: bool) {
+        if self.shell_suspended {
+            return;
+        }
         if self.overlay_w_px <= 0 || self.overlay_h_px <= 0 {
             return;
         }
@@ -605,6 +627,9 @@ impl DockHostState {
     }
 
     pub(super) fn arm_edge_trigger(&mut self, show: bool) {
+        if show && self.shell_suspended {
+            return;
+        }
         unsafe {
             if show {
                 let (trig_x, trig_w) = self
@@ -635,6 +660,9 @@ impl DockHostState {
     /// - Free desktop (Win+D / no open window on this monitor) -> ALWAYS visible (when enabled)
     /// - Maximized or overlapping window (or auto_hide=true) -> smoothly slides off-screen, reappears on bottom edge hover or Desktop drag-drop
     pub(super) fn raise_above_start_menu_if_needed(&mut self) {
+        if self.shell_suspended {
+            return;
+        }
         let keep_visible = glass_gfx::start_menu_keep_dock_visible();
         if !keep_visible {
             if self.raised_above_start_menu {
@@ -675,6 +703,9 @@ impl DockHostState {
     }
 
     pub(super) fn evaluate_auto_hide(&mut self) {
+        if self.shell_suspended {
+            return;
+        }
         if self.model.is_fullscreen_hidden || !self.model.config.dock.enabled {
             self.arm_edge_trigger(false);
             self.cancel_pending_preview();

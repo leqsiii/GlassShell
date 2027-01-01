@@ -1803,7 +1803,8 @@ pub(super) unsafe fn settings_wnd_proc_inner(
                             if applied_diff.any() {
                                 live_notify = Some((applied_cfg, applied_diff));
                             }
-                            if ok && st.draft_mgr.take_close_after_apply() {
+                            let close_after_apply = st.draft_mgr.take_close_after_apply();
+                            if apply_done_closes_now(st.forced_close, ok, close_after_apply) {
                                 st.closed = true;
                             } else {
                                 st.stay();
@@ -2072,27 +2073,54 @@ pub(super) unsafe fn settings_wnd_proc_inner(
             LRESULT(0)
         }
         WM_CLOSE => {
-            // Closed from the Dock or Alt+Tab under a dialog, whose loop would keep Settings open.
-            if glass_gfx::active_modal_hwnd() != hwnd.0 as isize {
-                glass_gfx::dismiss_active_modal();
-            }
-            let asks = SET_ST.with(|c| {
-                if let Ok(mut guard) = c.try_borrow_mut() {
-                    if let Some(st) = guard.as_mut() {
-                        st.request_close();
-                        if !st.closed {
-                            st.render();
-                        }
-                        return st.draft_mgr.close_confirm_open;
-                    }
-                }
-                false
+            let (forced, applying) = SET_ST.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| {
+                        g.as_ref().map(|st| {
+                            (
+                                st.forced_close,
+                                st.draft_mgr.apply_state == ApplyBarState::Applying,
+                            )
+                        })
+                    })
+                    .unwrap_or((false, false))
             });
-            // Closed from the Dock while minimized or behind other windows: show the question.
-            if asks {
-                restore_and_focus_window(hwnd.0 as isize);
+            if forced {
+                // A forced close never cuts an apply short: its result must reach the live config.
+                if forced_wm_close_closes_now(applying) {
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                st.closed = true;
+                            }
+                        }
+                    });
+                }
+                LRESULT(0)
+            } else {
+                // Closed from the Dock or Alt+Tab under a dialog, whose loop would keep Settings open.
+                if glass_gfx::active_modal_hwnd() != hwnd.0 as isize {
+                    glass_gfx::dismiss_active_modal();
+                }
+                let asks = SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.request_close();
+                            if !st.closed {
+                                st.render();
+                            }
+                            return st.draft_mgr.close_confirm_open;
+                        }
+                    }
+                    false
+                });
+                // Closed from the Dock while minimized or behind other windows: show the question.
+                if asks {
+                    restore_and_focus_window(hwnd.0 as isize);
+                }
+                LRESULT(0)
             }
-            LRESULT(0)
         }
         WM_DESTROY => {
             SET_ST.with(|c| {

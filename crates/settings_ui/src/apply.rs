@@ -117,6 +117,9 @@ impl SettingsState {
     }
 
     pub(super) fn request_close(&mut self) {
+        if self.closed {
+            return;
+        }
         self.pending_tab = None;
         if self.draft_mgr.apply_state == ApplyBarState::Applying {
             return;
@@ -130,7 +133,29 @@ impl SettingsState {
             self.closed = true;
         }
     }
-
+    /// Closes at once without asking about unsaved edits (Xbox mode / shell suspension).
+    /// When an apply is running the close waits for its result, so the live config stays in sync.
+    /// Returns `true` when the close is handled, `false` when it must wait for the apply to end.
+    pub(super) fn force_close(&mut self) -> bool {
+        if self.draft_mgr.apply_state == ApplyBarState::Applying {
+            self.pending_tab = None;
+            self.forced_close = true;
+            self.draft_mgr.close_confirm_open = false;
+            self.draft_mgr.review_open = false;
+            self.draft_mgr.pending_close_after_apply = false;
+            return false;
+        }
+        self.forced_close = true;
+        self.stay();
+        self.pending_tab = None;
+        self.draft_mgr.close_confirm_open = false;
+        self.draft_mgr.review_open = false;
+        self.draft_mgr.pending_close_after_apply = false;
+        self.uninstall_requested = false;
+        self.staged_install = None;
+        self.closed = true;
+        true
+    }
     /// Closes the window to show something else. Unsaved edits get the same question as on closing;
     /// where to go is kept until the answer.
     pub(super) fn request_leave(&mut self, to: impl FnOnce(&mut Self)) {

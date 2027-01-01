@@ -252,6 +252,7 @@ pub(super) fn new_bar_state(
         notch_outside_hook: HHOOK::default(),
         cached_theme_tokens: None,
         suspended: false,
+        shell_suspended: false,
         last_audio_viz_on: false,
         painted_eq: EqPaint::default(),
         eq_slots: Vec::new(),

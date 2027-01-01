@@ -92,6 +92,8 @@ type BgShellTickPair = (fn() -> bool, fn() -> bool);
 thread_local! {
     static POST_MODAL_WAKE: Cell<Option<(isize, u32, usize, isize)>> = const { Cell::new(None) };
     static POST_MODAL_CASCADE: Cell<bool> = const { Cell::new(false) };
+    /// `dismiss_all_modals` asked the whole stack to close, persistent windows included.
+    static FORCE_DISMISS_MODALS: Cell<bool> = const { Cell::new(false) };
     static BG_SHELL_TICK: Cell<Option<BgShellTickPair>> = const { Cell::new(None) };
     static IN_BG_TICK: Cell<bool> = const { Cell::new(false) };
 }
@@ -1235,11 +1237,15 @@ impl Drop for ActiveModalGuard {
         if self.persistent {
             PERSISTENT_MODALS.fetch_sub(1, Ordering::SeqCst);
         }
-        if self.prev != 0 && POST_MODAL_CASCADE.with(|c| c.get()) && !persistent_modal_open() {
+        if self.prev != 0
+            && POST_MODAL_CASCADE.with(|c| c.get())
+            && (!persistent_modal_open() || FORCE_DISMISS_MODALS.with(|c| c.get()))
+        {
             let _ = dismiss_active_modal();
         }
         if self.prev == 0 {
             POST_MODAL_CASCADE.with(|c| c.set(false));
+            FORCE_DISMISS_MODALS.with(|c| c.set(false));
             if let Some((h_raw, msg, wp, lp)) = POST_MODAL_WAKE.with(|c| c.take()) {
                 if h_raw != 0 {
                     // SAFETY: Only posts asynchronously to a currently valid HWND on the same
@@ -1302,10 +1308,24 @@ pub fn defer_until_modal_closed(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     true
 }
 
+/// Closes the whole modal stack, persistent windows included: the active modal is dismissed
+/// now and each guard below it dismisses the one under it. Used when the shell must leave at
+/// once (Xbox mode). Returns `true` when a modal was active.
+pub fn dismiss_all_modals() -> bool {
+    if ACTIVE_MODAL_HWND.load(Ordering::SeqCst) == 0 {
+        return false;
+    }
+    FORCE_DISMISS_MODALS.with(|c| c.set(true));
+    POST_MODAL_CASCADE.with(|c| c.set(true));
+    let _ = dismiss_active_modal();
+    true
+}
+
 /// Drops what [`defer_until_modal_closed`] keeps: the window it waited for stays open after all.
 pub fn forget_deferred_message() {
     POST_MODAL_WAKE.with(|c| c.set(None));
     POST_MODAL_CASCADE.with(|c| c.set(false));
+    FORCE_DISMISS_MODALS.with(|c| c.set(false));
 }
 
 /// `true` when the top window of the modal stack is a persistent one (Settings, a dialog): a click
@@ -3525,6 +3545,40 @@ mod tests {
         unsafe {
             let _ = DestroyWindow(outer_hwnd);
             let _ = DestroyWindow(inner_hwnd);
+        }
+    }
+
+    #[test]
+    fn dismiss_all_modals_closes_persistent_and_transient_stack() {
+        let _lock = lock_modal_stack();
+        POST_MODAL_WAKE.with(|c| c.set(None));
+        let settings_hwnd = message_only_window();
+        let popup_hwnd = message_only_window();
+
+        let settings = ActiveModalGuard::register(settings_hwnd);
+        let popup = ActiveModalGuard::register_transient(popup_hwnd);
+        assert!(persistent_modal_open());
+        assert!(dismiss_all_modals());
+        assert!(take_posted_close(popup_hwnd), "top popup closes at once");
+        assert!(
+            !take_posted_close(settings_hwnd),
+            "Settings closes after it"
+        );
+
+        drop(popup);
+        assert!(
+            take_posted_close(settings_hwnd),
+            "persistent window below must close too"
+        );
+        drop(settings);
+        assert!(!persistent_modal_open());
+        assert_eq!(active_modal_hwnd(), 0);
+        assert!(!FORCE_DISMISS_MODALS.with(|c| c.get()));
+        assert!(!POST_MODAL_CASCADE.with(|c| c.get()));
+        // SAFETY: Destroys the two windows created above.
+        unsafe {
+            let _ = DestroyWindow(settings_hwnd);
+            let _ = DestroyWindow(popup_hwnd);
         }
     }
 

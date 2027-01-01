@@ -4,6 +4,9 @@ All notable changes to GlassShell are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Xbox mode:** while Xbox mode is active, GlassShell pauses completely: the Dock, Top Bar, standalone Island and widgets hide and suspend, overlays, banners, toasts, input hooks, hotkeys, timers, listeners and update checks stop. Open Settings and popups close at once (Settings hides at once and closes once a running apply finishes); Settings edits that were not applied are dropped. If GlassShell starts during Xbox mode, it waits hidden before creating any surface, timer, hook or worker. Everything returns when the desktop returns, and the configuration is not changed.
+
 ## [1.2.1] - 2026-12-31
 
 ### Added

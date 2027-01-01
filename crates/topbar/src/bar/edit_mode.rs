@@ -13,7 +13,7 @@ impl TopBarState {
     }
 
     pub(super) fn enter_edit_mode(&mut self) {
-        if !self.config.topbar.enabled {
+        if !self.config.topbar.enabled || self.shell_suspended {
             return;
         }
         dismiss_active_modal();

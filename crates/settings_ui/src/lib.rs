@@ -108,10 +108,11 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, LoadCursorW, PostMessageW,
     RegisterClassExW, SendMessageW, SetWindowPos, ShowWindow, HMENU, HTCAPTION, HWND_TOPMOST,
-    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_SHOW, WM_ACTIVATE,
-    WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
-    WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST, WS_POPUP,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_SHOW,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_DROPFILES, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCLBUTTONDOWN, WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 const WM_APP_UPD_CHECK_DONE: u32 = WM_APP + 210;
@@ -733,6 +734,48 @@ pub fn close_open_settings() -> bool {
     }
 }
 
+/// Closes open Settings now, dropping unsaved edits and closing any dialog above it.
+/// The modal loop leaves at once, so a queued command (Xbox mode) runs before the shell hides.
+/// During an apply the window hides at once and closes once the apply result arrives.
+/// Returns `false` when Settings is not open.
+pub fn force_close_open_settings() -> bool {
+    let state = SET_ST.with(|c| {
+        let Ok(mut g) = c.try_borrow_mut() else {
+            return None;
+        };
+        let st = g.as_mut()?;
+        if st.closed {
+            return Some((st.hwnd, true, false));
+        }
+        let closed_now = st.force_close();
+        Some((st.hwnd, closed_now, st.forced_close))
+    });
+    let (hwnd, closed_now, forced) = match state {
+        Some(state) => state,
+        None => return false,
+    };
+    if !forced {
+        return false;
+    }
+    if !closed_now {
+        // SAFETY: hides this thread's Settings window while its apply finishes; no borrow held.
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        return true;
+    }
+    // SAFETY: posts to this thread's Settings window; a stale handle only returns an error.
+    match unsafe { PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) } {
+        Ok(()) => true,
+        Err(e) => {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Error,
+                "settings",
+                &format!("cannot close Settings now: {e}"),
+            );
+            false
+        }
+    }
+}
+
 /// The applied (not the edited) config of the open Settings window.
 pub fn open_settings_config() -> Option<AppConfig> {
     SET_ST.with(|c| {
@@ -1144,6 +1187,7 @@ where
             open_spaces_editor_requested: None,
             uninstall_requested: false,
             staged_install: None,
+            forced_close: false,
             wp: crate::model::WallpaperUiState::default(),
             alive: Arc::clone(&alive),
             session_gen,
@@ -1224,22 +1268,15 @@ where
         let outcome = SET_ST.with(|c| {
             if let Some(mut st) = c.try_borrow_mut().ok().and_then(|mut g| g.take()) {
                 st.evict_wallpaper_bitmaps();
-                if let Some(staged) = st.staged_install {
-                    SettingsOutcome::InstallStagedUpdate(staged)
-                } else if st.uninstall_requested {
-                    SettingsOutcome::CleanUninstall { delete_exe: false }
-                } else if st.enter_topbar_edit_requested {
-                    SettingsOutcome::EnterTopBarEditMode(st.draft_mgr.committed.config)
-                } else if st.open_widget_gallery_requested {
-                    SettingsOutcome::OpenWidgetGallery(st.draft_mgr.committed.config)
-                } else if let Some(template_id) = st.open_spaces_editor_requested {
-                    SettingsOutcome::OpenSpacesEditor {
-                        config: st.draft_mgr.committed.config,
-                        template_id,
-                    }
-                } else {
-                    SettingsOutcome::Closed(st.draft_mgr.committed.config)
-                }
+                forced_outcome(
+                    st.forced_close,
+                    st.staged_install,
+                    st.uninstall_requested,
+                    st.enter_topbar_edit_requested,
+                    st.open_widget_gallery_requested,
+                    st.open_spaces_editor_requested,
+                    &st.draft_mgr.committed.config,
+                )
             } else {
                 SettingsOutcome::Closed(initial)
             }
@@ -1276,6 +1313,48 @@ where
         glass_gfx::trim_gpu_memory();
         glass_gfx::trim_process_working_set();
         outcome
+    }
+}
+
+/// Whether a forced `WM_CLOSE` may close Settings now. While an apply runs the close waits for
+/// `WM_APP_APPLY_DONE`, so its result reaches the live config.
+fn forced_wm_close_closes_now(applying: bool) -> bool {
+    !applying
+}
+
+/// Whether `WM_APP_APPLY_DONE` closes Settings now: a forced close wins even when the apply failed.
+fn apply_done_closes_now(forced_close: bool, apply_ok: bool, close_after_apply: bool) -> bool {
+    forced_close || (apply_ok && close_after_apply)
+}
+
+/// Picks what the modal loop returns after the loop ends. A forced close always returns a plain
+/// close with the committed config, so no staged update, uninstall or nav runs during Xbox mode.
+fn forced_outcome(
+    forced_close: bool,
+    staged_install: Option<StagedUpdate>,
+    uninstall_requested: bool,
+    enter_topbar_edit_requested: bool,
+    open_widget_gallery_requested: bool,
+    open_spaces_editor_requested: Option<Option<u64>>,
+    committed: &AppConfig,
+) -> SettingsOutcome {
+    if forced_close {
+        SettingsOutcome::Closed(committed.clone())
+    } else if let Some(staged) = staged_install {
+        SettingsOutcome::InstallStagedUpdate(staged)
+    } else if uninstall_requested {
+        SettingsOutcome::CleanUninstall { delete_exe: false }
+    } else if enter_topbar_edit_requested {
+        SettingsOutcome::EnterTopBarEditMode(committed.clone())
+    } else if open_widget_gallery_requested {
+        SettingsOutcome::OpenWidgetGallery(committed.clone())
+    } else if let Some(template_id) = open_spaces_editor_requested {
+        SettingsOutcome::OpenSpacesEditor {
+            config: committed.clone(),
+            template_id,
+        }
+    } else {
+        SettingsOutcome::Closed(committed.clone())
     }
 }
 
@@ -1391,6 +1470,7 @@ mod tests {
     fn a_win_tap_does_not_wait_for_settings_that_are_not_open() {
         // `true` would keep the tap in the queue and open a menu much later.
         assert!(!close_open_settings());
+        assert!(!force_close_open_settings());
     }
     use glass_core::footprint::InstallationManifest;
     use glass_win_shell::{BatteryDetails, HardwareProfile};
@@ -1437,6 +1517,66 @@ mod tests {
         );
         let inside = rect(2000, 10, 2900, 600);
         assert_eq!(fit_rect(inside, work), inside);
+    }
+
+    #[test]
+    fn forced_close_decisions_wait_for_apply_and_win_over_failure() {
+        assert!(!forced_wm_close_closes_now(true), "apply still running");
+        assert!(forced_wm_close_closes_now(false));
+        assert!(
+            apply_done_closes_now(true, false, false),
+            "forced close wins over a failed apply"
+        );
+        assert!(apply_done_closes_now(true, true, false));
+        assert!(
+            !apply_done_closes_now(false, false, true),
+            "a failed apply keeps Settings open"
+        );
+        assert!(apply_done_closes_now(false, true, true));
+        assert!(!apply_done_closes_now(false, true, false));
+    }
+
+    #[test]
+    fn forced_close_outcome_ignores_staged_update_and_uninstall() {
+        // The outcome must be a plain close even when an update was staged or uninstall requested.
+        let staged = glass_win_shell::StagedUpdate {
+            version: "9.9.9".into(),
+            zip_path: std::path::PathBuf::new(),
+            staged_dir: std::path::PathBuf::new(),
+            rollback_dir: std::path::PathBuf::new(),
+            sha256_verified: false,
+            manifest_signature_verified: false,
+            exe_sha256: String::new(),
+        };
+        let cfg = AppConfig::default();
+        assert!(matches!(
+            forced_outcome(
+                true,
+                Some(staged.clone()),
+                true,
+                true,
+                true,
+                Some(Some(7)),
+                &cfg
+            ),
+            SettingsOutcome::Closed(_)
+        ));
+        assert!(matches!(
+            forced_outcome(false, Some(staged), false, false, false, None, &cfg),
+            SettingsOutcome::InstallStagedUpdate(_)
+        ));
+        assert!(matches!(
+            forced_outcome(false, None, true, false, false, None, &cfg),
+            SettingsOutcome::CleanUninstall { .. }
+        ));
+        assert!(matches!(
+            forced_outcome(false, None, false, false, true, None, &cfg),
+            SettingsOutcome::OpenWidgetGallery(_)
+        ));
+        assert!(matches!(
+            forced_outcome(false, None, false, false, false, Some(Some(7)), &cfg),
+            SettingsOutcome::OpenSpacesEditor { .. }
+        ));
     }
 
     #[test]
@@ -1633,6 +1773,7 @@ mod tests {
             open_spaces_editor_requested: None,
             uninstall_requested: false,
             staged_install: None,
+            forced_close: false,
             wp: crate::model::WallpaperUiState::default(),
             alive: Arc::new(AtomicBool::new(true)),
             session_gen: 1,

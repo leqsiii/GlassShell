@@ -107,6 +107,15 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    let shell_suspended = ISLAND_STATE.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|st| st.shell_suspended))
+            .unwrap_or(false)
+    });
+    if shell_suspended {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => {

@@ -4,6 +4,9 @@ use super::*;
 
 impl WidgetsHost {
     pub(super) fn reconcile_windows(&mut self) {
+        if self.shell_suspended {
+            return;
+        }
         if !self.config.widgets.enabled {
             if !self.live.is_empty() {
                 self.destroy_all_windows();
@@ -410,7 +413,7 @@ impl WidgetsHost {
 
     /// `viz_frame`: only the music has moved, so a media card repaints just its moving parts.
     pub(super) fn render_widget(&mut self, hwnd_raw: isize, viz_frame: bool) {
-        if !self.is_visible() || self.power_paused {
+        if !self.is_visible() || self.power_paused || self.shell_suspended {
             return;
         }
         let Some((wid, hmon, mdev, topmost)) = self

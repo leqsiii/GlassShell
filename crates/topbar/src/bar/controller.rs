@@ -342,7 +342,10 @@ impl TopBarController {
     }
 
     pub fn needs_every_frame(&self) -> bool {
-        any_bar(|st| st.springs_moved_last_frame || (st.animating && !st.last_audio_viz_on))
+        any_bar(|st| {
+            !st.shell_suspended
+                && (st.springs_moved_last_frame || (st.animating && !st.last_audio_viz_on))
+        })
     }
 
     pub fn step_frame(&self) {
@@ -388,6 +391,9 @@ impl TopBarController {
     /// Rebuilds the bars on the new GPU device and repaints them.
     pub fn handle_device_lost(&self) {
         for_each_bar(|st| {
+            if st.shell_suspended {
+                return;
+            }
             if st.surface.recover_from_device_loss(st.bar_hwnd, "topbar") {
                 st.tray_icon_cache.clear();
                 st.cached_fonts = None;
@@ -496,6 +502,84 @@ impl TopBarController {
                 st.sync_telemetry_timer();
             }
         });
+    }
+
+    /// Hard shell suspension for Xbox Full Screen Experience: hides every bar and backdrop,
+    /// cancels timers/popups/hooks, releases work-area reservations and stops tray/banner visuals.
+    /// Idempotent and safe in any UI state.
+    pub fn set_shell_suspended(&self, suspended: bool) {
+        let active = TOPBAR.with(|c| {
+            let Ok(mut guard) = c.try_borrow_mut() else {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "topbar",
+                    "Shell suspension skipped: the TopBar is busy",
+                );
+                return None;
+            };
+            let st = guard.as_ref()?;
+            if st.shell_suspended == suspended {
+                return None;
+            }
+            guard.take()
+        });
+        let Some(mut active) = active else {
+            return;
+        };
+        if suspended {
+            if own_popup_open() {
+                let _ = dismiss_active_modal();
+            }
+            hide_tray_tooltip();
+            destroy_media_banner();
+            set_media_banner_visualizer_enabled(false);
+
+            let mut parked = PARKED.with(|p| {
+                p.try_borrow_mut()
+                    .ok()
+                    .map(|mut p| std::mem::take(&mut *p))
+                    .unwrap_or_default()
+            });
+            active.suspend_shell();
+            for bar in parked.iter_mut() {
+                bar.suspend_shell();
+            }
+            audio_viz_set_active(false);
+            PARKED.with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    *p = parked;
+                }
+            });
+            TOPBAR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    *guard = Some(active);
+                }
+            });
+            glass_gfx::trim_gpu_memory();
+        } else {
+            let mut parked = PARKED.with(|p| {
+                p.try_borrow_mut()
+                    .ok()
+                    .map(|mut p| std::mem::take(&mut *p))
+                    .unwrap_or_default()
+            });
+            for bar in parked.iter_mut() {
+                bar.resume_from_shell();
+            }
+            PARKED.with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    *p = parked;
+                }
+            });
+            active.resume_from_shell();
+            TOPBAR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    *guard = Some(active);
+                }
+            });
+            audio_viz_set_active(any_bar(|st| st.last_audio_viz_on));
+            hide_tray_tooltip();
+        }
     }
 }
 

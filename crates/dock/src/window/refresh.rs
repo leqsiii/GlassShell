@@ -8,6 +8,9 @@ impl DockHostState {
     }
 
     pub(super) fn refresh_windows_inner(&mut self, force_redraw: bool) {
+        if self.shell_suspended {
+            return;
+        }
         if self.last_cache_prune.elapsed() >= Duration::from_secs(60) {
             self.prune_caches_now();
         }
@@ -107,7 +110,7 @@ impl DockHostState {
 
     /// Lightweight check for window move/resize/fullscreen changes without forcing a dock redraw.
     pub(super) fn check_window_bounds_lightweight(&mut self) {
-        if !self.model.config.dock.enabled {
+        if self.shell_suspended || !self.model.config.dock.enabled {
             return;
         }
         if self.last_cache_prune.elapsed() >= Duration::from_secs(60) {
@@ -157,7 +160,7 @@ impl DockHostState {
 
     pub(super) fn sync_watchdog_timer(&mut self) {
         let desired = compute_dock_watchdog_interval_ms(
-            self.model.config.dock.enabled,
+            self.model.config.dock.enabled && !self.shell_suspended,
             self.model.is_fullscreen_hidden,
             self.tracking_mouse,
             self.edge_revealed,
@@ -181,6 +184,10 @@ impl DockHostState {
 
     /// Adaptive hover/edge watchdog (only armed while hovering or edge-revealed; disarmed at idle).
     pub(super) fn watchdog_tick(&mut self) {
+        if self.shell_suspended {
+            self.sync_watchdog_timer();
+            return;
+        }
         if self.taskbar_guard.is_hidden() {
             enforce_taskbar_hidden();
         }
@@ -264,6 +271,28 @@ impl DockHostState {
     }
 
     pub(super) fn apply_config(&mut self, cfg: AppConfig) {
+        if self.shell_suspended {
+            let old_budget = self.model.config.performance.memory_budget();
+            self.model.config = cfg;
+            let budget = self.model.config.performance.memory_budget();
+            if old_budget != budget {
+                self.renderer.update_memory_budget(budget);
+            }
+            self.battery_saver_active = is_energy_saver_effective();
+            let lang = glass_win_shell::detect_os_lang(&self.model.config.general.language);
+            if let Some(ref p) = self.preview {
+                p.update_settings_themed_ex(
+                    &self.model.config.dock,
+                    &self.model.config.theme,
+                    self.effective_blur_enabled(),
+                );
+                p.set_language(lang);
+            }
+            // Never hide the taskbar or reserve work area while the shell is suspended.
+            self.taskbar_guard.set_hidden(false);
+            self.bottom_appbar = None;
+            return;
+        }
         let old_hide = self.model.config.dock.hide_windows_taskbar;
         let old_blur = self.effective_blur_enabled();
         let old_dark = self.model.config.theme.dark_mode;

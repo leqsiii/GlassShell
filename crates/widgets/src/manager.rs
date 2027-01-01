@@ -1,6 +1,7 @@
 mod lifecycle;
 mod media;
 mod modal;
+mod suspend;
 mod weather;
 mod wndproc;
 
@@ -510,6 +511,8 @@ struct WidgetsHost {
     cached_media_art_bgra: Option<(u32, u32, Vec<u8>)>,
     cached_media_accent: Option<D2D1_COLOR_F>,
     power_paused: bool,
+    /// Hard shell suspension (Xbox Full Screen Experience).
+    shell_suspended: bool,
     media_viz_client_on: bool,
     media_viz_timer_on: bool,
     media_tick_on: bool,
@@ -716,6 +719,15 @@ thread_local! {
     static WIDGETS_HOST: RefCell<Option<WidgetsHost>> = const { RefCell::new(None) };
     static WIDGET_CLASS_REG: RefCell<bool> = const { RefCell::new(false) };
     static COORD_CLASS_REG: RefCell<bool> = const { RefCell::new(false) };
+}
+
+fn widgets_shell_suspended() -> bool {
+    WIDGETS_HOST.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|h| h.shell_suspended))
+            .unwrap_or(false)
+    })
 }
 
 fn resolve_lang(cfg: &AppConfig) -> UiLang {
@@ -954,13 +966,17 @@ impl WidgetsHost {
     }
 
     fn is_visible(&self) -> bool {
-        self.config.widgets.enabled
-            && !((self.fullscreen_hidden || self.pause_all_occluded)
-                && self.config.widgets.hide_in_fullscreen)
+        suspend::widget_shell_visible(
+            self.config.widgets.enabled,
+            self.config.widgets.hide_in_fullscreen,
+            self.fullscreen_hidden,
+            self.pause_all_occluded,
+            self.shell_suspended,
+        )
     }
 
     fn is_widget_visible_on(&self, hmonitor: isize, monitor_device: &str, topmost: bool) -> bool {
-        if !self.config.widgets.enabled {
+        if !self.config.widgets.enabled || self.shell_suspended {
             return false;
         }
         if !self.config.widgets.hide_in_fullscreen {
@@ -1125,6 +1141,10 @@ impl WidgetsHost {
     }
 
     fn sync_timers(&mut self) {
+        if self.shell_suspended {
+            self.stop_shell_timers();
+            return;
+        }
         let base_visible = !self.power_paused && self.is_visible() && !self.live.is_empty();
         // Background timer & stopwatch keep ticking while hidden (e.g. fullscreen app/game) at a
         // relaxed 1s cadence, and suspend cleanly during session lock / display off.
@@ -1767,6 +1787,7 @@ impl WidgetsController {
                 cached_media_art_bgra: None,
                 cached_media_accent: None,
                 power_paused: false,
+                shell_suspended: false,
                 media_viz_client_on: false,
                 media_viz_timer_on: false,
                 media_tick_on: false,
@@ -1881,6 +1902,39 @@ impl WidgetsController {
                         host.reconcile_windows();
                     }
                 }
+            }
+        });
+    }
+
+    /// Hard shell suspension for Xbox Full Screen Experience: hides every widget window and
+    /// stops all timers/animations/audio lease. Idempotent and safe in any UI state.
+    pub fn set_shell_suspended(&self, suspended: bool) {
+        let host = WIDGETS_HOST.with(|c| {
+            let Ok(mut g) = c.try_borrow_mut() else {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "widgets",
+                    "Shell suspension skipped: widgets are busy",
+                );
+                return None;
+            };
+            let host = g.as_ref()?;
+            if host.shell_suspended == suspended {
+                return None;
+            }
+            g.take()
+        });
+        let Some(mut host) = host else {
+            return;
+        };
+        if suspended {
+            host.suspend_shell();
+        } else {
+            host.resume_shell();
+        }
+        WIDGETS_HOST.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(host);
             }
         });
     }
@@ -2052,8 +2106,9 @@ pub fn is_widgets_animating_global() -> bool {
             .ok()
             .and_then(|g| {
                 g.as_ref().map(|h| {
-                    h.live.values().any(|lw| lw.glide.is_some())
-                        || (h.wants_media_viz() && !audio_viz_is_quiet())
+                    !h.shell_suspended
+                        && (h.live.values().any(|lw| lw.glide.is_some())
+                            || (h.wants_media_viz() && !audio_viz_is_quiet()))
                 })
             })
             .unwrap_or(false)
@@ -2067,7 +2122,7 @@ pub fn widgets_need_every_frame_global() -> bool {
             .ok()
             .and_then(|g| {
                 g.as_ref()
-                    .map(|h| h.live.values().any(|lw| lw.glide.is_some()))
+                    .map(|h| !h.shell_suspended && h.live.values().any(|lw| lw.glide.is_some()))
             })
             .unwrap_or(false)
     })
@@ -2079,6 +2134,9 @@ pub fn step_widgets_frame_global() -> bool {
             .ok()
             .and_then(|mut g| {
                 let host = g.as_mut()?;
+                if host.shell_suspended {
+                    return Some(false);
+                }
                 let gliding = host.step_glides();
                 if !host.wants_media_viz() {
                     host.sync_media_viz();

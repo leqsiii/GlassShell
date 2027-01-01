@@ -12,6 +12,7 @@ impl WidgetsHost {
 
     pub(super) fn wants_media_viz(&self) -> bool {
         self.config.widgets.enabled
+            && !self.shell_suspended
             && (self.config.media.visualizer_in_widget || self.config.media.beat_border_in_widget)
             && !self.power_paused
             && !glass_gfx::global_motion().reduced_motion
@@ -101,6 +102,7 @@ impl WidgetsHost {
         // Visualizer frames come faster than lines do: arming again would push the wake away.
         if self.lyric_timer_on
             || self.power_paused
+            || self.shell_suspended
             || !self.is_visible()
             || self.visible_media_cards(Some(true)).is_empty()
         {
@@ -143,6 +145,7 @@ impl WidgetsHost {
     pub(super) fn sync_media_tick(&mut self) {
         let want = self.config.widgets.enabled
             && !self.power_paused
+            && !self.shell_suspended
             && self
                 .cached_media
                 .as_ref()
@@ -189,6 +192,10 @@ impl WidgetsHost {
     }
 
     pub(super) fn sync_media_viz(&mut self) {
+        if self.shell_suspended {
+            self.stop_shell_timers();
+            return;
+        }
         self.sync_media_tick();
         let want = self.wants_media_viz();
         if want {
@@ -368,6 +375,10 @@ impl WidgetsHost {
         if track_changed || art_changed {
             self.drop_media_layers();
         }
+        if self.shell_suspended {
+            self.stop_lyric_timer();
+            return;
+        }
         self.sync_media_viz();
         if (track_changed || art_changed) && !self.power_paused && self.is_visible() {
             self.repaint_media_consumers();
@@ -398,6 +409,9 @@ impl WidgetsHost {
     }
 
     pub(super) fn schedule_media_refresh(&self) {
+        if self.shell_suspended {
+            return;
+        }
         if self.has_media_widget() {
             unsafe {
                 let _ = SetTimer(self.coord_hwnd, TIMER_MEDIA_REFRESH_ID, 220, None);
@@ -406,6 +420,9 @@ impl WidgetsHost {
     }
 
     pub(super) fn trigger_media_fetch(&self) {
+        if self.shell_suspended {
+            return;
+        }
         let needs_media = self.config.widgets.items.iter().any(|w| {
             w.kind == WidgetKind::Media
                 || (w.kind == WidgetKind::Notifications && w.notif_show_media)

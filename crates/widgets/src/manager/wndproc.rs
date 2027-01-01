@@ -20,6 +20,9 @@ pub(super) unsafe fn coord_wnd_proc_inner(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if widgets_shell_suspended() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
     match msg {
         WM_POWERBROADCAST => {
             let parsed = parse_energy_saver_broadcast(wparam.0, lparam.0);
@@ -365,6 +368,9 @@ pub(super) unsafe fn widget_wnd_proc_inner(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if widgets_shell_suspended() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
     let raw = hwnd.0 as isize;
     let tb_msg = taskbar_created_msg();
     if (tb_msg != 0 && msg == tb_msg) || msg == WM_DISPLAYCHANGE {

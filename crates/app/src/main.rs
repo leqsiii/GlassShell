@@ -53,7 +53,7 @@ use glass_dock::{
 use glass_launchpad::{close_launchpad_if_open, show_launchpad_themed, LaunchpadOutcome};
 use glass_powertools::{
     apply_glass_island_config, apply_layout_indicator_config, clear_app_notification_banners,
-    destroy_alt_tab_switcher, destroy_glass_island, destroy_layout_indicator,
+    close_quick_look, destroy_alt_tab_switcher, destroy_glass_island, destroy_layout_indicator,
     destroy_notification_banners, destroy_quick_look, destroy_spaces_snap, destroy_win_key_hook,
     dispatch_hotkey_with_config, emit_bluetooth_status, emit_level_status, emit_power_status,
     emit_system_status, emit_system_status_with_tone, forget_centered_window,
@@ -142,7 +142,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use volume_keys::{
     handle_volume_hotkey, show_volume_card, sync_spotlight_hotkey, sync_volume_hotkeys,
@@ -253,6 +253,8 @@ const WM_APP_THEME_BEHIND_POPUP: u32 = windows::Win32::UI::WindowsAndMessaging::
 const WM_APP_WINDOWS_THEME: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 265;
 /// The registry watcher saw a new wallpaper.
 const WM_APP_WALLPAPER_WATCHED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 266;
+/// Xbox mode (Gaming Full Screen Experience) started or ended.
+const WM_APP_XBOX_MODE_CHANGED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 267;
 const _: () = {
     let msgs = [
         WM_APP_NOTIF_BRIDGE_UPDATE,
@@ -266,6 +268,7 @@ const _: () = {
         WM_APP_THEME_BEHIND_POPUP,
         WM_APP_WINDOWS_THEME,
         WM_APP_WALLPAPER_WATCHED,
+        WM_APP_XBOX_MODE_CHANGED,
         WM_APP_QUICK_LOOK_SPACE,
         WM_APP_QUICK_LOOK_READY,
         WM_APP_POWERTOOL_HOTKEY,
@@ -360,6 +363,8 @@ enum ShellCommand {
     RefreshTopBarAdaptive,
     RefreshTopBarStatus,
     SessionLockChanged(bool),
+    /// Xbox mode (Gaming Full Screen Experience) may have started or ended.
+    XboxModeChanged,
     DisplayStateChanged(DisplayPowerState),
     PowerSourceChanged(PowerSourceState),
     PowerStatusChanged,
@@ -519,6 +524,8 @@ static OBJ_LIFECYCLE_THROTTLE: EventThrottle = EventThrottle::new(100);
 static TOAST_LOC_THROTTLE: EventThrottle = EventThrottle::new(90);
 static NAMECHANGE_THROTTLE: EventThrottle = EventThrottle::new(38);
 static BG_POWER_PAUSED: AtomicBool = AtomicBool::new(false);
+/// Hard shell suspension is active (Xbox mode, or still waiting for the desktop to unlock).
+static SHELL_HARD_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static IN_FULLSCREEN_GAME: AtomicBool = AtomicBool::new(false);
 static DEFERRED_GAME_REFRESH: AtomicBool = AtomicBool::new(false);
 
@@ -1107,6 +1114,285 @@ fn sync_file_transfer_monitor(
     }
 }
 
+fn start_toggle_watcher(session_hwnd: HWND) -> Option<SystemToggleWatcher> {
+    let watcher = SystemToggleWatcher::start(
+        session_hwnd.0 as isize,
+        WM_APP_SYSTEM_TOGGLES,
+        WM_APP_WALLPAPER_WATCHED,
+    );
+    if watcher.is_none() {
+        log_msg(LogLevel::Warn, "toggles", "watcher did not start");
+    }
+    watcher
+}
+
+fn start_hardware_audio_monitor(session_hwnd: HWND) -> Option<HardwareAudioMonitor> {
+    if session_hwnd.0.is_null() {
+        None
+    } else {
+        HardwareAudioMonitor::start(session_hwnd.0 as isize, WM_APP_HARDWARE_VOLUME)
+    }
+}
+
+fn xbox_shell_should_wait_at_startup(active: bool, has_watcher: bool) -> bool {
+    active && has_watcher
+}
+
+fn xbox_shell_should_resume(xbox_active: bool, session_locked: bool, display_off: bool) -> bool {
+    !xbox_active && !session_locked && !display_off
+}
+
+/// No hook, hotkey, overlay or awake state may survive a hard shell suspension.
+fn powertools_disabled_config() -> PowerToolsConfig {
+    let mut off = PowerToolsConfig::default();
+    off.alt_tab_switcher = false;
+    off
+}
+
+fn kill_shell_session_timers(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        for id in [
+            TIMER_STARTUP_MEM_TRIM_ID,
+            TIMER_LIGHT_SWITCH_ID,
+            TIMER_OCCLUSION_DEBOUNCE_ID,
+            TIMER_BT_PROBE_ID,
+            TIMER_WIFI_PROBE_ID,
+            TIMER_WALLPAPER_SLIDESHOW_ID,
+            TIMER_DONGLE_POLL_ID,
+            TIMER_PODS_SCAN_ID,
+            TIMER_PODS_STOP_ID,
+        ] {
+            let _ = KillTimer(hwnd, id);
+        }
+    }
+    OCCLUSION_TIMER_ARMED.store(false, Ordering::Release);
+}
+
+struct WinEventHooks {
+    hooks: Vec<(&'static str, HWINEVENTHOOK)>,
+}
+
+impl WinEventHooks {
+    fn install(&mut self) {
+        if !self.hooks.is_empty() {
+            return;
+        }
+        unsafe {
+            let entries = [
+                (
+                    "foreground",
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT,
+                    ),
+                ),
+                (
+                    "minimize",
+                    SetWinEventHook(
+                        EVENT_SYSTEM_MINIMIZESTART,
+                        EVENT_SYSTEM_MINIMIZEEND,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    ),
+                ),
+                (
+                    "create and destroy",
+                    SetWinEventHook(
+                        EVENT_OBJECT_CREATE,
+                        EVENT_OBJECT_DESTROY,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    ),
+                ),
+                (
+                    "show and hide",
+                    SetWinEventHook(
+                        EVENT_OBJECT_SHOW,
+                        EVENT_OBJECT_HIDE,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    ),
+                ),
+                (
+                    "cloak",
+                    SetWinEventHook(
+                        EVENT_OBJECT_CLOAKED,
+                        EVENT_OBJECT_UNCLOAKED,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    ),
+                ),
+                (
+                    "location",
+                    SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    ),
+                ),
+                (
+                    "move and size",
+                    SetWinEventHook(
+                        EVENT_SYSTEM_MOVESIZESTART,
+                        EVENT_SYSTEM_MOVESIZEEND,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    ),
+                ),
+                (
+                    "name",
+                    SetWinEventHook(
+                        EVENT_OBJECT_NAMECHANGE,
+                        EVENT_OBJECT_NAMECHANGE,
+                        None,
+                        Some(win_event_callback),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    ),
+                ),
+            ];
+            for (name, hook) in entries {
+                if hook.is_invalid() {
+                    log_msg(
+                        LogLevel::Error,
+                        "winevent",
+                        &format!("The \"{name}\" window event hook was not installed"),
+                    );
+                } else {
+                    self.hooks.push((name, hook));
+                }
+            }
+        }
+    }
+
+    fn uninstall(&mut self) {
+        for (_, hook) in self.hooks.drain(..) {
+            if !hook.is_invalid() {
+                unsafe {
+                    let _ = UnhookWinEvent(hook);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for WinEventHooks {
+    fn drop(&mut self) {
+        self.uninstall();
+    }
+}
+
+struct UpdateCheckWorker {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl UpdateCheckWorker {
+    fn start() -> Option<Self> {
+        if glass_win_shell::package::is_packaged() {
+            return None;
+        }
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let worker_stop = Arc::clone(&stop);
+        let join = std::thread::Builder::new()
+            .name("glass-update-check".into())
+            .spawn(move || {
+                let mut offered: Option<String> = None;
+                let mut delays = vec![3u64, 20, 60].into_iter();
+                loop {
+                    let delay_secs = delays.next().unwrap_or(24 * 60 * 60);
+                    let (lock, cv) = &*worker_stop;
+                    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if *stopped {
+                        break;
+                    }
+                    let waited =
+                        cv.wait_timeout(stopped, std::time::Duration::from_secs(delay_secs));
+                    stopped = match waited {
+                        Ok((guard, _)) => guard,
+                        Err(e) => e.into_inner().0,
+                    };
+                    if *stopped {
+                        break;
+                    }
+                    drop(stopped);
+                    let Ok(cfg) = AppConfig::load_from_path(&AppConfig::config_path()) else {
+                        continue;
+                    };
+                    if !cfg.updates.updates_enabled || !cfg.updates.auto_check {
+                        delays = Vec::new().into_iter();
+                        continue;
+                    }
+                    let res = check_for_updates_startup_sync(&cfg.updates);
+                    if matches!(res, UpdateCheckResult::OfflineOrError(_)) {
+                        continue;
+                    }
+                    delays = Vec::new().into_iter();
+                    set_cached_update_check(Some(res.clone()));
+                    let dismissed = DISMISSED_UPDATE_VERSION.lock().ok().and_then(|g| g.clone());
+                    if let Some(rel) = should_prompt_startup_update(&res, dismissed.as_deref()) {
+                        let version = rel.version.to_string();
+                        if offered.as_deref() == Some(version.as_str()) {
+                            continue;
+                        }
+                        offered = Some(version);
+                        if let Ok(mut g) = STARTUP_UPDATE_TOAST.lock() {
+                            *g = Some(rel.clone());
+                        }
+                        wake_main_loop();
+                    }
+                }
+            })
+            .map_err(|e| log_msg(LogLevel::Error, "updates", &format!("no check thread: {e}")))
+            .ok()?;
+        Some(Self {
+            stop,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for UpdateCheckWorker {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.stop;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+        if let Some(join) = self.join.take() {
+            if join.join().is_err() {
+                log_msg(LogLevel::Error, "updates", "update check thread panicked");
+            }
+        }
+    }
+}
+
 fn shutdown_ui_caches_and_gfx() {
     glass_launchpad::destroy_launchpad();
     glass_spotlight::destroy_spotlight();
@@ -1275,6 +1561,17 @@ fn main() {
     ));
 
     let session_window = SessionWindowGuard::create();
+    let xbox_watcher = session_window.as_ref().and_then(|sw| {
+        glass_win_shell::register_gaming_fse_watcher(sw.hwnd, WM_APP_XBOX_MODE_CHANGED)
+    });
+    if !session::wait_for_xbox_mode_desktop(session_window.as_ref(), xbox_watcher.as_ref()) {
+        log_msg(LogLevel::Info, "startup", "Stopped before startup");
+        drop(xbox_watcher);
+        drop(session_window);
+        unsafe { OleUninitialize() };
+        drop(single_instance_guard);
+        return;
+    }
 
     let skip_legacy_prompt = args.iter().any(|a| a == "--no-legacy-prompt");
     let early_choice = (!skip_legacy_prompt && !AppConfig::config_path().exists()).then(|| {
@@ -1314,6 +1611,7 @@ fn main() {
                     &format!("Setup was closed, but the new config stays: {e}"),
                 );
             }
+            drop(xbox_watcher);
             drop(session_window);
             shutdown_ui_caches_and_gfx();
             shutdown_audio_thread_locals();
@@ -1453,6 +1751,35 @@ fn main() {
             ),
         );
     }
+    // Startup prompts (legacy migration, first run, What's New) pumped messages; Xbox mode may
+    // have started meanwhile. Wait again before any surface, worker, timer or hook is created.
+    // Without the session window or watcher the wait cannot wake up: warn once and start.
+    if session_window.is_none() || xbox_watcher.is_none() {
+        if glass_win_shell::gaming_fse_active() {
+            log_msg(
+                LogLevel::Warn,
+                "xbox_mode",
+                "Xbox mode is active, but its change watcher is unavailable; starting the shell",
+            );
+        }
+    } else {
+        loop {
+            if !session::wait_for_xbox_mode_desktop(session_window.as_ref(), xbox_watcher.as_ref())
+            {
+                log_msg(LogLevel::Info, "startup", "Stopped before startup");
+                drop(xbox_watcher);
+                drop(session_window);
+                shutdown_ui_caches_and_gfx();
+                shutdown_audio_thread_locals();
+                unsafe { OleUninitialize() };
+                drop(single_instance_guard);
+                return;
+            }
+            if !glass_win_shell::gaming_fse_active() {
+                break;
+            }
+        }
+    }
 
     // A run that died together with its watchdog left the Windows taskbar changed. Undo that before
     // this run saves the current state as the user's own.
@@ -1498,6 +1825,7 @@ fn main() {
         Ok(d) => d,
         Err(e) => {
             log_create_error("Dock (GlassShell closes)", &e);
+            drop(xbox_watcher);
             drop(session_window);
             emergency_restore_shell();
             signal_clean_exit_event(unsafe { GetCurrentProcessId() });
@@ -1516,14 +1844,7 @@ fn main() {
     let mut powertools = PowerToolsManager::new_with_hwnd(session_hwnd, config.powertools.clone());
     set_win_key_menu_enabled(config.general.win_key_opens_menu, session_hwnd.0 as isize);
     set_win_p_enabled(config.topbar.enabled, session_hwnd.0 as isize);
-    let toggle_watcher = SystemToggleWatcher::start(
-        session_hwnd.0 as isize,
-        WM_APP_SYSTEM_TOGGLES,
-        WM_APP_WALLPAPER_WATCHED,
-    );
-    if toggle_watcher.is_none() {
-        log_msg(LogLevel::Warn, "toggles", "watcher did not start");
-    }
+    let mut toggle_watcher = start_toggle_watcher(session_hwnd);
     sync_live_powertools_state(&config);
     sync_light_switch_timer(
         session_hwnd,
@@ -1763,11 +2084,7 @@ fn main() {
         PerMonitorOcclusionEngine::new_windows();
 
     // Event-driven CoreAudio volume/mute + default-device-change listener (0% idle CPU, zero polling).
-    let hw_audio_monitor = if !session_hwnd.0.is_null() {
-        HardwareAudioMonitor::start(session_hwnd.0 as isize, WM_APP_HARDWARE_VOLUME)
-    } else {
-        None
-    };
+    let mut hw_audio_monitor = start_hardware_audio_monitor(session_hwnd);
 
     // One-shot post-startup GPU & working-set trim once initial shaders, fonts, and icons settle
     // (kills itself immediately on fire -> zero permanent idle timers).
@@ -1780,47 +2097,7 @@ fn main() {
     // Background update check ~3s after launch, then daily (short timeouts, silent on
     // error/up-to-date). The settings are re-read each round, so the switches apply live.
     // The Store updates its own package.
-    let update_loop = move || {
-        let mut offered: Option<String> = None;
-        let mut delays = vec![3u64, 20, 60].into_iter();
-        loop {
-            let delay_secs = delays.next().unwrap_or(24 * 60 * 60);
-            std::thread::sleep(std::time::Duration::from_secs(delay_secs));
-            let Ok(cfg) = AppConfig::load_from_path(&AppConfig::config_path()) else {
-                continue;
-            };
-            if !cfg.updates.updates_enabled || !cfg.updates.auto_check {
-                delays = Vec::new().into_iter();
-                continue;
-            }
-            let res = check_for_updates_startup_sync(&cfg.updates);
-            if matches!(res, UpdateCheckResult::OfflineOrError(_)) {
-                continue;
-            }
-            delays = Vec::new().into_iter();
-            set_cached_update_check(Some(res.clone()));
-            let dismissed = DISMISSED_UPDATE_VERSION.lock().ok().and_then(|g| g.clone());
-            if let Some(rel) = should_prompt_startup_update(&res, dismissed.as_deref()) {
-                let version = rel.version.to_string();
-                if offered.as_deref() == Some(version.as_str()) {
-                    continue;
-                }
-                offered = Some(version);
-                if let Ok(mut g) = STARTUP_UPDATE_TOAST.lock() {
-                    *g = Some(rel.clone());
-                }
-                wake_main_loop();
-            }
-        }
-    };
-    if !glass_win_shell::package::is_packaged() {
-        if let Err(e) = std::thread::Builder::new()
-            .name("glass-update-check".into())
-            .spawn(update_loop)
-        {
-            log_msg(LogLevel::Error, "updates", &format!("no check thread: {e}"));
-        }
-    }
+    let mut update_worker = UpdateCheckWorker::start();
 
     let mut restart_requested = false;
     let mut pending_staged_update: Option<glass_win_shell::StagedUpdate> = None;
@@ -1829,97 +2106,8 @@ fn main() {
         sync_spotlight_hotkey(config.general.spotlight_enabled, session_hwnd);
         sync_volume_hotkeys(config.notifications.enabled, session_hwnd);
 
-        let hook_fg = SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            // With our own windows: see the callback.
-            WINEVENT_OUTOFCONTEXT,
-        );
-        let hook_min = SetWinEventHook(
-            EVENT_SYSTEM_MINIMIZESTART,
-            EVENT_SYSTEM_MINIMIZEEND,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        let hook_obj = SetWinEventHook(
-            EVENT_OBJECT_CREATE,
-            EVENT_OBJECT_DESTROY,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        let hook_show = SetWinEventHook(
-            EVENT_OBJECT_SHOW,
-            EVENT_OBJECT_HIDE,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        let hook_cloak = SetWinEventHook(
-            EVENT_OBJECT_CLOAKED,
-            EVENT_OBJECT_UNCLOAKED,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        let hook_loc = SetWinEventHook(
-            EVENT_OBJECT_LOCATIONCHANGE,
-            EVENT_OBJECT_LOCATIONCHANGE,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        let hook_move = SetWinEventHook(
-            EVENT_SYSTEM_MOVESIZESTART,
-            EVENT_SYSTEM_MOVESIZEEND,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        let hook_name = SetWinEventHook(
-            EVENT_OBJECT_NAMECHANGE,
-            EVENT_OBJECT_NAMECHANGE,
-            None,
-            Some(win_event_callback),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        for (name, hook) in [
-            ("foreground", hook_fg),
-            ("minimize", hook_min),
-            ("create and destroy", hook_obj),
-            ("show and hide", hook_show),
-            ("cloak", hook_cloak),
-            ("location", hook_loc),
-            ("move and size", hook_move),
-            ("name", hook_name),
-        ] {
-            if hook.is_invalid() {
-                log_msg(
-                    LogLevel::Error,
-                    "winevent",
-                    &format!("The \"{name}\" window event hook was not installed"),
-                );
-            }
-        }
+        let mut win_event_hooks = WinEventHooks { hooks: Vec::new() };
+        win_event_hooks.install();
         glass_gfx::register_bg_shell_tick(bg_shell_is_animating, bg_shell_step_once);
         glass_gfx::theme_fade::register_cover(cover_screen_for_theme_change);
         glass_gfx::register_shell_close(ask_session_to_quit);
@@ -1928,6 +2116,10 @@ fn main() {
         let mut quit_requested = false;
         let mut session_locked = false;
         let mut display_off = false;
+        let mut xbox_mode_active = false;
+        let mut shell_hard_suspended = false;
+        let mut pending_display_changed = false;
+        let mut pending_graphics_lost = false;
         let (mut on_battery, mut battery_saver) = get_battery_status_full()
             .map(|(_, charging, saver)| (!charging, saver))
             .unwrap_or((false, false));
@@ -1960,7 +2152,206 @@ fn main() {
         let mut pads_wait = false;
         let mut names_shown = glass_core::device_names_generation();
 
-        loop {
+        'main_loop: loop {
+            if shell_hard_suspended {
+                while let Some(cmd) = CMD_QUEUE.with(|q| q.borrow_mut().pop_front()) {
+                    match cmd {
+                        ShellCommand::XboxModeChanged => {
+                            xbox_mode_active = glass_win_shell::gaming_fse_active();
+                        }
+                        ShellCommand::SessionLockChanged(locked) => {
+                            session_locked = locked;
+                        }
+                        ShellCommand::DisplayStateChanged(state) => {
+                            display_off = state == DisplayPowerState::Off;
+                        }
+                        ShellCommand::PowerSourceChanged(src) => {
+                            on_battery = src == PowerSourceState::Battery;
+                        }
+                        ShellCommand::EnergySaverChanged(saver) => {
+                            battery_saver = saver;
+                        }
+                        ShellCommand::DisplayChanged => {
+                            pending_display_changed = true;
+                        }
+                        ShellCommand::GraphicsDeviceLost => {
+                            pending_graphics_lost = true;
+                        }
+                        ShellCommand::RestartApp => {
+                            restart_requested = true;
+                            quit_requested = true;
+                        }
+                        ShellCommand::Quit => {
+                            quit_requested = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if quit_requested {
+                    break;
+                }
+                if shell_hard_suspended
+                    && xbox_shell_should_resume(xbox_mode_active, session_locked, display_off)
+                {
+                    let now_paused = session_locked || display_off;
+                    log_msg(
+                        LogLevel::Info,
+                        "xbox_mode",
+                        "Xbox mode ended; resuming the shell",
+                    );
+                    handle_banner_session_lock(now_paused);
+                    if let Some(ref w) = widgets {
+                        w.set_power_paused(now_paused);
+                    }
+                    if let Some(ref tb) = topbar {
+                        tb.set_suspended(now_paused);
+                    }
+                    if let Some(ref isl) = standalone_island {
+                        isl.set_suspended(now_paused);
+                    }
+                    if let Some(ref w) = widgets {
+                        w.set_shell_suspended(false);
+                    }
+                    if let Some(ref isl) = standalone_island {
+                        isl.set_shell_suspended(false);
+                    }
+                    if let Some(ref tb) = topbar {
+                        tb.set_shell_suspended(false);
+                    }
+                    dock.set_shell_suspended(false);
+                    shell_hard_suspended = false;
+                    SHELL_HARD_SUSPENDED.store(false, Ordering::Release);
+                    BG_POWER_PAUSED.store(now_paused, Ordering::Release);
+                    glass_gfx::set_bg_shell_ticks_paused(false);
+                    win_event_hooks.install();
+                    let os_reduced_motion = is_os_reduced_motion_enabled();
+                    sync_motion(&config.animations, os_reduced_motion);
+                    glass_win_shell::set_haptics_enabled(
+                        config.general.haptics_enabled && !os_reduced_motion,
+                    );
+                    glass_win_shell::audio_viz_set_game_silence(
+                        IN_FULLSCREEN_GAME.load(Ordering::Acquire),
+                    );
+                    let lang = detect_os_lang(&config.general.language);
+                    let eff_theme = effective_theme_for(&config);
+                    let island_active = glass_island_effective_active(
+                        &config,
+                        topbar.is_some(),
+                        standalone_island.is_some(),
+                    );
+                    glass_island_set_fullscreen_hidden(is_any_foreground_fullscreen());
+                    apply_glass_island_config(
+                        island_active,
+                        &eff_theme,
+                        lang.is_rtl(),
+                        config.topbar.clock_24h,
+                    );
+                    set_notification_routing_config(
+                        config.notifications.enabled,
+                        config.notifications.show_windows_banners,
+                        config.notifications.banner_position,
+                        &eff_theme,
+                        lang.is_rtl(),
+                        lang,
+                    );
+                    update_notification_banner_style(
+                        config.notifications.banner_position,
+                        &eff_theme,
+                        lang.is_rtl(),
+                    );
+                    set_glass_island_top_clearance(
+                        if config.topbar.enabled && !config.topbar.reserve_work_area {
+                            config.topbar.height
+                        } else {
+                            0.0
+                        },
+                    );
+                    set_glass_island_dock_clearance(dock.current_bottom_clearance_dip());
+                    sync_notification_bridge(
+                        &config,
+                        &mut notif_bridge,
+                        session_hwnd,
+                        island_active,
+                    );
+                    powertools.apply_config(config.powertools.clone());
+                    glass_powertools::set_awake_enabled(config.powertools.awake);
+                    set_win_key_menu_enabled(
+                        config.general.win_key_opens_menu,
+                        session_hwnd.0 as isize,
+                    );
+                    set_win_p_enabled(config.topbar.enabled, session_hwnd.0 as isize);
+                    set_win_key_session_locked(now_paused);
+                    set_win_key_fullscreen_suppressed(is_any_foreground_fullscreen());
+                    set_alt_tab_fullscreen_suppressed(now_paused);
+                    sync_spotlight_hotkey(config.general.spotlight_enabled, session_hwnd);
+                    sync_volume_hotkeys(config.notifications.enabled, session_hwnd);
+                    reinstall_input_hooks();
+                    let game_hib = IN_FULLSCREEN_GAME.load(Ordering::Acquire);
+                    set_tray_reader_suspended(now_paused || game_hib);
+                    set_mic_monitor_suspended(now_paused || game_hib);
+                    toggle_watcher = start_toggle_watcher(session_hwnd);
+                    hw_audio_monitor = start_hardware_audio_monitor(session_hwnd);
+                    update_worker = UpdateCheckWorker::start();
+                    apply_layout_indicator_config(LayoutIndicatorConfig {
+                        flash_enabled: config.notifications.layout_flash_enabled,
+                        switch_assist: config.general.layout_switch_assist,
+                        show_over_fullscreen: config.notifications.layout_always_on_top,
+                        hide_fullscreen: config.notifications.layout_hide_fullscreen,
+                        glass_island_enabled: island_active
+                            && config.topbar.glass_island.show_layout_flash,
+                        banner_position: config.notifications.banner_position,
+                        theme: eff_theme.clone(),
+                        rtl: lang.is_rtl(),
+                    });
+                    sync_spaces_snap_config(&glass_core::SpacesStore::load(), &eff_theme, lang);
+                    set_layout_change_callback(Some(Box::new(|| {
+                        push_cmd(ShellCommand::RefreshTopBarStatus);
+                        wake_main_loop();
+                    })));
+                    sync_light_switch_timer(
+                        session_hwnd,
+                        config.powertools.light_switch
+                            && config.theme.resolved_mode() == glass_core::ThemeMode::Schedule,
+                    );
+                    sync_wallpaper_slideshow_timer(session_hwnd, &config);
+                    if config.powertools.light_switch
+                        && config.theme.resolved_mode() == glass_core::ThemeMode::Schedule
+                    {
+                        push_cmd(ShellCommand::CheckLightSwitch);
+                    }
+                    sync_file_transfer_monitor(&mut file_transfer_monitor, &config, island_active);
+                    if let Some(ref m) = file_transfer_monitor {
+                        // Re-check the current Explorer transfer / partial download right away.
+                        m.wake_explorer_check();
+                    }
+                    // The host island cleared these cells on suspend: publish them again, also
+                    // when there is no top bar (the standalone island).
+                    glass_win_shell::poke_active_media_session_monitor();
+                    let bt: Vec<BtDeviceInfo> = prev_bt_devices.values().cloned().collect();
+                    publish_device_cards(&bt, lang);
+                    push_cmd(ShellCommand::RefreshWindows);
+                    push_cmd(ShellCommand::SyncSystemSettings);
+                    if pending_display_changed {
+                        pending_display_changed = false;
+                        push_cmd(ShellCommand::DisplayChanged);
+                    }
+                    if pending_graphics_lost {
+                        pending_graphics_lost = false;
+                        push_cmd(ShellCommand::GraphicsDeviceLost);
+                    }
+                    push_cmd(ShellCommand::ProbeWifiStatus);
+                }
+                if !shell_hard_suspended {
+                    continue;
+                }
+                let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
+                if ret.0 <= 0 {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                continue;
+            }
             if let Ok(mut g) = PENDING_BT_DEVICES.try_lock() {
                 if let Some(devs) = g.take() {
                     record_bt_history(&devs);
@@ -1977,7 +2368,9 @@ fn main() {
                 }
             }
             let cadence = probe_cadence(ProbeContext {
-                fullscreen_game: IN_FULLSCREEN_GAME.load(Ordering::Acquire),
+                fullscreen_game: IN_FULLSCREEN_GAME.load(Ordering::Acquire)
+                    || xbox_mode_active
+                    || shell_hard_suspended,
                 session_locked,
                 display_off,
                 on_battery,
@@ -3495,6 +3888,102 @@ fn main() {
                             }
                         }
                     }
+                    ShellCommand::XboxModeChanged => {
+                        let active = glass_win_shell::gaming_fse_active();
+                        xbox_mode_active = active;
+                        if active && !shell_hard_suspended {
+                            log_msg(
+                                LogLevel::Info,
+                                "xbox_mode",
+                                "Xbox mode started; pausing the shell",
+                            );
+                            glass_gfx::dismiss_active_modal();
+                            close_spotlight_if_open();
+                            close_launchpad_if_open();
+                            close_start_if_open();
+                            close_quick_look();
+                            SHELL_HARD_SUSPENDED.store(true, Ordering::Release);
+                            BG_POWER_PAUSED.store(true, Ordering::Release);
+                            handle_banner_session_lock(true);
+                            clear_app_notification_banners();
+                            destroy_notification_banners();
+                            glass_powertools::destroy_hud_toast();
+                            dock.set_shell_suspended(true);
+                            if let Some(ref tb) = topbar {
+                                tb.set_shell_suspended(true);
+                            }
+                            if let Some(ref isl) = standalone_island {
+                                isl.set_shell_suspended(true);
+                            }
+                            if let Some(ref w) = widgets {
+                                w.set_shell_suspended(true);
+                            }
+                            notif_bridge = None;
+                            NOTIF_BRIDGE_ACTIVE.store(false, Ordering::Release);
+                            hw_audio_monitor = None;
+                            toggle_watcher = None;
+                            update_worker = None;
+                            sync_file_transfer_monitor(&mut file_transfer_monitor, &config, false);
+                            set_tray_reader_suspended(true);
+                            set_mic_monitor_suspended(true);
+                            stop_pods_watch();
+                            stop_ear_pause();
+                            EAR_WATCH.store(false, Ordering::Release);
+                            ear_ids.clear();
+                            last_worn = None;
+                            powertools.apply_config(powertools_disabled_config());
+                            glass_powertools::set_awake_enabled(false);
+                            glass_powertools::stop_cursor_blur();
+                            destroy_layout_indicator();
+                            destroy_quick_look();
+                            destroy_alt_tab_switcher();
+                            destroy_spaces_snap();
+                            set_win_key_menu_enabled(false, session_hwnd.0 as isize);
+                            set_win_p_enabled(false, session_hwnd.0 as isize);
+                            destroy_win_key_hook();
+                            set_win_key_session_locked(true);
+                            set_alt_tab_fullscreen_suppressed(true);
+                            sync_spotlight_hotkey(false, session_hwnd);
+                            sync_volume_hotkeys(false, session_hwnd);
+                            shutdown_input_hooks();
+                            glass_win_shell::set_haptics_enabled(false);
+                            glass_win_shell::audio_viz_set_game_silence(true);
+                            glass_gfx::set_bg_shell_ticks_paused(true);
+                            win_event_hooks.uninstall();
+                            let lang = detect_os_lang(&config.general.language);
+                            let eff_theme = effective_theme_for(&config);
+                            apply_glass_island_config(
+                                false,
+                                &eff_theme,
+                                lang.is_rtl(),
+                                config.topbar.clock_24h,
+                            );
+                            kill_shell_session_timers(session_hwnd);
+                            if let Some(ref sw) = session_window {
+                                arm_battery_timers(sw.hwnd, None, false, false);
+                            }
+                            armed = Some((
+                                None,
+                                DONGLE_PRESENT.load(Ordering::Acquire),
+                                !pods_ids.is_empty(),
+                            ));
+                            if let Ok(mut g) = PENDING_BT_DEVICES.lock() {
+                                *g = None;
+                            }
+                            if let Ok(mut g) = PENDING_WIFI_SSID.lock() {
+                                *g = None;
+                            }
+                            if let Ok(mut g) = PENDING_BG_TOASTS.lock() {
+                                g.clear();
+                            }
+                            if let Ok(mut g) = STARTUP_UPDATE_TOAST.lock() {
+                                *g = None;
+                            }
+                            BG_POWER_PAUSED.store(true, Ordering::Release);
+                            shell_hard_suspended = true;
+                            continue 'main_loop;
+                        }
+                    }
                     ShellCommand::SessionLockChanged(locked) => {
                         let was_paused = session_locked || display_off;
                         session_locked = locked;
@@ -3659,6 +4148,7 @@ fn main() {
                                         if !pass.silent
                                             || attempt + 1 == DONGLE_RETRIES
                                             || IN_FULLSCREEN_GAME.load(Ordering::Acquire)
+                                            || BG_POWER_PAUSED.load(Ordering::Acquire)
                                         {
                                             break;
                                         }
@@ -4224,30 +4714,7 @@ fn main() {
 
         sync_spotlight_hotkey(false, session_hwnd);
         sync_volume_hotkeys(false, session_hwnd);
-        if !hook_fg.is_invalid() {
-            let _ = UnhookWinEvent(hook_fg);
-        }
-        if !hook_min.is_invalid() {
-            let _ = UnhookWinEvent(hook_min);
-        }
-        if !hook_obj.is_invalid() {
-            let _ = UnhookWinEvent(hook_obj);
-        }
-        if !hook_show.is_invalid() {
-            let _ = UnhookWinEvent(hook_show);
-        }
-        if !hook_cloak.is_invalid() {
-            let _ = UnhookWinEvent(hook_cloak);
-        }
-        if !hook_loc.is_invalid() {
-            let _ = UnhookWinEvent(hook_loc);
-        }
-        if !hook_move.is_invalid() {
-            let _ = UnhookWinEvent(hook_move);
-        }
-        if !hook_name.is_invalid() {
-            let _ = UnhookWinEvent(hook_name);
-        }
+        drop(win_event_hooks);
     }
 
     // The last chance for changes that could not be written; `save` logs a failure.
@@ -4264,6 +4731,7 @@ fn main() {
     set_overlay_wake_hwnd(0);
     MAIN_WAKE_HWND.store(0, Ordering::SeqCst);
     TRANSFERS_MONITOR_ACTIVE.store(false, Ordering::Release);
+    drop(update_worker);
     drop(hw_audio_monitor);
     drop(file_transfer_monitor);
     drop(notif_bridge);
@@ -4274,6 +4742,7 @@ fn main() {
     drop(dock);
     // Its thread posts to the session window and uses WinRT: both must still be there.
     drop(toggle_watcher);
+    drop(xbox_watcher);
     drop(session_window);
     restore_all_hidden_tray_windows();
     glass_win_shell::restore_all_display_gamma_ramps();
@@ -4562,5 +5031,39 @@ mod tests {
         assert!(!is_abort_panic(
             "panicked at x.rs:1:1:\nindex out of bounds"
         ));
+    }
+
+    #[test]
+    fn xbox_mode_waits_only_when_the_watcher_can_wake_it() {
+        assert!(!xbox_shell_should_wait_at_startup(false, true));
+        assert!(!xbox_shell_should_wait_at_startup(true, false));
+        assert!(xbox_shell_should_wait_at_startup(true, true));
+    }
+
+    #[test]
+    fn xbox_mode_resumes_only_after_the_desktop_is_back() {
+        assert!(!xbox_shell_should_resume(true, false, false));
+        assert!(!xbox_shell_should_resume(false, true, false));
+        assert!(!xbox_shell_should_resume(false, false, true));
+        assert!(xbox_shell_should_resume(false, false, false));
+    }
+
+    #[test]
+    fn xbox_pause_disables_every_powertool_hook_and_hotkey() {
+        let off = powertools_disabled_config();
+        assert!(!off.always_on_top);
+        assert!(!off.awake);
+        assert!(!off.color_picker);
+        assert!(!off.window_hopper);
+        assert!(!off.plain_text_paste);
+        assert!(!off.light_switch);
+        assert!(!off.screen_ruler);
+        assert!(!off.fancy_zones);
+        assert!(!off.power_display);
+        assert!(!off.grab_and_move);
+        assert!(!off.clipboard_history);
+        assert!(!off.quick_look);
+        assert!(!off.center_window);
+        assert!(!off.alt_tab_switcher);
     }
 }

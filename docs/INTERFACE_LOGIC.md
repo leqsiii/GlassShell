@@ -61,6 +61,7 @@ Rules of the stack (`gfx/popover.rs`):
 | PowerTools hotkeys, Settings open | run directly: `dispatch_live_powertool_hotkey_guarded` |
 | A lone Win tap, Settings open | Settings closes (`close_open_settings`), then the chosen menu opens; the answer "stay" drops the tap |
 | Win+P, Settings open | nothing |
+| Xbox mode starts, Settings open or a modal is up | the watcher calls `glass_gfx::dismiss_all_modals()` and `glass_settings_ui::force_close_open_settings()`, then queues `ShellCommand::XboxModeChanged`; the main loop pauses the whole shell. Settings hides at once and closes once a running apply returns its result |
 | Timers and probes (`SlideshowTick`, `CheckLightSwitch`, `ScanPods`, …) | one of each waits, see `is_catch_up_command` |
 | Windows notifications, Settings open | Windows shows them itself; they are not shown again afterwards |
 
@@ -96,6 +97,7 @@ Two parts that change different settings at the same time both keep their change
 | Control Center tiles | Control Center itself | the bar and the standalone Island open the same layout |
 | Pinned apps | the Dock, Start and Launchpad, each has its own list | only the one where it was pinned |
 | Notifications on/off | Settings | banners, toasts and the native popups of Windows, together |
+| Xbox mode (Full Screen Experience) | Windows only | `register_gaming_fse_watcher` posts `WM_APP_XBOX_MODE_CHANGED` to the session window and `gaming_fse_active` is the truth. While it is active, `DockController::set_shell_suspended`, `TopBarController::set_shell_suspended`, `StandaloneIslandController::set_shell_suspended` and `WidgetsController::set_shell_suspended` hide and suspend the surfaces; `PowerToolsManager`, hooks, hotkeys, timers, banners, toasts and listeners stop, and open Settings and popups close. It resumes only when Xbox mode is off and neither `session_locked` nor `display_off` is set. |
 
 A switch never keeps its own truth. It shows the config, or what Windows reports, and changes when that changes.
 

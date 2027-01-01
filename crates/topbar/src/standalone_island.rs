@@ -479,6 +479,8 @@ struct StandaloneState {
     visible: bool,
     suspended: bool,
     fullscreen_hidden: bool,
+    /// Hard shell suspension (Xbox Full Screen Experience).
+    shell_suspended: bool,
     view: IslandView,
     /// The last open view: a card keeps its content while it fades away.
     shown: IslandView,
@@ -617,6 +619,7 @@ impl StandaloneState {
                 .map(|m| m.is_playing && m.has_track())
                 .unwrap_or(false);
         self.visible
+            && !self.shell_suspended
             && playing
             && (self.config.media.visualizer_in_island || self.config.media.beat_border_in_island)
             && self.tokens.motion.enabled
@@ -768,7 +771,7 @@ impl StandaloneState {
     }
 
     fn step_frame(&mut self) -> bool {
-        if !self.visible {
+        if !self.visible || self.shell_suspended {
             self.animating = false;
             return false;
         }
@@ -972,7 +975,7 @@ impl StandaloneState {
     }
 
     fn render(&mut self) {
-        if !self.visible {
+        if !self.visible || self.shell_suspended {
             return;
         }
         self.hover_fade
@@ -1682,6 +1685,7 @@ impl StandaloneIslandController {
                 visible: false,
                 suspended: false,
                 fullscreen_hidden: false,
+                shell_suspended: false,
                 view: IslandView::Resting,
                 shown: IslandView::Resting,
                 hovered: false,
@@ -1786,8 +1790,9 @@ impl StandaloneIslandController {
             c.try_borrow()
                 .ok()
                 .and_then(|g| {
-                    g.as_ref()
-                        .map(|st| st.visible && (st.animating || st.eq_needs_frames()))
+                    g.as_ref().map(|st| {
+                        st.visible && !st.shell_suspended && (st.animating || st.eq_needs_frames())
+                    })
                 })
                 .unwrap_or(false)
         })
@@ -1826,6 +1831,39 @@ impl StandaloneIslandController {
             }
         });
     }
+
+    /// Hard shell suspension for Xbox Full Screen Experience: hides the Island and its backdrop,
+    /// stops every timer/audio lease and blocks frames/input until resumed.
+    pub fn set_shell_suspended(&self, suspended: bool) {
+        let st = ISLAND_STATE.with(|c| {
+            let Ok(mut g) = c.try_borrow_mut() else {
+                log_msg(
+                    LogLevel::Warn,
+                    "island",
+                    "Shell suspension skipped: the Island is busy",
+                );
+                return None;
+            };
+            let st = g.as_ref()?;
+            if st.shell_suspended == suspended {
+                return None;
+            }
+            g.take()
+        });
+        let Some(mut st) = st else {
+            return;
+        };
+        if suspended {
+            st.suspend_shell();
+        } else {
+            st.resume_shell();
+        }
+        ISLAND_STATE.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(st);
+            }
+        });
+    }
 }
 
 impl StandaloneIslandController {
@@ -1836,7 +1874,9 @@ impl StandaloneIslandController {
                 .ok()
                 .and_then(|g| {
                     g.as_ref().map(|st| {
-                        st.visible && (st.moving || (st.animating && !st.eq_needs_frames()))
+                        st.visible
+                            && !st.shell_suspended
+                            && (st.moving || (st.animating && !st.eq_needs_frames()))
                     })
                 })
                 .unwrap_or(false)
@@ -1895,8 +1935,9 @@ pub fn is_standalone_island_animating_global() -> bool {
         c.try_borrow()
             .ok()
             .and_then(|g| {
-                g.as_ref()
-                    .map(|st| st.visible && (st.animating || st.eq_needs_frames()))
+                g.as_ref().map(|st| {
+                    st.visible && !st.shell_suspended && (st.animating || st.eq_needs_frames())
+                })
             })
             .unwrap_or(false)
     })

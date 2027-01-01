@@ -51,6 +51,9 @@ impl WidgetsHost {
     }
 
     pub(super) fn trigger_weather_fetch(&mut self, force: bool) {
+        if self.shell_suspended {
+            return;
+        }
         let has_weather_consumer = self.config.widgets.items.iter().any(|w| {
             matches!(w.kind, WidgetKind::Weather | WidgetKind::Notifications)
                 || (w.kind == WidgetKind::Stack && w.stack_items.contains(&WidgetKind::Weather))

@@ -31,8 +31,8 @@ use windows::Win32::System::Registry::{
     REG_QWORD, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent, WaitForMultipleObjects,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, OpenProcess, QueryFullProcessImageNameW, ResetEvent, SetEvent,
+    WaitForMultipleObjects, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -1274,7 +1274,186 @@ pub struct MicrophoneActivityService {
     camera_event_driven: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     stop_event: Option<Arc<OwnedEventHandle>>,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: std::sync::Mutex<Option<thread::JoinHandle<()>>>,
+    notify_hwnd: isize,
+    notify_msg: u32,
+    suspended: AtomicBool,
+}
+
+fn spawn_mic_monitor(
+    current: &Arc<Mutex<MicrophoneUsageState>>,
+    camera_state: &Arc<Mutex<CameraActivityStateMachine>>,
+    camera_active: &Arc<AtomicBool>,
+    camera_event_driven: &Arc<AtomicBool>,
+    stop_flag: &Arc<AtomicBool>,
+    stop_event: &Option<Arc<OwnedEventHandle>>,
+    notify_hwnd: isize,
+    notify_msg: u32,
+) -> Option<thread::JoinHandle<()>> {
+    let cur_bg = Arc::clone(current);
+    let cam_st_bg = Arc::clone(camera_state);
+    let cam_act_bg = Arc::clone(camera_active);
+    let cam_ed_bg = Arc::clone(camera_event_driven);
+    let stop_bg = Arc::clone(stop_flag);
+    let stop_ev_bg = stop_event.clone();
+
+    thread::Builder::new()
+        .name("glass-mic-monitor".into())
+        .spawn(move || {
+            // Initialize COM MTA and IMMDeviceEnumerator ONCE for the worker's lifetime.
+            let _com = ComApartmentGuard::init_mta().ok();
+            let mut enumerator: Option<IMMDeviceEnumerator> =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
+            // Attach event-driven Media Foundation camera sensor monitor on this same MTA thread
+            // (zero extra threads; falls back silently to ConsentStore when unsupported).
+            let camera_mf_guard = MfSensorMonitorGuard::try_start(
+                Arc::clone(&cam_st_bg),
+                Arc::clone(&cam_act_bg),
+                Arc::clone(&stop_bg),
+                notify_hwnd,
+                notify_msg,
+                true,
+            );
+            if camera_mf_guard.is_some() {
+                cam_ed_bg.store(true, Ordering::Release);
+            }
+
+            let reg_key = {
+                let path_w = to_wide_null(CONSENT_MIC_KEY);
+                let mut hkey = HKEY::default();
+                let ok = unsafe {
+                    RegOpenKeyExW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(path_w.as_ptr()),
+                        0,
+                        KEY_READ | KEY_NOTIFY,
+                        &mut hkey,
+                    )
+                    .0 == 0
+                };
+                if ok {
+                    Some(OwnedRegKey(hkey))
+                } else {
+                    None
+                }
+            };
+            let reg_event = OwnedEventHandle::create(false);
+            let mut reg_armed = false;
+
+            let mut last = MicrophoneUsageState::default();
+            let mut unchanged_streak: u32 = 0;
+            let wake_ev = mic_wake_event();
+            while !stop_bg.load(Ordering::Acquire) {
+                if MIC_MONITOR_SUSPENDED.load(Ordering::Acquire) {
+                    if let Some(ref se) = stop_ev_bg {
+                        let wait_res = if let Some(we) = wake_ev {
+                            let handles = [se.raw(), we.raw()];
+                            // SAFETY: Both handles are valid owned Win32 event handles.
+                            unsafe { WaitForMultipleObjects(&handles, false, u32::MAX) }
+                        } else {
+                            let handles = [se.raw()];
+                            // SAFETY: `se.raw()` is a valid owned Win32 event handle.
+                            unsafe { WaitForMultipleObjects(&handles, false, 60_000) }
+                        };
+                        if wait_res == WAIT_OBJECT_0 {
+                            break;
+                        }
+                    } else {
+                        thread::sleep(std::time::Duration::from_millis(1_000));
+                    }
+                    unchanged_streak = 0;
+                    continue;
+                }
+
+                let next = query_microphone_usage_with_enumerator(&mut enumerator);
+                if next != last {
+                    unchanged_streak = 0;
+                    last = next.clone();
+                    if let Ok(mut g) = cur_bg.lock() {
+                        *g = next;
+                    }
+                    if notify_hwnd != 0 && notify_msg != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(notify_hwnd as *mut _),
+                                notify_msg,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                } else {
+                    unchanged_streak = unchanged_streak.saturating_add(1);
+                }
+
+                if stop_bg.load(Ordering::Acquire) {
+                    break;
+                }
+
+                if !reg_armed {
+                    if let (Some(ref rk), Some(ref re)) = (&reg_key, &reg_event) {
+                        let err = unsafe {
+                            RegNotifyChangeKeyValue(
+                                rk.0,
+                                true,
+                                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                                re.raw(),
+                                true,
+                            )
+                        };
+                        reg_armed = err.0 == 0;
+                    }
+                }
+
+                let timeout_ms =
+                    compute_mic_poll_timeout_gated_ms(last.active, reg_armed, unchanged_streak);
+                if let Some(ref se) = stop_ev_bg {
+                    let mut handles = [HANDLE::default(); 3];
+                    handles[0] = se.raw();
+                    let mut count = 1usize;
+                    let reg_slot = if reg_armed {
+                        if let Some(ref re) = reg_event {
+                            let idx = count;
+                            handles[count] = re.raw();
+                            count += 1;
+                            Some(idx as u32)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(we) = wake_ev {
+                        handles[count] = we.raw();
+                        count += 1;
+                    }
+                    // SAFETY: `handles[..count]` holds valid open Win32 event handles.
+                    let wait_res =
+                        unsafe { WaitForMultipleObjects(&handles[..count], false, timeout_ms) };
+                    if wait_res == WAIT_OBJECT_0 {
+                        break;
+                    }
+                    if Some(wait_res.0 - WAIT_OBJECT_0.0) == reg_slot {
+                        reg_armed = false;
+                        unchanged_streak = 0;
+                    }
+                } else {
+                    let fallback_ms = timeout_ms.min(60_000) as u64;
+                    thread::sleep(std::time::Duration::from_millis(fallback_ms));
+                }
+            }
+            drop(camera_mf_guard);
+            drop(enumerator);
+        })
+        .map_err(|e| {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Warn,
+                "microphone",
+                &format!("microphone monitor worker could not start: {e}"),
+            );
+            e
+        })
+        .ok()
 }
 
 impl MicrophoneActivityService {
@@ -1287,162 +1466,16 @@ impl MicrophoneActivityService {
         let camera_event_driven = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_event = OwnedEventHandle::create(true).map(Arc::new);
-        let cur_bg = Arc::clone(&current);
-        let cam_st_bg = Arc::clone(&camera_state);
-        let cam_act_bg = Arc::clone(&camera_active);
-        let cam_ed_bg = Arc::clone(&camera_event_driven);
-        let stop_bg = Arc::clone(&stop_flag);
-        let stop_ev_bg = stop_event.clone();
-
-        let handle = thread::Builder::new()
-            .name("glass-mic-monitor".into())
-            .spawn(move || {
-                // Initialize COM MTA and IMMDeviceEnumerator ONCE for the worker's lifetime.
-                let _com = ComApartmentGuard::init_mta().ok();
-                let mut enumerator: Option<IMMDeviceEnumerator> =
-                    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
-                // Attach event-driven Media Foundation camera sensor monitor on this same MTA thread
-                // (zero extra threads; falls back silently to ConsentStore when unsupported).
-                let camera_mf_guard = MfSensorMonitorGuard::try_start(
-                    Arc::clone(&cam_st_bg),
-                    Arc::clone(&cam_act_bg),
-                    Arc::clone(&stop_bg),
-                    notify_hwnd,
-                    notify_msg,
-                    true,
-                );
-                if camera_mf_guard.is_some() {
-                    cam_ed_bg.store(true, Ordering::Release);
-                }
-
-                let reg_key = {
-                    let path_w = to_wide_null(CONSENT_MIC_KEY);
-                    let mut hkey = HKEY::default();
-                    let ok = unsafe {
-                        RegOpenKeyExW(
-                            HKEY_CURRENT_USER,
-                            PCWSTR(path_w.as_ptr()),
-                            0,
-                            KEY_READ | KEY_NOTIFY,
-                            &mut hkey,
-                        )
-                        .0 == 0
-                    };
-                    if ok {
-                        Some(OwnedRegKey(hkey))
-                    } else {
-                        None
-                    }
-                };
-                let reg_event = OwnedEventHandle::create(false);
-                let mut reg_armed = false;
-
-                let mut last = MicrophoneUsageState::default();
-                let mut unchanged_streak: u32 = 0;
-                let wake_ev = mic_wake_event();
-                while !stop_bg.load(Ordering::Acquire) {
-                    if MIC_MONITOR_SUSPENDED.load(Ordering::Acquire) {
-                        if let Some(ref se) = stop_ev_bg {
-                            let wait_res = if let Some(we) = wake_ev {
-                                let handles = [se.raw(), we.raw()];
-                                // SAFETY: Both handles are valid owned Win32 event handles.
-                                unsafe { WaitForMultipleObjects(&handles, false, u32::MAX) }
-                            } else {
-                                let handles = [se.raw()];
-                                // SAFETY: `se.raw()` is a valid owned Win32 event handle.
-                                unsafe { WaitForMultipleObjects(&handles, false, 60_000) }
-                            };
-                            if wait_res == WAIT_OBJECT_0 {
-                                break;
-                            }
-                        } else {
-                            thread::sleep(std::time::Duration::from_millis(1_000));
-                        }
-                        unchanged_streak = 0;
-                        continue;
-                    }
-
-                    let next = query_microphone_usage_with_enumerator(&mut enumerator);
-                    if next != last {
-                        unchanged_streak = 0;
-                        last = next.clone();
-                        if let Ok(mut g) = cur_bg.lock() {
-                            *g = next;
-                        }
-                        if notify_hwnd != 0 && notify_msg != 0 {
-                            unsafe {
-                                let _ = PostMessageW(
-                                    HWND(notify_hwnd as *mut _),
-                                    notify_msg,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
-                            }
-                        }
-                    } else {
-                        unchanged_streak = unchanged_streak.saturating_add(1);
-                    }
-
-                    if stop_bg.load(Ordering::Acquire) {
-                        break;
-                    }
-
-                    if !reg_armed {
-                        if let (Some(ref rk), Some(ref re)) = (&reg_key, &reg_event) {
-                            let err = unsafe {
-                                RegNotifyChangeKeyValue(
-                                    rk.0,
-                                    true,
-                                    REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
-                                    re.raw(),
-                                    true,
-                                )
-                            };
-                            reg_armed = err.0 == 0;
-                        }
-                    }
-
-                    let timeout_ms =
-                        compute_mic_poll_timeout_gated_ms(last.active, reg_armed, unchanged_streak);
-                    if let Some(ref se) = stop_ev_bg {
-                        let mut handles = [HANDLE::default(); 3];
-                        handles[0] = se.raw();
-                        let mut count = 1usize;
-                        let reg_slot = if reg_armed {
-                            if let Some(ref re) = reg_event {
-                                let idx = count;
-                                handles[count] = re.raw();
-                                count += 1;
-                                Some(idx as u32)
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        };
-                        if let Some(we) = wake_ev {
-                            handles[count] = we.raw();
-                            count += 1;
-                        }
-                        // SAFETY: `handles[..count]` holds valid open Win32 event handles.
-                        let wait_res =
-                            unsafe { WaitForMultipleObjects(&handles[..count], false, timeout_ms) };
-                        if wait_res == WAIT_OBJECT_0 {
-                            break;
-                        }
-                        if Some(wait_res.0 - WAIT_OBJECT_0.0) == reg_slot {
-                            reg_armed = false;
-                            unchanged_streak = 0;
-                        }
-                    } else {
-                        let fallback_ms = timeout_ms.min(60_000) as u64;
-                        thread::sleep(std::time::Duration::from_millis(fallback_ms));
-                    }
-                }
-                drop(camera_mf_guard);
-                drop(enumerator);
-            })
-            .ok();
+        let handle = spawn_mic_monitor(
+            &current,
+            &camera_state,
+            &camera_active,
+            &camera_event_driven,
+            &stop_flag,
+            &stop_event,
+            notify_hwnd,
+            notify_msg,
+        );
 
         Self {
             current,
@@ -1451,8 +1484,85 @@ impl MicrophoneActivityService {
             camera_event_driven,
             stop_flag,
             stop_event,
-            handle,
+            handle: std::sync::Mutex::new(handle),
+            notify_hwnd,
+            notify_msg,
+            suspended: AtomicBool::new(false),
         }
+    }
+
+    /// Stops and joins the microphone/camera monitor worker. Idempotent; shared through `Rc`.
+    pub fn suspend(&self) {
+        if self.suspended.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(ref ev) = self.stop_event {
+            ev.signal();
+        }
+        let mut handle = match self.handle.lock() {
+            Ok(h) => h,
+            Err(_) => {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "microphone",
+                    "microphone monitor handle lock is poisoned",
+                );
+                return;
+            }
+        };
+        if let Some(join) = handle.take() {
+            if join.join().is_err() {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "microphone",
+                    "microphone monitor worker panicked",
+                );
+            }
+        }
+    }
+
+    /// Starts a fresh microphone/camera monitor worker after a suspend. Idempotent. It still
+    /// respects the global `MIC_MONITOR_SUSPENDED` flag while the app keeps background work off.
+    pub fn resume(&self) {
+        if !self.suspended.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let mut handle = match self.handle.lock() {
+            Ok(h) => h,
+            Err(_) => {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "microphone",
+                    "microphone monitor handle lock is poisoned",
+                );
+                return;
+            }
+        };
+        if handle.is_some() {
+            return;
+        }
+        self.stop_flag.store(false, Ordering::Release);
+        if let Some(ref ev) = self.stop_event {
+            // Reset the manual-reset event: start the next worker with no stale stop pending.
+            if let Err(e) = unsafe { ResetEvent(ev.raw()) } {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "microphone",
+                    &format!("microphone stop event did not reset: {e}"),
+                );
+            }
+        }
+        *handle = spawn_mic_monitor(
+            &self.current,
+            &self.camera_state,
+            &self.camera_active,
+            &self.camera_event_driven,
+            &self.stop_flag,
+            &self.stop_event,
+            self.notify_hwnd,
+            self.notify_msg,
+        );
     }
 
     pub fn current(&self) -> MicrophoneUsageState {
@@ -1481,19 +1591,27 @@ impl MicrophoneActivityService {
 
 impl Drop for MicrophoneActivityService {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
-        if let Some(ref ev) = self.stop_event {
-            ev.signal();
-        }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
+        self.suspend();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_suspend_and_resume_are_idempotent() {
+        let svc = MicrophoneActivityService::start(0, 0);
+        svc.suspend();
+        svc.suspend();
+        assert!(svc.handle.lock().unwrap().is_none());
+        svc.resume();
+        assert!(svc.handle.lock().unwrap().is_some());
+        svc.resume();
+        svc.suspend();
+        assert!(svc.handle.lock().unwrap().is_none());
+        drop(svc);
+    }
 
     #[test]
     fn nonpackaged_subkey_sanitizes_personal_user_paths() {

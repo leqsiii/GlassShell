@@ -313,12 +313,132 @@ impl Drop for TrayExitGuard {
     }
 }
 
+/// Same lock order as the tray worker and `Drop`: cancel is published under the lifecycle mutex,
+/// so a worker can never miss the stop request at start.
+fn request_tray_host_stop(lifecycle: &(Mutex<TrayHostLifecycle>, Condvar), cancel: &AtomicBool) {
+    let Ok(st) = lifecycle.0.lock() else {
+        cancel.store(true, Ordering::SeqCst);
+        return;
+    };
+    cancel.store(true, Ordering::SeqCst);
+    lifecycle.1.notify_all();
+    drop(st);
+}
+
+/// Stops the tray host: signals the worker, waits for startup, closes the proxy window and
+/// joins it when the worker acknowledges the close within a short grace.
+fn stop_tray_host(
+    startup_cancel: &AtomicBool,
+    lifecycle: &(Mutex<TrayHostLifecycle>, Condvar),
+    host_hwnd: &AtomicIsize,
+    worker: &mut Option<JoinHandle<()>>,
+) {
+    // Recording `startup_cancel` under the lifecycle lock closes the start/finish race:
+    // a worker observes the flag before publishing Running, or after it.
+    request_tray_host_stop(lifecycle, startup_cancel);
+
+    let observed = lifecycle
+        .0
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(TrayHostLifecycle::Exited);
+
+    let hwnd_val = match observed {
+        TrayHostLifecycle::Running(h) if h != 0 => h,
+        _ => host_hwnd.swap(0, Ordering::SeqCst),
+    };
+
+    let mut can_join = matches!(observed, TrayHostLifecycle::Exited);
+    if hwnd_val != 0 {
+        // SAFETY: async `WM_CLOSE` to our own tray host window; no lock is held here.
+        let posted = unsafe {
+            PostMessageW(HWND(hwnd_val as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+        };
+        let alive = unsafe { IsWindow(HWND(hwnd_val as *mut _)).as_bool() };
+        if posted || !alive {
+            can_join = true;
+        }
+    } else if matches!(observed, TrayHostLifecycle::Running(0))
+        || matches!(observed, TrayHostLifecycle::Exited)
+    {
+        can_join = true;
+    }
+
+    if !can_join {
+        // Give the worker a short grace to acknowledge the close, bounded so `suspend`/`Drop`
+        // on the UI thread cannot hang if the worker is stuck in a system call.
+        if let Ok(guard) = lifecycle.0.lock() {
+            let res = lifecycle
+                .1
+                .wait_timeout_while(guard, Duration::from_secs(2), |st| {
+                    matches!(*st, TrayHostLifecycle::Starting)
+                });
+            can_join = res.map(|(g, _)| *g).unwrap_or(TrayHostLifecycle::Starting)
+                == TrayHostLifecycle::Exited;
+        }
+    }
+
+    if let Some(handle) = worker.take() {
+        if can_join {
+            if let Err(e) = handle.join() {
+                log_msg(
+                    LogLevel::Warn,
+                    "tray",
+                    &format!("tray host worker panicked: {e:?}"),
+                );
+            }
+        } else {
+            // The worker has not acknowledged the close within the wait. Do not block the UI
+            // thread longer; it was asked to exit and its join handle is released.
+            log_msg(
+                LogLevel::Warn,
+                "tray",
+                "tray host did not acknowledge close; the thread finishes on its own",
+            );
+            drop(handle);
+        }
+    }
+}
+
+fn spawn_tray_host_worker(
+    shared: &Arc<Mutex<TraySharedState>>,
+    host_hwnd: &Arc<AtomicIsize>,
+    startup_cancel: &Arc<AtomicBool>,
+    lifecycle: &Arc<(Mutex<TrayHostLifecycle>, Condvar)>,
+) -> Option<JoinHandle<()>> {
+    let shared_bg = Arc::clone(shared);
+    let host_bg = Arc::clone(host_hwnd);
+    let cancel_bg = Arc::clone(startup_cancel);
+    let lifecycle_bg = Arc::clone(lifecycle);
+    let worker = thread::Builder::new()
+        .name("glass-tray-host".into())
+        .spawn(move || run_tray_host_thread(shared_bg, host_bg, cancel_bg, lifecycle_bg))
+        .map_err(|e| {
+            log_msg(
+                LogLevel::Warn,
+                "tray",
+                &format!("tray host worker could not start: {e}"),
+            );
+            e
+        })
+        .ok();
+    if worker.is_none() {
+        if let Ok(mut st) = lifecycle.0.lock() {
+            *st = TrayHostLifecycle::Exited;
+            lifecycle.1.notify_all();
+        }
+    }
+    worker
+}
+
 pub struct SystemTrayMirror {
     shared: Arc<Mutex<TraySharedState>>,
     host_hwnd: Arc<AtomicIsize>,
     startup_cancel: Arc<AtomicBool>,
     lifecycle: Arc<(Mutex<TrayHostLifecycle>, Condvar)>,
-    worker: Option<JoinHandle<()>>,
+    worker: std::sync::Mutex<Option<JoinHandle<()>>>,
+    suspended: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl SystemTrayMirror {
@@ -349,28 +469,89 @@ impl SystemTrayMirror {
         let startup_cancel = Arc::new(AtomicBool::new(false));
         let lifecycle = Arc::new((Mutex::new(TrayHostLifecycle::Starting), Condvar::new()));
 
-        let shared_bg = Arc::clone(&shared);
-        let host_bg = Arc::clone(&host_hwnd);
-        let cancel_bg = Arc::clone(&startup_cancel);
-        let lifecycle_bg = Arc::clone(&lifecycle);
-        let worker = thread::Builder::new()
-            .name("glass-tray-host".into())
-            .spawn(move || run_tray_host_thread(shared_bg, host_bg, cancel_bg, lifecycle_bg))
-            .ok();
-        if worker.is_none() {
-            if let Ok(mut st) = lifecycle.0.lock() {
-                *st = TrayHostLifecycle::Exited;
-                lifecycle.1.notify_all();
-            }
-        }
+        let worker = spawn_tray_host_worker(&shared, &host_hwnd, &startup_cancel, &lifecycle);
 
         Self {
             shared,
             host_hwnd,
             startup_cancel,
             lifecycle,
-            worker,
+            worker: std::sync::Mutex::new(worker),
+            suspended: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
         }
+    }
+
+    /// Stops and joins the tray host worker and tears down its hidden proxy window.
+    /// Idempotent; shared across bars through `Rc`.
+    pub fn suspend(&self) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        if self.suspended.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut worker = match self.worker.lock() {
+            Ok(w) => w,
+            Err(_) => {
+                log_msg(LogLevel::Warn, "tray", "tray host lock is poisoned");
+                return;
+            }
+        };
+        stop_tray_host(
+            &self.startup_cancel,
+            &self.lifecycle,
+            &self.host_hwnd,
+            &mut worker,
+        );
+        // The snapshot is stale without a host: the icons vanish until the host is back.
+        if let Ok(mut g) = self.shared.lock() {
+            let had_icons = !g.icons.is_empty();
+            g.icons.clear();
+            g.icon_rects.clear();
+            g.chevron_rect = [0, 0, 0, 0];
+            if had_icons {
+                g.notify_ui();
+            }
+        }
+    }
+
+    /// Starts a fresh tray host worker if one was suspended. Idempotent.
+    pub fn resume(&self) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        if !self.suspended.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let Ok(mut worker) = self.worker.lock() else {
+            log_msg(LogLevel::Warn, "tray", "tray host lock is poisoned");
+            return;
+        };
+        if worker.is_some() {
+            return;
+        }
+        // The old thread is gone: reset the start gate for the new worker.
+        match self.lifecycle.0.lock() {
+            Ok(mut st) => {
+                *st = TrayHostLifecycle::Starting;
+                self.startup_cancel.store(false, Ordering::SeqCst);
+            }
+            Err(_) => {
+                log_msg(
+                    LogLevel::Warn,
+                    "tray",
+                    "tray host lifecycle lock is poisoned",
+                );
+                return;
+            }
+        }
+        *worker = spawn_tray_host_worker(
+            &self.shared,
+            &self.host_hwnd,
+            &self.startup_cancel,
+            &self.lifecycle,
+        );
     }
 
     pub fn request_refresh(&self) {
@@ -560,51 +741,17 @@ impl SystemTrayMirror {
 
 impl Drop for SystemTrayMirror {
     fn drop(&mut self) {
-        self.startup_cancel.store(true, Ordering::SeqCst);
-
-        let observed = {
-            let (lock, cv) = &*self.lifecycle;
-            if let Ok(guard) = lock.lock() {
-                let res = cv.wait_timeout_while(guard, Duration::from_secs(2), |st| {
-                    matches!(*st, TrayHostLifecycle::Starting)
-                });
-                res.map(|(g, _)| *g).unwrap_or(TrayHostLifecycle::Starting)
-            } else {
-                TrayHostLifecycle::Exited
-            }
+        self.stopped.store(true, Ordering::Release);
+        let mut worker = match self.worker.lock() {
+            Ok(w) => w,
+            Err(poisoned) => poisoned.into_inner(),
         };
-
-        let hwnd_val = match observed {
-            TrayHostLifecycle::Running(h) => {
-                let prev = self.host_hwnd.swap(0, Ordering::SeqCst);
-                if h != 0 {
-                    h
-                } else {
-                    prev
-                }
-            }
-            _ => self.host_hwnd.swap(0, Ordering::SeqCst),
-        };
-
-        let mut can_join = matches!(observed, TrayHostLifecycle::Exited);
-        if hwnd_val != 0 {
-            // SAFETY: Posting `WM_CLOSE` asynchronously to our tray host window without holding any lock.
-            let posted = unsafe {
-                PostMessageW(HWND(hwnd_val as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
-            };
-            let alive = unsafe { IsWindow(HWND(hwnd_val as *mut _)).as_bool() };
-            if posted || !alive {
-                can_join = true;
-            }
-        } else if matches!(observed, TrayHostLifecycle::Running(0)) {
-            can_join = true;
-        }
-
-        if let Some(handle) = self.worker.take() {
-            if can_join {
-                let _ = handle.join();
-            }
-        }
+        stop_tray_host(
+            &self.startup_cancel,
+            &self.lifecycle,
+            &self.host_hwnd,
+            &mut worker,
+        );
     }
 }
 

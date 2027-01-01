@@ -117,6 +117,14 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
     if glass_win_shell::deferred::postpone_display_change(hwnd, msg, wparam) {
         return LRESULT(0);
     }
+    if bar_shell_suspended(hwnd)
+        && !matches!(
+            msg,
+            WM_DESTROY | WM_QUERYENDSESSION | WM_ENDSESSION | WM_CLOSE
+        )
+    {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
     match msg {
         glass_win_shell::deferred::WM_APP_DISPLAY_CHANGED => {
             topbar_wnd_proc_inner(hwnd, wparam.0 as u32, WPARAM(lparam.0 as usize), LPARAM(0))

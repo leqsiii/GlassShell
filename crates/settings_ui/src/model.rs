@@ -1282,6 +1282,8 @@ pub struct SettingsState {
     pub open_spaces_editor_requested: Option<Option<u64>>,
     pub uninstall_requested: bool,
     pub staged_install: Option<StagedUpdate>,
+    /// `force_close_open_settings` asked for the window to close for the shell (Xbox mode).
+    pub forced_close: bool,
     pub wp: WallpaperUiState,
     pub alive: Arc<AtomicBool>,
     pub session_gen: u64,

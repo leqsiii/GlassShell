@@ -291,6 +291,9 @@ impl DockHostState {
         pill_w_dip: f32,
         pill_h_dip: f32,
     ) {
+        if self.shell_suspended {
+            return;
+        }
         self.last_pill_rect_dip = (pill_left_dip, pill_top_dip, pill_w_dip, pill_h_dip);
 
         // Glass never stands alone: without a drawn Dock on top of it, it stays hidden.

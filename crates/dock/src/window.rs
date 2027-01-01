@@ -4,6 +4,7 @@ mod menu;
 mod placement;
 mod preview;
 mod refresh;
+mod suspend;
 mod volume;
 
 use crate::drop_target::{DockDropTarget, DropCallbacks};
@@ -769,6 +770,8 @@ struct DockHostState {
     pending_preview_anchor: (i32, i32),
     pending_preview_icon_rect: Option<(i32, i32, i32, i32)>,
     last_fg_hwnd: isize,
+    /// Hard shell suspension (Xbox Full Screen Experience): no timers, hooks or visible windows.
+    shell_suspended: bool,
 }
 
 thread_local! {
@@ -955,10 +958,17 @@ impl DockHostState {
             && !self.model.is_fullscreen_hidden
             && !self.dock_slid_hidden
             && !self.battery_saver_active
+            && !self.shell_suspended
             && !glass_gfx::global_motion().reduced_motion
     }
 
     fn render_step(&mut self) {
+        if self.shell_suspended {
+            self.sync_dock_viz_lease();
+            self.animating = false;
+            self.needs_render = false;
+            return;
+        }
         if self.model.is_fullscreen_hidden
             || !self.model.config.dock.enabled
             || self.dock_slid_hidden
@@ -1130,7 +1140,10 @@ impl DockHostState {
     }
 
     fn capture_minimized_thumb_if_enabled(&mut self, hwnd: isize) {
-        if !self.model.config.dock.show_minimized_windows || self.model.is_fullscreen_hidden {
+        if self.shell_suspended
+            || !self.model.config.dock.show_minimized_windows
+            || self.model.is_fullscreen_hidden
+        {
             return;
         }
         if let Some(snap) = capture_window_snapshot(hwnd, 240, 160) {
@@ -1154,6 +1167,15 @@ unsafe extern "system" fn backdrop_wnd_proc(
         backdrop_wnd_proc_inner(hwnd, msg, wparam, lparam)
     }))
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+fn dock_shell_suspended() -> bool {
+    HOST.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|host| host.shell_suspended))
+            .unwrap_or(false)
+    })
 }
 
 unsafe fn backdrop_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1188,15 +1210,17 @@ unsafe fn backdrop_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 HOST.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(host) = guard.as_mut() {
-                            if host.taskbar_guard.is_hidden() {
-                                enforce_taskbar_hidden();
+                            if !host.shell_suspended {
+                                if host.taskbar_guard.is_hidden() {
+                                    enforce_taskbar_hidden();
+                                }
+                                add_tray_icon(
+                                    host.dock_hwnd,
+                                    glass_win_shell::detect_os_lang(
+                                        &host.model.config.general.language,
+                                    ),
+                                );
                             }
-                            add_tray_icon(
-                                host.dock_hwnd,
-                                glass_win_shell::detect_os_lang(
-                                    &host.model.config.general.language,
-                                ),
-                            );
                         }
                     }
                 });
@@ -1225,6 +1249,9 @@ unsafe fn edge_trigger_wnd_proc_inner(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if dock_shell_suspended() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
     match msg {
         WM_MOUSEMOVE => {
             HOST.with(|cell| {
@@ -1302,15 +1329,17 @@ unsafe fn edge_trigger_wnd_proc_inner(
                 HOST.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(host) = guard.as_mut() {
-                            if host.taskbar_guard.is_hidden() {
-                                enforce_taskbar_hidden();
+                            if !host.shell_suspended {
+                                if host.taskbar_guard.is_hidden() {
+                                    enforce_taskbar_hidden();
+                                }
+                                add_tray_icon(
+                                    host.dock_hwnd,
+                                    glass_win_shell::detect_os_lang(
+                                        &host.model.config.general.language,
+                                    ),
+                                );
                             }
-                            add_tray_icon(
-                                host.dock_hwnd,
-                                glass_win_shell::detect_os_lang(
-                                    &host.model.config.general.language,
-                                ),
-                            );
                         }
                     }
                 });
@@ -1781,6 +1810,9 @@ impl DropCallbacks for DockHostDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     host.drag_state.on_dock_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
@@ -1792,6 +1824,9 @@ impl DropCallbacks for DockHostDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     host.drag_state.on_dock_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
@@ -1803,6 +1838,9 @@ impl DropCallbacks for DockHostDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     if host.drag_state.on_dock_leave() {
                         host.handle_drag_leave();
                     }
@@ -1815,6 +1853,9 @@ impl DropCallbacks for DockHostDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     host.handle_dropped_paths(screen_x, paths);
                 }
             }
@@ -1830,6 +1871,9 @@ impl DropCallbacks for SensorDropCallbacks {
     fn on_drag_enter(&self, _screen_x: i32, _screen_y: i32) {
         HOST.with(|cell| {
             if let Some(host) = cell.try_borrow().ok().as_deref().and_then(|h| h.as_ref()) {
+                if host.shell_suspended {
+                    return;
+                }
                 let delay = host.model.config.dock.effective_reveal_delay_ms();
                 // SAFETY: a timer on a window of this thread.
                 if unsafe { SetTimer(self.0, TIMER_REVEAL_ID, delay.clamp(10, 800), None) } == 0 {
@@ -1860,6 +1904,9 @@ impl DropCallbacks for EdgeDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     host.drag_state.on_edge_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
@@ -1871,6 +1918,9 @@ impl DropCallbacks for EdgeDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     host.drag_state.on_edge_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
@@ -1882,6 +1932,9 @@ impl DropCallbacks for EdgeDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     if host.drag_state.on_edge_leave() {
                         host.handle_drag_leave();
                     }
@@ -1894,6 +1947,9 @@ impl DropCallbacks for EdgeDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     host.handle_dropped_paths(screen_x, paths);
                 }
             }
@@ -1921,6 +1977,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
     // Explorer may be waiting for us right now, see `deferred`.
     if glass_win_shell::deferred::postpone_display_change(hwnd, msg, wparam) {
         return LRESULT(0);
+    }
+    if dock_shell_suspended() && !matches!(msg, WM_DESTROY | WM_QUERYENDSESSION | WM_ENDSESSION) {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     match msg {
         glass_win_shell::deferred::WM_APP_DISPLAY_CHANGED => {
@@ -2891,6 +2950,7 @@ impl DockController {
                 pending_preview_anchor: (0, 0),
                 pending_preview_icon_rect: None,
                 last_fg_hwnd: 0,
+                shell_suspended: false,
             };
 
             state.refresh_windows();
@@ -2977,11 +3037,44 @@ impl DockController {
                             p.set_media_playing(playing);
                         }
                         host.sync_dock_viz_lease();
-                        if host.model.config.dock.visualizer_beat_border {
+                        if host.model.config.dock.visualizer_beat_border && !host.shell_suspended {
                             host.mark_animating();
                         }
                     }
                 }
+            }
+        });
+    }
+
+    /// Hard shell suspension for Xbox Full Screen Experience: hides every Dock surface and
+    /// stops all timers, hooks and tray/appbar side effects. Safe in any UI state and idempotent.
+    pub fn set_shell_suspended(&self, suspended: bool) {
+        let host = HOST.with(|c| {
+            let Ok(mut guard) = c.try_borrow_mut() else {
+                log_msg(
+                    LogLevel::Warn,
+                    "dock",
+                    "Shell suspension skipped: the Dock is busy",
+                );
+                return None;
+            };
+            let host = guard.as_ref()?;
+            if host.shell_suspended == suspended {
+                return None;
+            }
+            guard.take()
+        });
+        let Some(mut host) = host else {
+            return;
+        };
+        if suspended {
+            host.suspend_shell();
+        } else {
+            host.resume_shell();
+        }
+        HOST.with(|c| {
+            if let Ok(mut guard) = c.try_borrow_mut() {
+                *guard = Some(host);
             }
         });
     }
@@ -2999,6 +3092,9 @@ impl DockController {
         HOST.with(|c| {
             if let Ok(mut guard) = c.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     if host
                         .surface
                         .recover_from_device_loss(host.dock_hwnd, "dock")
@@ -3044,6 +3140,9 @@ impl DockController {
         HOST.with(|c| {
             if let Ok(mut guard) = c.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    if host.shell_suspended {
+                        return;
+                    }
                     host.capture_minimized_thumb_if_enabled(hwnd);
                     host.schedule_backdrop_zorder_settle(380);
                 }
@@ -3219,6 +3318,10 @@ pub fn sync_start_menu_dock_override() {
     HOST.with(|c| {
         if let Ok(mut guard) = c.try_borrow_mut() {
             if let Some(host) = guard.as_mut() {
+                if host.shell_suspended {
+                    glass_gfx::set_start_menu_keep_dock_hwnd(0);
+                    return;
+                }
                 let keep_visible = glass_gfx::start_menu_keep_dock_visible();
                 if keep_visible {
                     glass_gfx::set_start_menu_keep_dock_hwnd(host.dock_hwnd.0 as isize);
@@ -3249,7 +3352,10 @@ pub fn dock_needs_every_frame_global() -> bool {
     HOST.with(|c| {
         c.try_borrow()
             .ok()
-            .and_then(|g| g.as_ref().map(|h| h.needs_render || !h.only_beat))
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|h| !h.shell_suspended && (h.needs_render || !h.only_beat))
+            })
             .unwrap_or(false)
     }) && is_dock_animating_global()
 }
@@ -3260,6 +3366,9 @@ pub fn is_dock_animating_global() -> bool {
             .ok()
             .and_then(|g| {
                 g.as_ref().map(|h| {
+                    if h.shell_suspended {
+                        return false;
+                    }
                     let preview_moving = h
                         .preview
                         .as_ref()
@@ -3278,6 +3387,9 @@ pub fn step_dock_frame_global() -> bool {
             .ok()
             .and_then(|mut guard| {
                 let host = guard.as_mut()?;
+                if host.shell_suspended {
+                    return Some(false);
+                }
                 host.raise_above_start_menu_if_needed();
                 host.render_step();
                 Some(host.animating || host.needs_render)

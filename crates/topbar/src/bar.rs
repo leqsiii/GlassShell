@@ -5,6 +5,7 @@ mod edit_mode;
 mod frame;
 mod menus;
 mod render;
+mod suspend;
 mod window_proc;
 
 use crate::control_center::{open_details, show_control_center_with_config, ControlCenterAction};
@@ -1035,6 +1036,8 @@ struct TopBarState {
     notch_outside_hook: HHOOK,
     cached_theme_tokens: Option<(ThemeConfig, DesignTokens, DesignTokens)>,
     suspended: bool,
+    /// Hard shell suspension (Xbox Full Screen Experience): all timers/hooks off, no drawing.
+    shell_suspended: bool,
     last_audio_viz_on: bool,
     /// Audio-driven content of the last painted frame (see `eq_redraw`).
     painted_eq: EqPaint,
@@ -1563,6 +1566,21 @@ fn bar_windows() -> Vec<HWND> {
     all
 }
 
+fn bar_shell_suspended(hwnd: HWND) -> bool {
+    TOPBAR.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|st| st.bar_hwnd == hwnd && st.shell_suspended)
+            })
+            .unwrap_or(false)
+    }) || PARKED.with(|p| {
+        p.try_borrow()
+            .is_ok_and(|bars| bars.iter().any(|b| b.bar_hwnd == hwnd && b.shell_suspended))
+    })
+}
+
 fn for_each_bar(mut f: impl FnMut(&mut TopBarState)) {
     for hwnd in bar_windows() {
         with_bar(hwnd, &mut f);
@@ -1912,7 +1930,7 @@ impl TopBarState {
         let sec = LocalDateTime::now().second;
         match compute_topbar_telemetry_delay_ms(
             self.config.topbar.enabled && !self.bar_window_hidden,
-            self.suspended,
+            self.suspended || self.shell_suspended,
             self.is_fullscreen_hidden,
             self.config.topbar.clock_show_seconds,
             sec,
@@ -1928,6 +1946,9 @@ impl TopBarState {
 
     /// Re-reads the wallpaper strip behind the bar (start, wallpaper or display change).
     fn resample_wallpaper(&mut self) {
+        if self.shell_suspended {
+            return;
+        }
         let screen_h = (self.monitor_rect.bottom - self.monitor_rect.top).max(1) as f32;
         let strip = (self.height_dip * self.dpi / 96.0) / screen_h;
         self.wall_luma =
@@ -1960,6 +1981,7 @@ impl TopBarState {
             || !self.config.topbar.enabled
             || self.bar_window_hidden
             || self.suspended
+            || self.shell_suspended
         {
             return;
         }
@@ -1980,6 +2002,7 @@ impl TopBarState {
         if !self.config.topbar.adaptive_color
             || self.bar_window_hidden
             || self.suspended
+            || self.shell_suspended
             || self.bar_hwnd.0.is_null()
         {
             return;
@@ -2128,6 +2151,13 @@ impl TopBarState {
     }
 
     fn sync_notch_deadline_timer(&self) {
+        if self.shell_suspended {
+            unsafe {
+                let _ = KillTimer(self.bar_hwnd, TIMER_NOTCH_MIXER_ID);
+                let _ = KillTimer(self.bar_hwnd, TIMER_NOTCH_REVERT_ID);
+            }
+            return;
+        }
         unsafe {
             // The timer stops itself in `WM_TIMER` once the volume list is gone.
             if self.notch.mixer_open() {
@@ -2233,6 +2263,7 @@ impl TopBarState {
             && !self.edit_mode
             && !self.is_fullscreen_hidden
             && !self.suspended
+            && !self.shell_suspended
     }
 
     fn sync_notch_outside_hook(&mut self) {
@@ -2281,6 +2312,9 @@ impl TopBarState {
     }
 
     fn update_palette_targets(&mut self, snap: bool) {
+        if self.shell_suspended {
+            return;
+        }
         let (t_bg, t_light) = self.compute_target_palette();
         self.target_bg = t_bg;
         self.target_light_blend = t_light;
@@ -2297,6 +2331,9 @@ impl TopBarState {
     }
 
     fn recompute_display_metrics(&mut self, force: bool) {
+        if self.shell_suspended {
+            return;
+        }
         let mon = bar_monitor(&self.config.topbar, self.extra);
         self.zone_mask = zone_mask_for(&self.config.topbar, &enumerate_monitors(), mon.hmonitor);
         let dpi = (mon.dpi as f32).max(96.0);
@@ -2544,6 +2581,9 @@ impl TopBarState {
     }
 
     fn refresh_telemetry(&mut self, force: bool, query_global_menu: bool) {
+        if self.shell_suspended {
+            return;
+        }
         let ext_fg = get_external_foreground_hwnd();
         let fg_changed = ext_fg != 0 && ext_fg != self.last_fg_hwnd;
         if fg_changed {
@@ -2678,6 +2718,18 @@ impl TopBarState {
     }
 
     fn apply_config(&mut self, cfg: AppConfig) {
+        if self.shell_suspended {
+            self.config = cfg;
+            self.lang = detect_os_lang(&self.config.general.language);
+            self.cached_theme_tokens = None;
+            self.energy_saver_active = is_energy_saver_effective();
+            glass_powertools::set_glass_island_config_snapshot(
+                self.config.topbar.glass_island.clone(),
+            );
+            self.notch
+                .apply_island_config(&self.config.topbar.glass_island);
+            return;
+        }
         self.modules_cfg = TopBarModulesConfig::load_for_screen(self.screen_index());
         let mut modules_dirty = false;
         if self.extra.is_none() && cfg.topbar.clock_centered != self.modules_cfg.is_clock_centered()
@@ -3084,23 +3136,27 @@ pub fn sync_topbar_fullscreen_global() {
 
 pub fn is_topbar_animating_global() -> bool {
     any_bar(|st| {
-        st.animating
-            || (st.last_audio_viz_on
-                && !st.eq_parked()
-                && !st.edit_mode
-                && !st.is_fullscreen_hidden
-                && !st.bar_window_hidden
-                && !st.suspended)
+        !st.shell_suspended
+            && (st.animating
+                || (st.last_audio_viz_on
+                    && !st.eq_parked()
+                    && !st.edit_mode
+                    && !st.is_fullscreen_hidden
+                    && !st.bar_window_hidden
+                    && !st.suspended))
     })
 }
 
 pub fn step_topbar_frame_global() -> bool {
     for_each_bar(|st| {
+        if st.shell_suspended {
+            return;
+        }
         if st.extra.is_none() || st.animating {
             st.step_animation_frame();
         }
     });
-    any_bar(|st| st.animating)
+    any_bar(|st| !st.shell_suspended && st.animating)
 }
 
 /// Wheel over the expanded notch while it lists notifications. `true` when the event is taken.

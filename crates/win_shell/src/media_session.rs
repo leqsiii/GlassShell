@@ -6,7 +6,7 @@ use crate::windows_tracker::{
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -2570,7 +2570,10 @@ fn subscribe_session_events(
 pub struct MediaSessionService {
     current: Arc<Mutex<Option<MediaTrackInfo>>>,
     wake_pair: Arc<(Mutex<MediaWakeState>, Condvar)>,
-    handle: Option<thread::JoinHandle<()>>,
+    handle: std::sync::Mutex<Option<thread::JoinHandle<()>>>,
+    notify_hwnd: isize,
+    notify_msg: u32,
+    suspended: AtomicBool,
 }
 
 impl MediaSessionService {
@@ -2584,268 +2587,27 @@ impl MediaSessionService {
             }),
             Condvar::new(),
         ));
+        let handle = spawn_media_monitor(&current, &wake_pair, notify_hwnd, notify_msg);
         if let Ok(mut slot) = ACTIVE_MEDIA_WAKE.get_or_init(|| Mutex::new(None)).lock() {
             *slot = Some(Arc::downgrade(&wake_pair));
         }
-        let cur_bg = Arc::clone(&current);
-        let wake_bg = Arc::clone(&wake_pair);
-
-        let handle = thread::Builder::new()
-            .name("glass-smtc-monitor".into())
-            .spawn(move || {
-                let Ok(_com) = ComApartmentGuard::init_mta() else {
-                    return;
-                };
-                {
-                    // Optional Core Audio session creation push notifier (wakes worker when
-                    // players like Spotify open an audio stream even if SMTC is disabled).
-                    let audio_sub: Option<(IAudioSessionManager2, IAudioSessionNotification)> =
-                        unsafe {
-                            let enumerator: Option<IMMDeviceEnumerator> =
-                                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
-                            enumerator
-                                .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok())
-                                .and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok())
-                                .and_then(|mgr| {
-                                    let notifier: IAudioSessionNotification =
-                                        AudioSessionWakeNotifier {
-                                            wake: Arc::clone(&wake_bg),
-                                        }
-                                        .into();
-                                    mgr.RegisterSessionNotification(&notifier)
-                                        .ok()
-                                        .map(|_| (mgr, notifier))
-                                })
-                        };
-
-                    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                        .ok()
-                        .and_then(|op| op.get().ok());
-
-                    if let Some(mgr) = manager {
-                        let w_cur = Arc::clone(&wake_bg);
-                        let cur_tok = mgr
-                            .CurrentSessionChanged(&TypedEventHandler::<
-                                GlobalSystemMediaTransportControlsSessionManager,
-                                CurrentSessionChangedEventArgs,
-                            >::new(
-                                move |_, _| {
-                                    let _ = std::panic::catch_unwind(
-                                        std::panic::AssertUnwindSafe(|| {
-                                            signal_media_sessions_changed(&w_cur);
-                                        }),
-                                    );
-                                    Ok(())
-                                },
-                            ))
-                            .ok();
-                        let w_sess = Arc::clone(&wake_bg);
-                        let sess_tok = mgr
-                            .SessionsChanged(&TypedEventHandler::<
-                                GlobalSystemMediaTransportControlsSessionManager,
-                                SessionsChangedEventArgs,
-                            >::new(move |_, _| {
-                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                    || {
-                                        signal_media_sessions_changed(&w_sess);
-                                    },
-                                ));
-                                Ok(())
-                            }))
-                            .ok();
-                        let mgr_events_ok = cur_tok.is_some() && sess_tok.is_some();
-
-                        let mut tracked: Vec<TrackedSessionSub> = Vec::new();
-                        let mut last: Option<MediaTrackInfo> = None;
-                        let mut gap_since: Option<Instant> = None;
-                        let mut last_sources: Vec<String> = Vec::new();
-                        // The cover is read again only after a report of a new title or cover.
-                        let mut cover_read: Option<(String, u32)> = None;
-                        let mut cover_id = 0;
-                        let mut sessions_listed = false;
-
-                        loop {
-                            let need_resub = {
-                                let Ok(mut st) = wake_bg.0.lock() else {
-                                    break;
-                                };
-                                if st.stopped {
-                                    break;
-                                }
-                                st.dirty = false;
-                                let sd = st.sessions_dirty;
-                                st.sessions_dirty = false;
-                                sd
-                            };
-
-                            // Subscribe to ALL SMTC sessions (even paused/empty-title ones like
-                            // freshly launched Spotify) so PlaybackInfoChanged / MediaPropertiesChanged
-                            // always wake us immediately with 0% idle CPU.
-                            if need_resub {
-                                for old in tracked.drain(..) {
-                                    old.unsubscribe();
-                                }
-                                let mut seen_ids: Vec<String> = Vec::new();
-                                // No players is a normal answer, an error is not.
-                                let listed = mgr
-                                    .GetSessions()
-                                    .and_then(|sessions| Ok((sessions.Size()?, sessions)));
-                                sessions_listed = listed.is_ok();
-                                if let Ok((size, sessions)) = listed {
-                                    for i in 0..size.min(24) {
-                                        if let Ok(s) = sessions.GetAt(i) {
-                                            let sid = s
-                                                .SourceAppUserModelId()
-                                                .ok()
-                                                .map(|v| v.to_string())
-                                                .unwrap_or_default();
-                                            seen_ids.push(sid.clone());
-                                            tracked.push(subscribe_session_events(
-                                                s, sid, &wake_bg,
-                                            ));
-                                        }
-                                    }
-                                }
-                                if let Ok(cs) = mgr.GetCurrentSession() {
-                                    let sid = cs
-                                        .SourceAppUserModelId()
-                                        .ok()
-                                        .map(|v| v.to_string())
-                                        .unwrap_or_default();
-                                    let already = !sid.is_empty()
-                                        && seen_ids.iter().any(|x| x.eq_ignore_ascii_case(&sid));
-                                    if !already {
-                                        tracked.push(subscribe_session_events(cs, sid, &wake_bg));
-                                    }
-                                }
-                            }
-
-                            let props_changes = MEDIA_PROPS_CHANGES.load(Ordering::Acquire);
-                            let mut next = query_smtc_current(&mgr);
-                            let gap_left =
-                                track_gap_left(&last, &next, &mut gap_since, Instant::now());
-                            if gap_left.is_some() {
-                                next = last.clone();
-                            } else if let Some(track) = next.as_mut() {
-                                let now = (track.source_app.clone(), props_changes);
-                                if cover_read.as_ref() != Some(&now) {
-                                    cover_id = read_cover_id(&mgr, &track.source_app);
-                                    cover_read = Some(now);
-                                }
-                                track.cover_id = cover_id;
-                            }
-
-                            // The newest position is always kept; the UI is woken only for
-                            // what it cannot work out by itself.
-                            // The Island shows a switch only while there is another player.
-                            let sources = media_source_ids();
-                            let wake_ui = position_jumped(&last, &next)
-                                || track_metadata_changed(&last, &next)
-                                || sources != last_sources;
-                            last_sources = sources;
-                            let track_changed = match (&last, &next) {
-                                (Some(a), Some(b)) => a.title != b.title || a.artist != b.artist,
-                                (None, Some(_)) => true,
-                                _ => false,
-                            };
-                            // `last` is what the UI was told: small drift then adds up to a
-                            // jump instead of being forgotten every turn.
-                            if wake_ui || last.as_ref().is_some_and(|l| l.position_sample.is_none())
-                            {
-                                last = next.clone();
-                            }
-                            // In a gap the track there is newer than `last`.
-                            if gap_left.is_none() {
-                                if let Ok(mut guard) = cur_bg.lock() {
-                                    *guard = next;
-                                }
-                            }
-                            if wake_ui && notify_hwnd != 0 {
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        HWND(notify_hwnd as *mut _),
-                                        notify_msg,
-                                        WPARAM(if track_changed { 1 } else { 0 }),
-                                        LPARAM(0),
-                                    );
-                                }
-                            }
-
-                            let fully_event_driven = events_cover_everything(
-                                mgr_events_ok,
-                                sessions_listed,
-                                tracked.iter().map(TrackedSessionSub::events),
-                            );
-
-                            let Ok(guard) = wake_bg.0.lock() else {
-                                break;
-                            };
-                            if guard.stopped {
-                                break;
-                            }
-                            if guard.dirty {
-                                continue;
-                            }
-                            if let Some(left) = gap_left {
-                                // Another look when the gap is over, or sooner if a player calls.
-                                drop(wake_bg.1.wait_timeout_while(guard, left, |st| {
-                                    !st.stopped && !st.dirty
-                                }));
-                            } else if fully_event_driven {
-                                drop(wake_bg.1.wait_while(guard, |st| !st.stopped && !st.dirty));
-                            } else {
-                                let waited = wake_bg.1.wait_timeout_while(
-                                    guard,
-                                    Duration::from_millis(3000),
-                                    |st| !st.stopped && !st.dirty,
-                                );
-                                // Nothing came: try to subscribe once more.
-                                if let Ok((mut st, timeout)) = waited {
-                                    st.sessions_dirty |= timeout.timed_out();
-                                }
-                            }
-                        }
-
-                        for old in tracked.drain(..) {
-                            old.unsubscribe();
-                        }
-                        if let Some(tok) = cur_tok {
-                            let _ = mgr.RemoveCurrentSessionChanged(tok);
-                        }
-                        if let Some(tok) = sess_tok {
-                            let _ = mgr.RemoveSessionsChanged(tok);
-                        }
-                    }
-
-                    if let Some((audio_mgr, notifier)) = audio_sub {
-                        unsafe {
-                            let _ = audio_mgr.UnregisterSessionNotification(&notifier);
-                        }
-                    }
-                }
-            })
-            .ok();
 
         Self {
             current,
             wake_pair,
-            handle,
+            handle: std::sync::Mutex::new(handle),
+            notify_hwnd,
+            notify_msg,
+            suspended: AtomicBool::new(false),
         }
     }
 
-    pub fn current(&self) -> Option<MediaTrackInfo> {
-        self.current.lock().ok().and_then(|g| g.clone())
-    }
-
-    /// Wakes the background monitor immediately (e.g., when a known media player window becomes
-    /// foreground or changes its title) with zero polling overhead.
-    pub fn poke(&self) {
-        signal_media_wake(&self.wake_pair);
-    }
-}
-
-impl Drop for MediaSessionService {
-    fn drop(&mut self) {
+    /// Stops and joins the SMTC/audio monitor worker. Idempotent; shared across bars through `Rc`.
+    /// Unsubscribes all WinRT/Core Audio events inside the worker before it exits.
+    pub fn suspend(&self) {
+        if self.suspended.swap(true, Ordering::AcqRel) {
+            return;
+        }
         if let Ok(mut slot) = ACTIVE_MEDIA_WAKE.get_or_init(|| Mutex::new(None)).lock() {
             if slot
                 .as_ref()
@@ -2859,15 +2621,345 @@ impl Drop for MediaSessionService {
             g.stopped = true;
             self.wake_pair.1.notify_all();
         }
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        let mut handle = match self.handle.lock() {
+            Ok(h) => h,
+            Err(_) => {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "media",
+                    "media monitor handle lock is poisoned",
+                );
+                return;
+            }
+        };
+        if let Some(join) = handle.take() {
+            if join.join().is_err() {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "media",
+                    "media monitor worker panicked",
+                );
+            }
+        }
+        if let Ok(mut cur) = self.current.lock() {
+            *cur = None;
         }
     }
+
+    /// Starts a fresh SMTC/audio monitor worker after a suspend. Idempotent.
+    pub fn resume(&self) {
+        if !self.suspended.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let mut handle = match self.handle.lock() {
+            Ok(h) => h,
+            Err(_) => {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "media",
+                    "media monitor handle lock is poisoned",
+                );
+                return;
+            }
+        };
+        if handle.is_some() {
+            return;
+        }
+        if let Ok(mut g) = self.wake_pair.0.lock() {
+            g.stopped = false;
+            g.dirty = true;
+            g.sessions_dirty = true;
+        }
+        if let Ok(mut slot) = ACTIVE_MEDIA_WAKE.get_or_init(|| Mutex::new(None)).lock() {
+            *slot = Some(Arc::downgrade(&self.wake_pair));
+        }
+        *handle = spawn_media_monitor(
+            &self.current,
+            &self.wake_pair,
+            self.notify_hwnd,
+            self.notify_msg,
+        );
+    }
+
+    pub fn current(&self) -> Option<MediaTrackInfo> {
+        self.current.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Wakes the background monitor immediately (e.g., when a known media player window becomes
+    /// foreground or changes its title) with zero polling overhead.
+    pub fn poke(&self) {
+        if !self.suspended.load(Ordering::Acquire) {
+            signal_media_wake(&self.wake_pair);
+        }
+    }
+}
+
+impl Drop for MediaSessionService {
+    fn drop(&mut self) {
+        self.suspend();
+    }
+}
+
+fn spawn_media_monitor(
+    current: &Arc<Mutex<Option<MediaTrackInfo>>>,
+    wake_pair: &Arc<(Mutex<MediaWakeState>, Condvar)>,
+    notify_hwnd: isize,
+    notify_msg: u32,
+) -> Option<thread::JoinHandle<()>> {
+    let cur_bg = Arc::clone(current);
+    let wake_bg = Arc::clone(wake_pair);
+
+    thread::Builder::new()
+        .name("glass-smtc-monitor".into())
+        .spawn(move || {
+            let Ok(_com) = ComApartmentGuard::init_mta() else {
+                return;
+            };
+            {
+                // Optional Core Audio session creation push notifier (wakes worker when
+                // players like Spotify open an audio stream even if SMTC is disabled).
+                let audio_sub: Option<(IAudioSessionManager2, IAudioSessionNotification)> = unsafe {
+                    let enumerator: Option<IMMDeviceEnumerator> =
+                        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+                    enumerator
+                        .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok())
+                        .and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok())
+                        .and_then(|mgr| {
+                            let notifier: IAudioSessionNotification = AudioSessionWakeNotifier {
+                                wake: Arc::clone(&wake_bg),
+                            }
+                            .into();
+                            mgr.RegisterSessionNotification(&notifier)
+                                .ok()
+                                .map(|_| (mgr, notifier))
+                        })
+                };
+
+                let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                    .ok()
+                    .and_then(|op| op.get().ok());
+
+                if let Some(mgr) = manager {
+                    let w_cur = Arc::clone(&wake_bg);
+                    let cur_tok = mgr
+                        .CurrentSessionChanged(&TypedEventHandler::<
+                            GlobalSystemMediaTransportControlsSessionManager,
+                            CurrentSessionChangedEventArgs,
+                        >::new(move |_, _| {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                signal_media_sessions_changed(&w_cur);
+                            }));
+                            Ok(())
+                        }))
+                        .ok();
+                    let w_sess = Arc::clone(&wake_bg);
+                    let sess_tok = mgr
+                        .SessionsChanged(&TypedEventHandler::<
+                            GlobalSystemMediaTransportControlsSessionManager,
+                            SessionsChangedEventArgs,
+                        >::new(move |_, _| {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                signal_media_sessions_changed(&w_sess);
+                            }));
+                            Ok(())
+                        }))
+                        .ok();
+                    let mgr_events_ok = cur_tok.is_some() && sess_tok.is_some();
+
+                    let mut tracked: Vec<TrackedSessionSub> = Vec::new();
+                    let mut last: Option<MediaTrackInfo> = None;
+                    let mut gap_since: Option<Instant> = None;
+                    let mut last_sources: Vec<String> = Vec::new();
+                    // The cover is read again only after a report of a new title or cover.
+                    let mut cover_read: Option<(String, u32)> = None;
+                    let mut cover_id = 0;
+                    let mut sessions_listed = false;
+
+                    loop {
+                        let need_resub = {
+                            let Ok(mut st) = wake_bg.0.lock() else {
+                                break;
+                            };
+                            if st.stopped {
+                                break;
+                            }
+                            st.dirty = false;
+                            let sd = st.sessions_dirty;
+                            st.sessions_dirty = false;
+                            sd
+                        };
+
+                        // Subscribe to ALL SMTC sessions (even paused/empty-title ones like
+                        // freshly launched Spotify) so PlaybackInfoChanged / MediaPropertiesChanged
+                        // always wake us immediately with 0% idle CPU.
+                        if need_resub {
+                            for old in tracked.drain(..) {
+                                old.unsubscribe();
+                            }
+                            let mut seen_ids: Vec<String> = Vec::new();
+                            // No players is a normal answer, an error is not.
+                            let listed = mgr
+                                .GetSessions()
+                                .and_then(|sessions| Ok((sessions.Size()?, sessions)));
+                            sessions_listed = listed.is_ok();
+                            if let Ok((size, sessions)) = listed {
+                                for i in 0..size.min(24) {
+                                    if let Ok(s) = sessions.GetAt(i) {
+                                        let sid = s
+                                            .SourceAppUserModelId()
+                                            .ok()
+                                            .map(|v| v.to_string())
+                                            .unwrap_or_default();
+                                        seen_ids.push(sid.clone());
+                                        tracked.push(subscribe_session_events(s, sid, &wake_bg));
+                                    }
+                                }
+                            }
+                            if let Ok(cs) = mgr.GetCurrentSession() {
+                                let sid = cs
+                                    .SourceAppUserModelId()
+                                    .ok()
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_default();
+                                let already = !sid.is_empty()
+                                    && seen_ids.iter().any(|x| x.eq_ignore_ascii_case(&sid));
+                                if !already {
+                                    tracked.push(subscribe_session_events(cs, sid, &wake_bg));
+                                }
+                            }
+                        }
+
+                        let props_changes = MEDIA_PROPS_CHANGES.load(Ordering::Acquire);
+                        let mut next = query_smtc_current(&mgr);
+                        let gap_left = track_gap_left(&last, &next, &mut gap_since, Instant::now());
+                        if gap_left.is_some() {
+                            next = last.clone();
+                        } else if let Some(track) = next.as_mut() {
+                            let now = (track.source_app.clone(), props_changes);
+                            if cover_read.as_ref() != Some(&now) {
+                                cover_id = read_cover_id(&mgr, &track.source_app);
+                                cover_read = Some(now);
+                            }
+                            track.cover_id = cover_id;
+                        }
+
+                        // The newest position is always kept; the UI is woken only for
+                        // what it cannot work out by itself.
+                        // The Island shows a switch only while there is another player.
+                        let sources = media_source_ids();
+                        let wake_ui = position_jumped(&last, &next)
+                            || track_metadata_changed(&last, &next)
+                            || sources != last_sources;
+                        last_sources = sources;
+                        let track_changed = match (&last, &next) {
+                            (Some(a), Some(b)) => a.title != b.title || a.artist != b.artist,
+                            (None, Some(_)) => true,
+                            _ => false,
+                        };
+                        // `last` is what the UI was told: small drift then adds up to a
+                        // jump instead of being forgotten every turn.
+                        if wake_ui || last.as_ref().is_some_and(|l| l.position_sample.is_none()) {
+                            last = next.clone();
+                        }
+                        // In a gap the track there is newer than `last`.
+                        if gap_left.is_none() {
+                            if let Ok(mut guard) = cur_bg.lock() {
+                                *guard = next;
+                            }
+                        }
+                        if wake_ui && notify_hwnd != 0 {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(notify_hwnd as *mut _),
+                                    notify_msg,
+                                    WPARAM(if track_changed { 1 } else { 0 }),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+
+                        let fully_event_driven = events_cover_everything(
+                            mgr_events_ok,
+                            sessions_listed,
+                            tracked.iter().map(TrackedSessionSub::events),
+                        );
+
+                        let Ok(guard) = wake_bg.0.lock() else {
+                            break;
+                        };
+                        if guard.stopped {
+                            break;
+                        }
+                        if guard.dirty {
+                            continue;
+                        }
+                        if let Some(left) = gap_left {
+                            // Another look when the gap is over, or sooner if a player calls.
+                            drop(
+                                wake_bg
+                                    .1
+                                    .wait_timeout_while(guard, left, |st| !st.stopped && !st.dirty),
+                            );
+                        } else if fully_event_driven {
+                            drop(wake_bg.1.wait_while(guard, |st| !st.stopped && !st.dirty));
+                        } else {
+                            let waited = wake_bg.1.wait_timeout_while(
+                                guard,
+                                Duration::from_millis(3000),
+                                |st| !st.stopped && !st.dirty,
+                            );
+                            // Nothing came: try to subscribe once more.
+                            if let Ok((mut st, timeout)) = waited {
+                                st.sessions_dirty |= timeout.timed_out();
+                            }
+                        }
+                    }
+
+                    for old in tracked.drain(..) {
+                        old.unsubscribe();
+                    }
+                    if let Some(tok) = cur_tok {
+                        let _ = mgr.RemoveCurrentSessionChanged(tok);
+                    }
+                    if let Some(tok) = sess_tok {
+                        let _ = mgr.RemoveSessionsChanged(tok);
+                    }
+                }
+
+                if let Some((audio_mgr, notifier)) = audio_sub {
+                    unsafe {
+                        let _ = audio_mgr.UnregisterSessionNotification(&notifier);
+                    }
+                }
+            }
+        })
+        .map_err(|e| {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Warn,
+                "media",
+                &format!("SMTC monitor worker could not start: {e}"),
+            );
+            e
+        })
+        .ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspend_and_resume_are_idempotent() {
+        let svc = MediaSessionService::start(0, 0);
+        svc.suspend();
+        svc.suspend();
+        assert!(svc.current().is_none());
+        assert!(svc.handle.lock().unwrap().is_none());
+        svc.resume();
+        svc.resume();
+        svc.suspend();
+        assert!(svc.handle.lock().unwrap().is_none());
+    }
 
     #[test]
     fn quick_skips_end_with_the_cover_of_the_last_track() {

@@ -10,7 +10,7 @@ Paths without a prefix start from `crates/<crate>/src/`.
 |---|---|---|---|---|
 | `core` (`glass_core`) | 32k | Pure Rust: config, paths, i18n, material tokens, springs, backup, update logic | `config`, `paths`, `design`, `spring`, `footprint`, `i18n*`, `widgets`, `spaces`, `updater`, `logging`, `atomic_file` | none |
 | `gfx` (`glass_gfx`) | 26k | D2D/DWrite/DComp, glass, components, theme, motion | `surface`, `composition_blur`, `backdrop`, `theme`, `motion`, `components`, `popover`, `icons_vec`, `weather_icon`, `backdrop_luma`, `monitor` | core |
-| `win_shell` (`glass_win_shell`) | 50k | All system calls: taskbar, AppBar, watchdog, tray, windows, media, audio, notifications, updater | `taskbar`, `appbar`, `watchdog`, `windows_tracker`, `tray_reader`, `system_ops`, `system_info`, `notification_bridge` | core |
+| `win_shell` (`glass_win_shell`) | 50k | All system calls: taskbar, AppBar, watchdog, tray, windows, media, audio, notifications, updater | `taskbar`, `appbar`, `watchdog`, `windows_tracker`, `tray_reader`, `system_ops`, `system_info`, `notification_bridge`, `gaming_experience` | core |
 | `powertools` | 20k | Alt+Tab, Quick Look, banners, toasts, snap, ruler, color picker, DDC | `lib` (`PowerToolsManager`), `notif_banner`, `toast`, `glass_island` | core, gfx, win_shell |
 | `dock` | 14k | Dock, window previews | `window`, `model`, `renderer`, `preview` | core, gfx, win_shell |
 | `topbar` | 56k | TopBar, Control Center, flyouts, Island, power menu | `bar`, `flyouts`, `control_center`, `notch_island`, `standalone_island` | core, gfx, win_shell, **powertools** |
@@ -39,7 +39,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 3. DPI Per-Monitor v2.
 4. Mutex `Local\GlassShellSingleInstanceMutex`, taken **before** the panic hook. A second instance exits silently; with `--open-settings` it first sends `GlassShell.OpenSettings.v1` to the first one ().
 5. Panic hook → `emergency_restore_shell()`; `OleInitialize`.
-6. Hidden window `GlassShellSessionListener` (`SessionWindowGuard::create`, wndproc).
+6. Hidden window `GlassShellSessionListener` (`SessionWindowGuard::create`, wndproc); `register_gaming_fse_watcher` posts `WM_APP_XBOX_MODE_CHANGED` to it. If `gaming_fse_active` is true here, the shell waits on this window before any other setup: no surface, timer, hook or worker yet. Config load and startup prompts (legacy migration, first run, What's New) run after that wait; the shell then re-checks `gaming_fse_active` and waits again if needed before creating any surface, timer, hook or worker.
 7. Wait for `Shell_TrayWnd`, warm up the app index, watchdog.
 8. `DockController::create`, `TopBarController::create`, `WidgetsController::create`; callbacks turn UI actions into `ShellCommand`.
 9. Spotlight hotkey, volume keys (while notifications are on) and 8 `SetWinEventHook`; delayed memory trim (3.5 s) and update check (~3 s).
@@ -47,7 +47,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 ### Main loop
 - One UI thread (STA). Queue: `CMD_QUEUE` + `push_cmd`, wake-up `wake_main_loop` (`WM_NULL`); the enum `ShellCommand` holds all cross-module actions (`ApplyConfig`, `RestartApp`, `Quit`, …). What waits in it and who is told: [INTERFACE_LOGIC.md](INTERFACE_LOGIC.md).
 - While animating: frame step (topbar/island `step_frame`, `step_widgets_frame_global`, `step_overlays_frame`,) → `pump_messages_coalescing_mouse` → `wait_for_vblank_or_fallback` (`gfx/surface.rs`, `DwmFlush`).
-- No animation: `GetMessageW` (), 0% idle CPU.
+- No animation: `GetMessageW` (), 0% idle CPU. While Xbox mode is active the loop serves only `ShellCommand::XboxModeChanged`, lock/display state, display changes, quit and restart; other commands are consumed and dropped.
 - Modal windows run their own loop `gfx/popover.rs run_modal_frame_loop`; the background (Dock and others) ticks through `register_bg_shell_tick`.
 - Frame tracing: `GLASSSHELL_PERF_TRACE=1` (`gfx/perf_trace.rs`).
 
@@ -70,8 +70,8 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 
 ### IPC and messages
-- `WM_APP_*` constants are declared at the top of the receiving module: `dock/window.rs`, `topbar/bar.rs`, `topbar/flyouts.rs`, `settings_ui/lib.rs` (handled in `window_proc.rs` of each), `powertools/*`, `app/main.rs` (+245, +246, +260, +261). Crate ranges overlap, which is fine only for different HWNDs; check new messages to the session window for collisions.
-- `session_wnd_proc` receives: end session, lock/unlock, theme/display/DWM color changes, power, devices, `WM_HOTKEY`, powertool hotkeys, timers 9002-9007.
+- `WM_APP_*` constants are declared at the top of the receiving module: `dock/window.rs`, `topbar/bar.rs`, `topbar/flyouts.rs`, `settings_ui/lib.rs` (handled in `window_proc.rs` of each), `powertools/*`, `app/main.rs` (+245, +246, +249, +260 to +267; +267 is `WM_APP_XBOX_MODE_CHANGED` on the session window). Crate ranges overlap, which is fine only for different HWNDs; check new messages to the session window for collisions.
+- `session_wnd_proc` receives: end session, lock/unlock, theme/display/DWM color changes, power, devices, `WM_HOTKEY`, powertool hotkeys, Xbox mode changes (`WM_APP_XBOX_MODE_CHANGED`), timers 9002-9010.
 
 ### Timers
 `SetTimer`: `dock/window.rs` (the most), `dock/preview.rs`, `topbar/bar.rs`, `widgets/manager.rs`, `powertools/{layout_indicator,toast,notif_banner}`, `win_shell/tray_reader.rs`. At idle the frame trace shows no frames; the Top Bar clock timer is the only regular one.

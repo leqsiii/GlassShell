@@ -89,6 +89,70 @@ impl Drop for SessionWindowGuard {
     }
 }
 
+/// If GlassShell starts while Xbox mode already owns the screen, wait on the session window
+/// (and its change watcher) before creating any surface, timer, hook or worker.
+/// Returns `false` when the shell was asked to quit while waiting.
+pub(super) fn wait_for_xbox_mode_desktop(
+    session: Option<&SessionWindowGuard>,
+    watcher: Option<&glass_win_shell::GamingFseWatcher>,
+) -> bool {
+    let active = glass_win_shell::gaming_fse_active();
+    if !active {
+        return true;
+    }
+    if !xbox_shell_should_wait_at_startup(active, watcher.is_some()) || session.is_none() {
+        log_msg(
+            LogLevel::Warn,
+            "xbox_mode",
+            "Xbox mode is active, but its change watcher is unavailable; starting the shell",
+        );
+        return true;
+    }
+    log_msg(
+        LogLevel::Info,
+        "xbox_mode",
+        "Xbox mode is active at startup; waiting for the desktop",
+    );
+    // Timers and direct device/network handling wait while the shell is suspended.
+    SHELL_HARD_SUSPENDED.store(true, Ordering::Release);
+    struct SuspendGuard;
+    impl Drop for SuspendGuard {
+        fn drop(&mut self) {
+            SHELL_HARD_SUSPENDED.store(false, Ordering::Release);
+        }
+    }
+    let _suspend = SuspendGuard;
+    let mut msg = MSG::default();
+    loop {
+        if !glass_win_shell::gaming_fse_active() {
+            log_msg(
+                LogLevel::Info,
+                "xbox_mode",
+                "Xbox mode ended; continuing startup",
+            );
+            return true;
+        }
+        // SAFETY: standard message pump on the UI thread while the session window exists.
+        let ret = unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) };
+        if ret.0 <= 0 {
+            return false;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let quit = CMD_QUEUE.with(|q| {
+            q.try_borrow().is_ok_and(|q| {
+                q.iter()
+                    .any(|c| matches!(c, ShellCommand::Quit | ShellCommand::RestartApp))
+            })
+        });
+        if quit {
+            return false;
+        }
+    }
+}
+
 pub(super) unsafe extern "system" fn session_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -96,6 +160,37 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
+        m if SHELL_HARD_SUSPENDED.load(Ordering::Acquire)
+            && (m == WM_TIMER
+                || matches!(
+                    m,
+                    WM_SETTINGCHANGE
+                        | WM_SYSCOLORCHANGE
+                        | WM_DEVICECHANGE
+                        | WM_HOTKEY
+                        | WM_CONTEXTMENU
+                        | WM_APP_NOTIF_BRIDGE_UPDATE
+                        | WM_APP_NETWORK_STATUS_CHANGED
+                        | WM_APP_THEME_BEHIND_POPUP
+                        | WM_APP_WALLPAPER_APPLIED
+                        | WM_APP_WALLPAPER_WATCHED
+                        | WM_APP_WALLPAPER_CHANGING
+                        | WM_APP_WINDOWS_THEME
+                        | WM_APP_BACKDROP_SETTLED
+                        | WM_APP_HARDWARE_VOLUME
+                        | WM_APP_POWERTOOL_HOTKEY
+                        | WM_APP_QUICK_LOOK_SPACE
+                        | WM_APP_QUICK_LOOK_READY
+                        | WM_APP_ALT_TAB_OPEN
+                        | WM_APP_SYSTEM_TOGGLES
+                        | WM_APP_WIN_P
+                        | WM_APP_WIN_KEY_MENU
+                        | WM_APP_ISLAND_EVENT
+                        | WM_APP_LAYOUT_OBSTACLES
+                )) =>
+        {
+            LRESULT(0)
+        }
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
         }
@@ -216,6 +311,23 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
         }
         m if m == WM_APP_NETWORK_STATUS_CHANGED => {
             let _ = SetTimer(hwnd, TIMER_WIFI_PROBE_ID, 600, None);
+            LRESULT(0)
+        }
+        m if m == WM_APP_XBOX_MODE_CHANGED => {
+            if glass_win_shell::gaming_fse_active() {
+                glass_gfx::dismiss_all_modals();
+                if IN_SETTINGS_MODAL.load(Ordering::Acquire)
+                    && !glass_settings_ui::force_close_open_settings()
+                {
+                    log_msg(
+                        LogLevel::Warn,
+                        "xbox_mode",
+                        "Settings could not be closed for Xbox mode",
+                    );
+                }
+            }
+            push_cmd(ShellCommand::XboxModeChanged);
+            wake_main_loop();
             LRESULT(0)
         }
         m if m == WM_APP_THEME_BEHIND_POPUP => {

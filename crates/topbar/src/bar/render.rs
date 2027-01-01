@@ -10,6 +10,9 @@ impl TopBarState {
     /// Paints the whole bar. `keep_base` also keeps a snapshot for [`Self::render_eq_only`].
     pub(super) fn render_full(&mut self, keep_base: bool) {
         self.eq_base = None;
+        if self.shell_suspended {
+            return;
+        }
         if self.edit_mode {
             self.render_edit_mode();
             return;

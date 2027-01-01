@@ -13,6 +13,14 @@ impl DockHostState {
     }
 
     pub(super) fn update_dwm_preview(&mut self) {
+        if self.shell_suspended {
+            self.cancel_pending_preview();
+            if let Some(ref preview) = self.preview {
+                preview.hide_now();
+            }
+            self.model.preview_visible = false;
+            return;
+        }
         if self.preview.is_none() {
             self.model.preview_visible = false;
             return;
@@ -161,6 +169,7 @@ impl DockHostState {
         let (ax, ay) = self.pending_preview_anchor;
         let icon_rect_px = self.pending_preview_icon_rect.take();
         if self.model.is_fullscreen_hidden
+            || self.shell_suspended
             || self.dock_slid_hidden
             || self.drag_active
             || self.menu_open

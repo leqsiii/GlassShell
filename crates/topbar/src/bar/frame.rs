@@ -61,8 +61,21 @@ impl TopBarState {
         self.present(frame);
     }
 
-    pub(super) fn present(&mut self, frame: glass_gfx::FrameGuard) {
-        if let Err(e) = frame.finish_immediate(&self.surface) {
+    pub(super) fn present(&mut self, frame: glass_gfx::FrameGuard) -> bool {
+        let result = if self.notch_mode_active() && self.notch.current_ext_h_dip() > 0.5 {
+            frame.finish_always_shown(&self.surface)
+        } else {
+            frame.finish_immediate(&self.surface)
+        };
+        if let Err(e) = result {
+            glass_core::logging::log_once(
+                glass_core::LogLevel::Warn,
+                "topbar",
+                &format!("Present failed: {e}"),
+            );
+            if let Some(nb) = self.notch_blur.as_mut() {
+                nb.set_visible(false);
+            }
             self.eq_base = None;
             if self
                 .surface
@@ -73,7 +86,9 @@ impl TopBarState {
                 self.cached_fonts = None;
                 self.notch.clear_gpu_caches();
             }
+            return false;
         }
+        true
     }
 
     pub(super) fn current_eq_paint(&self, vf: &AudioVizFrame) -> EqPaint {

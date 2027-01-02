@@ -1270,12 +1270,8 @@ impl RoundedBlurBackdrop {
     }
 
     pub fn update_pill(&mut self, x_px: f32, y_px: f32, w_px: f32, h_px: f32, radius_px: f32) {
-        let op = if self.desired_opacity > 0.02 {
-            self.desired_opacity
-        } else {
-            1.0
-        };
-        self.desired_opacity = op;
+        // Geometry must not turn an explicit zero opacity into a full-strength blur.
+        let op = self.desired_opacity;
         self.update_pill_opacity(x_px, y_px, w_px, h_px, radius_px, op);
     }
 
@@ -1390,9 +1386,6 @@ impl RoundedBlurBackdrop {
     }
 
     pub fn set_visible(&mut self, visible: bool) {
-        if !visible {
-            self.desired_opacity = 0.0;
-        }
         if self.visible != visible {
             self.visible = visible;
             note(

@@ -14,6 +14,7 @@ mod tray;
 mod wifi;
 mod window_proc;
 
+use crate::island_common::TrackSwap;
 use crate::tray_tooltip::{hide_tray_tooltip, show_flyout_tooltip_themed};
 use glass_core::config::LogLevel;
 use glass_core::logging::log_msg;
@@ -205,6 +206,49 @@ impl PlayerLyrics {
     }
 }
 
+/// Left and right edge of everything in the player.
+const MEDIA_INSET: f32 = 16.0;
+/// Where the seek bar begins and where both bars end, leaving room for the timestamps and `%`.
+const MEDIA_BAR_INSET: f32 = 56.0;
+/// Middle of the speaker, whose left side stands on `MEDIA_INSET`.
+const MEDIA_MUTE_CX: f32 = 23.0;
+/// Where the volume bar begins, right beside the speaker.
+const MEDIA_VOL_LEFT: f32 = 40.0;
+/// Distance from `art_top` to the middle of the volume row (centred below the divider).
+const MEDIA_VOL_CY_OFFSET: f32 = 144.0;
+
+/// The cover with the titles: a click opens the window that plays.
+fn media_header_rect(width: f32, art_top: f32, lyrics: bool) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: MEDIA_INSET - 4.0,
+        top: art_top - 4.0,
+        right: if lyrics {
+            media_lyrics_button_rect(width, art_top).left - 4.0
+        } else {
+            width - MEDIA_INSET + 4.0
+        },
+        bottom: art_top + 60.0,
+    }
+}
+
+/// The switch between the players: its left and right edge, and the players it shows.
+fn media_switcher(width: f32, players: usize) -> (f32, f32, impl Iterator<Item = (f32, f32)>) {
+    let shown = players.clamp(1, 3);
+    let (left, right) = if players > 3 {
+        (MEDIA_INSET + 26.0, width - 74.0)
+    } else {
+        (MEDIA_INSET, width - MEDIA_INSET)
+    };
+    let gap = 3.0;
+    let first = left + 2.5;
+    let each = ((right - 2.5 - first).max(48.0) - (shown - 1) as f32 * gap) / shown as f32;
+    let segments = (0..shown).map(move |slot| {
+        let x = first + slot as f32 * (each + gap);
+        (x, x + each)
+    });
+    (left, right, segments)
+}
+
 /// The button at the far end of the titles that opens the lyrics, and in the same place closes them.
 fn media_lyrics_button_rect(width: f32, art_top: f32) -> D2D_RECT_F {
     let side = crate::lyrics_card::LYRICS_BUTTON;
@@ -290,7 +334,7 @@ pub fn media_transport_layout(width: f32, art_top: f32, viz_off: f32) -> MediaTr
 
 #[inline]
 fn media_flyout_height_dip(multi_session: bool, viz_enabled: bool, lyrics_on: bool) -> f32 {
-    198.0 + if multi_session { 34.0 } else { 0.0 } + media_viz_offset(viz_enabled, lyrics_on)
+    180.0 + if multi_session { 34.0 } else { 0.0 } + media_viz_offset(viz_enabled, lyrics_on)
 }
 const WM_APP_MEDIA_POLL_DONE: u32 = WM_APP + 81;
 const WM_APP_FLYOUT_ASYNC_READY: u32 = WM_APP + 85;
@@ -510,7 +554,6 @@ pub enum FlyoutKind {
         vol_level: f32,
         vol_muted: bool,
         vol_app_key: Option<String>,
-        vol_app_label: String,
         viz_enabled: bool,
         beat_border_enabled: bool,
         beat_rim_intensity: f32,
@@ -682,6 +725,12 @@ struct FlyoutState {
     tray_bitmaps: HashMap<(TrayIconKey, u64), Option<IconBitmap>>,
     tray_dispatcher: Option<Box<dyn FnMut(TrayIconKey, TrayMouseEvent, i32, i32, [i32; 4])>>,
     media_thumbs: Vec<Option<IconBitmap>>,
+    /// The player's track making way for the next one, as in the bar and the Island.
+    media_swap: TrackSwap,
+    /// The cover on screen, and the source, title and cover id it belongs to, with whether the
+    /// picture has arrived: it comes after the title.
+    media_art: Option<IconBitmap>,
+    media_art_key: Option<(String, String, u64, bool)>,
     win_x_px: i32,
     win_y_px: i32,
     last_applied_y_px: i32,
@@ -706,6 +755,23 @@ struct FlyoutState {
     /// Bluetooth device being renamed and the text typed so far.
     bt_rename: Option<(u64, String)>,
     closed: bool,
+}
+
+fn open_flyout_is(wanted: fn(&FlyoutKind) -> bool) -> bool {
+    FLYOUT.with(|c| {
+        c.try_borrow()
+            .is_ok_and(|g| g.as_ref().is_some_and(|st| !st.closing && wanted(&st.kind)))
+    })
+}
+
+/// The calendar, which also lists the notifications, is open.
+pub fn is_calendar_flyout_open() -> bool {
+    open_flyout_is(|kind| matches!(kind, FlyoutKind::Calendar { .. }))
+}
+
+/// The choice of the screens (`Win+P`) is open.
+pub fn is_projection_flyout_open() -> bool {
+    open_flyout_is(|kind| matches!(kind, FlyoutKind::Projection { .. }))
 }
 
 thread_local! {
@@ -849,13 +915,12 @@ fn tray_grid_bottom_y(cols: usize, count: usize) -> f32 {
 }
 
 /// Computes mathematically concentric corner radii for Media Flyout inner surfaces
-/// (`switcher_track_rad`, `switcher_seg_rad`, `art_rad`, `app_badge_rad`) from `shell_rad`.
-pub(crate) fn compute_media_flyout_radii(shell_rad: f32) -> (f32, f32, f32, f32) {
+/// (`switcher_track_rad`, `switcher_seg_rad`, `art_rad`) from `shell_rad`.
+pub(crate) fn compute_media_flyout_radii(shell_rad: f32) -> (f32, f32, f32) {
     let switcher_track_rad = glass_core::concentric_radius(shell_rad, 12.0).clamp(5.0, 12.0);
     let switcher_seg_rad = (switcher_track_rad - 2.5).clamp(3.5, 9.5);
     let art_rad = glass_core::concentric_radius(shell_rad, 12.0).clamp(5.0, 14.0);
-    let badge_rad = (8.5_f32).min((shell_rad * 0.5).max(4.0));
-    (switcher_track_rad, switcher_seg_rad, art_rad, badge_rad)
+    (switcher_track_rad, switcher_seg_rad, art_rad)
 }
 
 impl FlyoutState {
@@ -2030,7 +2095,54 @@ impl FlyoutState {
         }
     }
 
+    /// Takes the track the player shows now; another track or cover starts the swap.
+    fn follow_media_track(&mut self) {
+        let FlyoutKind::Media {
+            ref sessions,
+            selected,
+            ..
+        } = self.kind
+        else {
+            return;
+        };
+        let sel = selected.min(sessions.len().saturating_sub(1));
+        let cover = self.media_thumbs.get(sel).and_then(|c| c.as_ref());
+        let (lines, key) = match sessions.get(sel).map(|s| &s.info) {
+            Some(info) => (
+                (info.title.clone(), media::media_subtitle(info)),
+                Some((
+                    info.source_app.clone(),
+                    info.title.clone(),
+                    info.cover_id,
+                    cover.is_some(),
+                )),
+            ),
+            None => (
+                (
+                    self.lang.t("media.not_playing").to_string(),
+                    self.lang.t("media.no_sessions").to_string(),
+                ),
+                None,
+            ),
+        };
+        let first = self.media_art_key.is_none() && self.media_art.is_none();
+        if key != self.media_art_key {
+            let cover = cover.cloned();
+            self.media_art_key = key;
+            if first {
+                self.media_art = cover;
+            } else if cover.is_some() || self.media_art.is_some() {
+                self.media_swap.set_cover(&mut self.media_art, cover);
+            }
+        }
+        self.media_swap.follow_lines(Some(lines));
+        if self.media_swap.is_moving() {
+            self.mark_animating();
+        }
+    }
+
     fn sync_media_viz_runtime(&mut self) {
+        self.follow_media_track();
         let motion_ok = self.tokens.motion.enabled;
         let closed = self.closed;
         let hwnd = self.hwnd;
@@ -2080,9 +2192,9 @@ impl FlyoutState {
             let top_off = if sessions.len() > 1 { 34.0 } else { 0.0 };
             let bar_y = 16.0 + top_off + 68.0 + media_viz_offset(viz_enabled, lyrics_on);
             Some(D2D_RECT_F {
-                left: 56.0,
+                left: MEDIA_BAR_INSET,
                 top: bar_y - 10.0,
-                right: self.width - 56.0,
+                right: self.width - MEDIA_BAR_INSET,
                 bottom: bar_y + 10.0,
             })
         } else {
@@ -2099,11 +2211,12 @@ impl FlyoutState {
         } = self.kind
         {
             let top_off = if sessions.len() > 1 { 34.0 } else { 0.0 };
-            let vol_cy = 16.0 + top_off + 158.0 + media_viz_offset(viz_enabled, lyrics_on);
+            let vol_cy =
+                16.0 + top_off + MEDIA_VOL_CY_OFFSET + media_viz_offset(viz_enabled, lyrics_on);
             Some(D2D_RECT_F {
-                left: 46.0,
+                left: MEDIA_VOL_LEFT - 2.0,
                 top: vol_cy - 13.0,
-                right: self.width - 50.0,
+                right: self.width - MEDIA_BAR_INSET + 2.0,
                 bottom: vol_cy + 13.0,
             })
         } else {
@@ -2130,7 +2243,6 @@ impl FlyoutState {
                     ref mut vol_level,
                     ref mut vol_muted,
                     ref mut vol_app_key,
-                    ref mut vol_app_label,
                     ..
                 } = self.kind
                 {
@@ -2139,7 +2251,7 @@ impl FlyoutState {
                     if vol_app_key.is_none() {
                         let sel = selected.min(sessions.len().saturating_sub(1));
                         if let Some(s) = sessions.get(sel) {
-                            let (vl, vm, vk, label) = resolve_media_volume_state(
+                            let (vl, vm, vk) = resolve_media_volume_state(
                                 &s.info.source_app,
                                 &s.info.title,
                                 s.info.is_playing,
@@ -2148,7 +2260,6 @@ impl FlyoutState {
                                 *vol_level = vl;
                                 *vol_muted = vm;
                                 *vol_app_key = vk;
-                                *vol_app_label = label;
                             }
                         }
                     }
@@ -2356,6 +2467,7 @@ impl FlyoutState {
         let mut viz_only = false;
         let mut viz_changed = false;
         self.switch_anims.borrow_mut().step(&motion);
+        still |= self.media_swap.step(dt);
         let h_moving = motion.step_spring(&mut self.height_spring, dt);
         if h_moving || (self.height_spring.value - self.height).abs() >= 0.4 {
             let next_h = self.height_spring.value.max(64.0);
@@ -3399,7 +3511,8 @@ mod tests {
             (rects[1].right, rects[1].top + rects[1].bottom),
             (330.0, 88.0)
         );
-        assert!((rects[0].top - 16.0).abs() < 0.01);
+        // The header leaves the same 4 DIP around the cover on both sides.
+        assert_eq!((rects[0].left, rects[0].top), (12.0, 12.0));
         let cy = 16.0 + 100.0;
         let cx = 172.0;
         // Play/Pause center at (cx, cy)
@@ -3408,16 +3521,20 @@ mod tests {
         // Prev at cx - 50, Next at cx + 50
         assert!(((rects[3].left + rects[3].right) * 0.5 - (cx - 50.0)).abs() < 0.01);
         assert!(((rects[5].left + rects[5].right) * 0.5 - (cx + 50.0)).abs() < 0.01);
-        // Volume mute button centered at (28, 16 + 158)
-        assert!(((rects[7].left + rects[7].right) * 0.5 - 28.0).abs() < 0.01);
-        assert!(((rects[7].top + rects[7].bottom) * 0.5 - (16.0 + 158.0)).abs() < 0.01);
+        // Volume mute button centered on the single volume row and clear of the slider hit area.
+        assert!(((rects[7].left + rects[7].right) * 0.5 - MEDIA_MUTE_CX).abs() < 0.01);
+        assert!(
+            ((rects[7].top + rects[7].bottom) * 0.5 - (16.0 + MEDIA_VOL_CY_OFFSET)).abs() < 0.01
+        );
+        assert!(rects[7].right < MEDIA_VOL_LEFT - 2.0);
+        assert!(rects[7].bottom < media_flyout_height_dip(false, false, false));
 
         let rects_viz = media_focus_rects(344.0, &[session], 0, 0, true, false, true);
         let cy_viz = 16.0 + 100.0 + MEDIA_VIZ_STAGE_OFFSET_DIP;
         assert!(((rects_viz[4].top + rects_viz[4].bottom) * 0.5 - cy_viz).abs() < 0.01);
         assert!(
             ((rects_viz[7].top + rects_viz[7].bottom) * 0.5
-                - (16.0 + 158.0 + MEDIA_VIZ_STAGE_OFFSET_DIP))
+                - (16.0 + MEDIA_VOL_CY_OFFSET + MEDIA_VIZ_STAGE_OFFSET_DIP))
                 .abs()
                 < 0.01
         );
@@ -3513,14 +3630,27 @@ mod tests {
     }
 
     #[test]
+    fn media_switcher_fills_its_width_and_stands_on_the_edges_of_the_player() {
+        for players in 2..=5_usize {
+            let (left, right, segments) = media_switcher(344.0, players);
+            let segments: Vec<_> = segments.collect();
+            assert_eq!(segments.len(), players.min(3));
+            assert!((segments[0].0 - left - 2.5).abs() < 0.01);
+            assert!((right - segments[segments.len() - 1].1 - 2.5).abs() < 0.01);
+            assert!(segments.windows(2).all(|s| s[0].1 < s[1].0));
+        }
+        let (left, right, _) = media_switcher(344.0, 2);
+        assert_eq!((left, right), (MEDIA_INSET, 344.0 - MEDIA_INSET));
+    }
+
+    #[test]
     fn media_flyout_concentric_radii_scale_cleanly_across_presets() {
         for scale in [0.55_f32, 0.80, 1.00, 1.15] {
             let shell_rad = (glass_core::R_POPOVER * scale).clamp(6.0, glass_core::R_POPOVER + 6.0);
-            let (track_r, seg_r, art_r, badge_r) = compute_media_flyout_radii(shell_rad);
+            let (track_r, seg_r, art_r) = compute_media_flyout_radii(shell_rad);
             assert!(track_r < shell_rad);
             assert!(seg_r < track_r);
             assert!(art_r < shell_rad);
-            assert!((4.0..=8.5).contains(&badge_r));
             if (scale - 1.0).abs() < 0.01 {
                 // At MacOS 1.0 preset (`shell_rad = 24.0`, `inset = 12.0`), `track_r` and `art_r` are 12.0 DIP.
                 assert!((track_r - 12.0).abs() < 0.01);

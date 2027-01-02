@@ -289,7 +289,7 @@ fn show(name: &str) {
                 [
                     (
                         "Note",
-                        "GlassShell 1.2.0\n• Drag to the desktop\n• Dock trigger zone",
+                        "GlassShell 1.2.3\n• Apps from Start to the Dock\n• Win+N notifications",
                     ),
                     ("Shopping", "- [ ] Milk\n- [ ] Coffee"),
                     ("", "Call the service centre on Friday"),
@@ -311,7 +311,7 @@ fn show(name: &str) {
 
 /// The toast is not modal, so it needs a message loop of its own.
 fn update_offer(config: &AppConfig, lang: glass_core::UiLang) {
-    let title = format!("GlassShell v1.3.0 - {}", lang.t("upd.available"));
+    let title = format!("GlassShell v1.2.3 - {}", lang.t("upd.available"));
     glass_powertools::notif_banner::show_action_offer_banner(
         glass_powertools::notif_banner::ActionOfferRequest {
             title: &title,

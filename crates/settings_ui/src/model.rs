@@ -370,6 +370,7 @@ pub fn reset_section_to_defaults(
         SettingsTab::Spaces => {}
         SettingsTab::Appearance => {
             cfg.theme = def.theme;
+            cfg.wallpaper.auto_accent_from_wallpaper = def.wallpaper.auto_accent_from_wallpaper;
         }
         SettingsTab::Music => {
             cfg.media.visualizer_beat_border = def.media.visualizer_beat_border;
@@ -392,7 +393,10 @@ pub fn reset_section_to_defaults(
         SettingsTab::Wallpaper => {
             let prev_wp = cfg.wallpaper.previous_windows_wallpaper.clone();
             let prev_col = cfg.wallpaper.previous_windows_solid_color;
+            // The accent is on the Appearance page.
+            let auto_accent = cfg.wallpaper.auto_accent_from_wallpaper;
             cfg.wallpaper = def.wallpaper;
+            cfg.wallpaper.auto_accent_from_wallpaper = auto_accent;
             cfg.wallpaper.previous_windows_wallpaper = prev_wp;
             cfg.wallpaper.previous_windows_solid_color = prev_col;
         }

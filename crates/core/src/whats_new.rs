@@ -20,18 +20,39 @@ pub struct FeatureHighlight {
 
 pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
     FeatureHighlight {
+        id: "start_dock",
+        title_key: "wn.start_dock_title",
+        desc_key: "wn.start_dock_desc",
+        target_tab_id: "dock",
+        is_new: true,
+    },
+    FeatureHighlight {
+        id: "win_n",
+        title_key: "wn.win_n_title",
+        desc_key: "wn.win_n_desc",
+        target_tab_id: "notifications",
+        is_new: true,
+    },
+    FeatureHighlight {
+        id: "wallpaper_accent",
+        title_key: "wp.auto_accent",
+        desc_key: "wp.auto_accent_desc",
+        target_tab_id: "appearance",
+        is_new: true,
+    },
+    FeatureHighlight {
+        id: "media_player",
+        title_key: "wn.player_title",
+        desc_key: "wn.player_desc",
+        target_tab_id: "music",
+        is_new: true,
+    },
+    FeatureHighlight {
         id: "tray",
         title_key: "wn.tray_title",
         desc_key: "wn.tray_desc",
         target_tab_id: "topbar",
-        is_new: true,
-    },
-    FeatureHighlight {
-        id: "usable_width",
-        title_key: "tb_cfg.usable_width",
-        desc_key: "tb_cfg.usable_width_desc",
-        target_tab_id: "topbar",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "lyrics",
@@ -45,27 +66,6 @@ pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
         title_key: "wn.island_title",
         desc_key: "wn.island_desc",
         target_tab_id: "island",
-        is_new: false,
-    },
-    FeatureHighlight {
-        id: "dock_volume",
-        title_key: "wn.volume_title",
-        desc_key: "wn.volume_desc",
-        target_tab_id: "dock",
-        is_new: false,
-    },
-    FeatureHighlight {
-        id: "arm64",
-        title_key: "wn.arm_title",
-        desc_key: "wn.arm_desc",
-        target_tab_id: "updates",
-        is_new: false,
-    },
-    FeatureHighlight {
-        id: "since_1_2",
-        title_key: "wn.since_title",
-        desc_key: "wn.since_desc",
-        target_tab_id: "general",
         is_new: false,
     },
 ];

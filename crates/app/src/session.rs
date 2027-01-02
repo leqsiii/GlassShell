@@ -312,16 +312,34 @@ pub(super) unsafe extern "system" fn session_wnd_proc(
             wake_main_loop();
             LRESULT(0)
         }
-        m if m == WM_APP_WIN_P => {
-            if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
+        m if m == WM_APP_WIN_P || m == WM_APP_WIN_N => {
+            let notifications = m == WM_APP_WIN_N;
+            // Settings and other lasting windows are not closed by a key.
+            if IN_SETTINGS_MODAL.load(Ordering::Acquire)
+                || (notifications && glass_gfx::persistent_modal_open())
+            {
+                if notifications {
+                    glass_win_shell::open_notification_panel();
+                }
                 return LRESULT(0);
             }
             if is_spotlight_open() {
                 let _ = close_spotlight_if_open();
             }
-            // A second `Win+P` closes the popover.
+            // The second press closes the popover; another one makes way for it.
             if glass_gfx::active_modal_hwnd() != 0 {
+                let same = if notifications {
+                    glass_topbar::flyouts::is_calendar_flyout_open()
+                } else {
+                    glass_topbar::flyouts::is_projection_flyout_open()
+                };
                 let _ = glass_gfx::dismiss_active_modal();
+                if same {
+                    return LRESULT(0);
+                }
+            }
+            if notifications {
+                glass_win_shell::open_notification_panel();
                 return LRESULT(0);
             }
             push_cmd(ShellCommand::OpenProjectionMenu);

@@ -28,6 +28,7 @@
 ---
 
 ## 4. Glass Island Emergence & Priority Queue (`Notch` + `Standalone`)
+- Standalone starts transparent at the selected monitor's DPI. The pill and its contents fade together. The backdrop follows presented geometry.
 - **Dormant**: `Notch` flush inside `TopBar.height` (`0px` protrusion); `Standalone` (`smart_autohide`) retracts to top edge (`dy -16, scaleX 0.70, scaleY 0.45, opacity 0`), waking on events, OLE drag, or `4px` top-center hover (`120 ms` dwell).
 - **Priority Queue**: `P0 Drag Magnet` → `P1 Transient Flash` (`Layout RU/EN`, `BT 85%`, `Power`, `Mic Mute`, `1.2-2.4s`) → `P2 Concurrent Active` (`Media + Transfer 68%` or `Timer`) → `P3 Expanded 3-Tab Hub` (`Home | Shelf | Devices`).
 
@@ -84,8 +85,8 @@ The springs in `MotionTokens` (`open_spring`, `snappy_spring`, `toggle_spring`, 
 - **Light and dark**: one cross-fade over the screen (`gfx/src/theme_fade.rs`, `THEME_FADE_MS` `600 ms`). A picture of the screen covers everything while the surfaces repaint, then dissolves. A shell window that raises itself in that time goes right under the picture (`stay_under_picture`). Monitors with a fullscreen app switch at once.
 - **Wallpaper**: Windows fades it for about `950 ms` and DWM does not refresh the glass above it meanwhile. `gfx/src/wallpaper_follow.rs` makes the glass follow frame by frame; its thread lives only during the fade.
 - **Dock marks**: one spring per app (`morph_spring`) walks closed → minimized → open → in front, so the dot grows, stretches into the capsule and takes the accent color in one motion. At once with Reduced Motion.
-- **Motion blur of content** (`GfxSurface::push_motion_blur`): pages of Launchpad, pages and subpages of the Control Center. It follows the speed of the spring, so it goes away by itself as the page arrives. Only for content that crosses a good part of its surface: a slide of a few DIP, lists being scrolled and content under the finger stay sharp. Off with Reduced Motion and with the software renderer.
+- **Motion blur of content** (`GfxSurface::push_motion_blur`, never on battery power): pages of Launchpad, pages and subpages of the Control Center. It follows the speed of the spring, so it goes away by itself as the page arrives. Only for content that crosses a good part of its surface: a slide of a few DIP, lists being scrolled and content under the finger stay sharp. Off with Reduced Motion and with the software renderer.
 - **Track banner and Island cards** leave by themselves with a soft fade (`MACOS_FADE` through `paced`): nobody asked them to go. A card keeps its content until it is gone, and its shape follows `layout_spring`. A click closes the banner with `popover_preset(false)`.
 - **Top Bar and Dock** leave for a fullscreen app and come back with the same spring (`dock_hide_preset`).
-- **Pointer motion blur** (`powertools/src/cursor_blur.rs`, off by default): faded copies of the pointer behind the real one, which is never hidden or moved. Slow movement stays sharp. Off with Reduced Motion, and over a fullscreen game unless the user turns it on there (`cursor_blur_fullscreen`).
+- **Pointer motion blur** (`powertools/src/cursor_blur.rs`, off by default): faded copies of the pointer behind the real one, which is never hidden or moved. Slow movement stays sharp. Off with Reduced Motion, on battery power, and over a fullscreen game unless the user turns it on there (`cursor_blur_fullscreen`).
 - **At once, without animation**: tray tooltips, Quick Look opening and closing, selection moved by the keyboard, hover with Reduced Motion.

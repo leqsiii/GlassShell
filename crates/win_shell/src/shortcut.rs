@@ -3,13 +3,15 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows::core::{Interface, BSTR, GUID, PCWSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+    CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{
     IPropertyStore, SHGetPropertyStoreFromParsingName, GPS_DEFAULT, GPS_FASTPROPERTIESONLY,
     PROPERTYKEY,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellLinkW, SHCreateItemFromParsingName, ShellLink, SIGDN_NORMALDISPLAY,
+};
 
 /// `System.AppUserModel.ID` (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}`, pid 5).
 pub(crate) const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
@@ -105,6 +107,20 @@ pub fn read_shortcut_aumid(path: &str) -> Option<String> {
                 })
                 .ok()?;
         prop_store_string(&store, &PKEY_APP_USER_MODEL_ID)
+    }
+}
+
+/// The name the Start menu shows for a `shell:AppsFolder\` app.
+fn shell_display_name(path: &str) -> Option<String> {
+    let _com = crate::com_guard::ComApartmentGuard::ensure_sta();
+    let wide = to_wide(path);
+    // SAFETY: `wide` is NUL-terminated; the returned name is freed once.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
+        let raw = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let name = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        name.filter(|n| !n.trim().is_empty())
     }
 }
 
@@ -374,11 +390,13 @@ pub fn resolve_dropped_path(raw_path: &str) -> Option<ResolvedDropItem> {
         .starts_with("shell:appsfolder\\")
     {
         let aumid = read_shortcut_aumid(trimmed)?;
-        let display_name = aumid
-            .rsplit(['!', '.'])
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or(&aumid)
-            .to_string();
+        let display_name = shell_display_name(trimmed).unwrap_or_else(|| {
+            aumid
+                .rsplit(['!', '.'])
+                .find(|s| !s.trim().is_empty())
+                .unwrap_or(&aumid)
+                .to_string()
+        });
         return Some(ResolvedDropItem {
             name: display_name,
             path: trimmed.to_string(),

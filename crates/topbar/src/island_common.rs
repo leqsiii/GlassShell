@@ -1,7 +1,7 @@
 //! Drawing shared by the TopBar notch and the standalone Glass Island.
 
 use crate::media_banner::{text_swap_alphas, SWAP_SLIDE_DIP};
-use crate::notch_island::media_artist_display;
+use crate::notch_island::media_second_line;
 use glass_gfx::{
     color_with_alpha, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
     draw_vec_media_prev, ControlLight, DesignTokens, FontWeight, GfxSurface, IconBitmap, TextAlign,
@@ -63,9 +63,10 @@ impl Default for TrackSwap {
 impl TrackSwap {
     /// Takes the track there is now. Another title starts the swap, new details do not.
     pub(crate) fn follow(&mut self, media: Option<&MediaTrackInfo>) {
-        let next = media
-            .filter(|m| m.has_track())
-            .map(|m| (m.title.clone(), media_artist_display(m)));
+        let next = media.filter(|m| m.has_track()).map(|m| {
+            let several = glass_win_shell::media_source_count() > 1;
+            (m.title.clone(), media_second_line(m, several))
+        });
         self.follow_lines(next);
     }
 

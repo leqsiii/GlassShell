@@ -44,6 +44,15 @@ pub(super) unsafe fn win_event_callback_inner(
     _event_thread: u32,
     _event_time: u32,
 ) {
+    match event {
+        EVENT_SYSTEM_FOREGROUND => {
+            glass_win_shell::windows_tracker::note_foreground(hwnd.0 as isize)
+        }
+        EVENT_SYSTEM_MINIMIZESTART => {
+            glass_win_shell::windows_tracker::note_minimized(hwnd.0 as isize);
+        }
+        _ => {}
+    }
     if matches!(
         event,
         EVENT_OBJECT_CREATE

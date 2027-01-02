@@ -44,8 +44,8 @@ use crate::notch_island::cam_probe_due;
 use crate::notch_island::{
     connected_chips, draw_inline_bt_card, draw_inline_level_card, draw_inline_power_card,
     draw_inline_toast, draw_island_header, draw_layout_inline_badge, format_clock_hm,
-    format_localized_date, glyph_tip, island_lyrics, source_badge, toast_size, IslandHeader,
-    IslandTab, NotchHitAction, WAVE_STAGE_H,
+    format_localized_date, glyph_tip, island_lyrics, toast_size, IslandHeader, IslandTab,
+    NotchHitAction, WAVE_STAGE_H,
 };
 use glass_core::config::LogLevel;
 use glass_core::logging::{log_msg, log_once};
@@ -82,7 +82,7 @@ use glass_win_shell::{
     control_media_session_async, control_media_session_async_notify, copy_files_to_clipboard_hdrop,
     extract_icon_from_path, focus_media_source_window, get_battery_info,
     is_camera_event_driven_live, is_camera_in_use, is_foreground_window_maximized_on,
-    open_windows_notification_center, pick_next_media_source, poke_active_media_session_monitor,
+    open_notification_panel, pick_next_media_source, poke_active_media_session_monitor,
     sample_viz_bars, seek_media_session, start_native_file_drag, toggle_master_mic_mute_returning,
     LocalDateTime, MediaControlCmd, MediaRepeatMode, MediaThumbnail, MediaTrackInfo,
     VIZ_CLIENT_ISLAND,
@@ -112,11 +112,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW,
     PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
     UnhookWindowsHookEx, HHOOK, HMENU, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW,
-    MA_NOACTIVATE, MSLLHOOKSTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, WH_MOUSE_LL, WM_APP, WM_CAPTURECHANGED, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    MA_NOACTIVATE, MSLLHOOKSTRUCT, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WH_MOUSE_LL, WM_APP,
+    WM_CAPTURECHANGED, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use wndproc::standalone_wnd_proc;
 
@@ -541,6 +541,7 @@ struct StandaloneState {
     mixer_timer_armed: bool,
     pq: IslandPriorityQueue,
     dwell: TopEdgeDwellState,
+    reveal: Spring,
     retract_s: Spring,
     started_at: Instant,
     mon_rect: RECT,
@@ -776,7 +777,7 @@ impl StandaloneState {
         let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
         let _ = self.check_deadlines();
-        let mut active = false;
+        let mut active = self.tokens.motion.step_presence(&mut self.reveal, dt);
         self.hover_fade
             .follow(self.hover_action, &self.tokens.motion);
         // One more frame after the fade, so the last one on screen is the final one.
@@ -832,9 +833,10 @@ impl StandaloneState {
         active |= self.swap.step(dt);
         let eq_changed = self.step_eq(dt);
         let eq_active = self.eq_needs_frames();
+        let was_moving = self.moving;
         self.moving = active || lit;
         self.animating = self.moving || eq_active;
-        if active || eq_changed || lit {
+        if active || eq_changed || lit || was_moving {
             self.render();
             if active {
                 self.report_obstacle();
@@ -997,8 +999,9 @@ impl StandaloneState {
         } else {
             retracted_island_transform(self.retract_s.value)
         };
+        let ret_op = ret_op * self.reveal.value.clamp(0.0, 1.0);
         let px_scale = self.eff_dpi / 96.0;
-        if ret_op <= 0.01 {
+        if ret_op <= 0.02 {
             // Hide backdrop & shrink OS region strictly to the wake strip BEFORE clearing the
             // D2D surface so zero empty ghost blur capsule ever hangs over maximized browser tabs.
             self.backdrop.hide();
@@ -1012,7 +1015,7 @@ impl StandaloneState {
             }
             return;
         }
-        let sc_live = self.scale_s.value.clamp(0.85, 1.15);
+        let sc_live = self.scale_s.value.clamp(0.92, 1.05);
         let cx = (pill.left + pill.right) * 0.5;
         let cy = (pill.top + pill.bottom) * 0.5;
         let half_w = (pill.right - pill.left) * 0.5 * ret_sx * sc_live;
@@ -1024,7 +1027,6 @@ impl StandaloneState {
             bottom: cy + half_h + ret_dy,
         };
         let vis_rad = (rad * (ret_sy * sc_live).min(ret_sx * sc_live)).clamp(2.0, half_h.max(2.0));
-        self.sync_window_region(vis_pill, vis_rad, ret_op);
 
         let tokens = self.tokens;
         let mask_geo = self.get_or_build_pill_mask_if_ready(pill, rad);
@@ -1142,7 +1144,7 @@ impl StandaloneState {
         let frame = surface.begin_frame_guard();
         unsafe {
             let ctx = &surface.d2d_ctx;
-            let sc = self.scale_s.value.clamp(0.92, 1.05);
+            let sc = sc_live;
             let _xf = if (sc - 1.0).abs() > 0.001
                 || ret_dy.abs() > 0.05
                 || (ret_sx - 1.0).abs() > 0.001
@@ -1244,7 +1246,12 @@ impl StandaloneState {
             // A leaving card keeps its layout, is cut by the shrinking pill and makes way for the
             // resting content.
             let ca = self.content_alpha.value.clamp(0.0, 1.0);
-            let layers = if self.card_leaving() && ca > 0.02 {
+            let layers = if matches!(self.view, IslandView::Expanded) && ca < 1.0 {
+                vec![
+                    (IslandView::Resting, 1.0 - ca, pill),
+                    (IslandView::Expanded, 1.0, pill),
+                ]
+            } else if self.card_leaving() && ca > 0.02 {
                 let (gone, coming) = crate::media_banner::text_swap_alphas(1.0 - ca);
                 let (card_w, card_h, ..) = self.dims_of(&self.shown);
                 let mid = (pill.left + pill.right) * 0.5;
@@ -1434,15 +1441,20 @@ impl StandaloneState {
                 self.hit_rects.clear();
             }
         }
-        let presented = frame.finish_immediate(surface);
+        let presented = frame.finish_always_shown(surface);
         // The rebuild needs the only reference to the surface.
         drop(surface_rc);
         if let Err(e) = presented {
-            if self.recover_surface(e) {
-                return;
-            }
+            self.backdrop.hide();
+            log_once(
+                LogLevel::Warn,
+                "island",
+                &format!("Island present failed: {e}"),
+            );
+            self.recover_surface(e);
+            return;
         }
-        // Update backdrop strictly AFTER D2D Present() so blur never precedes rendered text/fill.
+        self.sync_window_region(vis_pill, vis_rad, ret_op);
         self.backdrop.update_pill_only(
             self.hwnd,
             self.win_x,
@@ -1740,6 +1752,7 @@ impl StandaloneIslandController {
                 mixer_timer_armed: false,
                 pq: IslandPriorityQueue::new(),
                 dwell: TopEdgeDwellState::new(),
+                reveal: Spring::new(0.0, morph),
                 retract_s: Spring::new(1.0, morph),
                 started_at: now,
                 mon_rect: mon.work_rect,
@@ -1769,7 +1782,13 @@ impl StandaloneIslandController {
                 }
             });
             let drop_target = IslandDropTarget::new(StandaloneDropCb);
-            let _ = RegisterDragDrop(hwnd, &drop_target);
+            if let Err(e) = RegisterDragDrop(hwnd, &drop_target) {
+                log_msg(
+                    glass_core::LogLevel::Warn,
+                    "topbar",
+                    &format!("Island drop target not registered: {e}"),
+                );
+            }
             ISLAND_STATE.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {

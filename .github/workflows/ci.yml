@@ -90,3 +90,12 @@ jobs:
               Write-Warning "Could not fully remove temporary smoke-test directory '$testDir' (likely held briefly by Windows Defender); continuing since RUNNER_TEMP is ephemeral."
             }
           }
+
+      # For people who try a fix before its release. Not a release: the updater never sees it.
+      - name: Keep the package as a test build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: GlassShell-test-build-x64
+          path: dist/GlassShell-v*-Windows-x64-Portable/
+          if-no-files-found: error
+          retention-days: 14

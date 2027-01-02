@@ -930,28 +930,21 @@ pub(super) fn media_focus_rects(
         let vis_count = sessions.len().min(3);
         let max_scroll = sessions.len().saturating_sub(vis_count);
         let _scroll_off = source_scroll.min(max_scroll);
-        let left_x = if need_nav { 38.0_f32 } else { 12.0_f32 };
-        let right_x = if need_nav { width - 74.0 } else { width - 12.0 };
-        let avail_w = (right_x - left_x).max(60.0);
-        let track_pad = 2.5_f32;
-        let seg_gap = 3.0_f32;
-        let inner_w = (avail_w - track_pad * 2.0).max(48.0);
-        let chip_w = (inner_w - (vis_count - 1) as f32 * seg_gap) / vis_count as f32;
+        let (_, right_x, segments) = media_switcher(width, sessions.len());
         if need_nav {
             rects.push(D2D_RECT_F {
-                left: 10.0,
+                left: 14.0,
                 top: 8.0,
-                right: 36.0,
+                right: 40.0,
                 bottom: 36.0,
             });
         }
-        for slot in 0..vis_count {
-            let cx0 = left_x + track_pad + slot as f32 * (chip_w + seg_gap);
+        for (left, right) in segments {
             rects.push(D2D_RECT_F {
-                left: cx0,
-                top: 10.0 + track_pad,
-                right: cx0 + chip_w,
-                bottom: 34.0 - track_pad,
+                left,
+                top: 12.5,
+                right,
+                bottom: 31.5,
             });
         }
         if need_nav {
@@ -964,12 +957,7 @@ pub(super) fn media_focus_rects(
         }
     }
     let art_top = 16.0 + top_off;
-    rects.push(D2D_RECT_F {
-        left: 14.0,
-        top: art_top,
-        right: width - 14.0,
-        bottom: art_top + 60.0,
-    });
+    rects.push(media_header_rect(width, art_top, pages));
     let sel_idx = selected.min(sessions.len().saturating_sub(1));
     let (shuffle_sup, repeat_sup) = sessions
         .get(sel_idx)
@@ -1014,12 +1002,12 @@ pub(super) fn media_focus_rects(
             bottom: cy + 15.0,
         });
     }
-    let vol_cy = art_top + 158.0 + viz_off;
+    let vol_cy = art_top + MEDIA_VOL_CY_OFFSET + viz_off;
     rects.push(D2D_RECT_F {
-        left: 14.0,
-        top: vol_cy - 14.0,
-        right: 42.0,
-        bottom: vol_cy + 14.0,
+        left: MEDIA_MUTE_CX - 13.0,
+        top: vol_cy - 13.0,
+        right: MEDIA_MUTE_CX + 13.0,
+        bottom: vol_cy + 13.0,
     });
     rects
 }

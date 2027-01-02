@@ -43,7 +43,8 @@ const GLYPHS = {
   leaf: '<path d="M3 13c.500-6 4-10 10.500-10 0 6.500-3 9.500-7 9.500-3 0-3.500-3-1.500-5M3 13l5-5.500"/>', dark: '<circle cx="8" cy="8" r="5.200"/><path d="M8 2.800a5.200 5.200 0 0 1 0 10.400z" fill="currentColor"/>',
   power: '<path d="M8 2v5.500M4.800 4.200a5 5 0 1 0 6.400 0"/>', pc: '<rect x="2" y="3" width="12" height="8" rx="1.500"/><path d="M6 13.500h4"/>',
   play: '<path d="M5 3v10l8-5z" fill="currentColor"/>', pause: '<path d="M5.500 3.500v9M10.500 3.500v9" stroke-width="2.600"/>', prev: '<path d="M12.500 3.500v9L6 8z" fill="currentColor"/><path d="M4 3.500v9"/>', next: '<path d="M3.500 3.500v9L10 8z" fill="currentColor"/><path d="M12 3.500v9"/>',
-  shuffle: '<path d="M2 4.500h2.500L10.500 11.500H14M2 11.500h2.500l2-2.300M8.500 6.800l2-2.300H14M12.300 2.800 14 4.500l-1.700 1.700M12.300 9.800 14 11.500l-1.700 1.700"/>', repeat: '<path d="M2.500 8V6.500a2 2 0 0 1 2-2H13M11.300 2.800 13 4.500l-1.700 1.700M13.500 8v1.500a2 2 0 0 1-2 2H3M4.700 13.200 3 11.500l1.700-1.700"/>'
+  shuffle: '<path d="M2 4.500h2.500L10.500 11.500H14M2 11.500h2.500l2-2.300M8.500 6.800l2-2.300H14M12.300 2.800 14 4.500l-1.700 1.700M12.300 9.800 14 11.500l-1.700 1.700"/>', repeat: '<path d="M2.500 8V6.500a2 2 0 0 1 2-2H13M11.300 2.800 13 4.500l-1.700 1.700M13.500 8v1.500a2 2 0 0 1-2 2H3M4.700 13.200 3 11.500l1.700-1.700"/>',
+  swap: '<path d="M2 5h12M11.4 2.4 14 5l-2.6 2.6M14 11H2M4.6 8.4 2 11l2.6 2.6"/>'
 };
 const glyph = (n, s = 16) => `<svg viewBox="0 0 16 16" width="${s}" height="${s}" aria-hidden="true">${GLYPHS[n]}</svg>`;
 
@@ -86,7 +87,7 @@ function glassStage(box, { Spring, still, onOpen, wake }) {
   <div class="island glass" role="group" aria-label="Glass Island"><div class="in">
     <div class="head"><div class="tabs"><i class="lit"></i>${TABS.map(([gl, n], i) => `<button data-tab="${i}" aria-label="${n}">${g(gl, 14)}<span>${n}</span></button>`).join('')}</div>
       <button class="sw" data-do="focus" aria-pressed="false" aria-label="Focus timer">${g('timer', 14)}</button><button class="sw" data-do="mic" aria-pressed="false" aria-label="Mute the microphone">${g('mic', 14)}</button></div>
-    <div class="page"><div class="media">${player.replace('<b>', '<em>Microsoft Edge ‹ ›</em><b>')}</div><div class="wave">${'<i></i>'.repeat(28)}</div><div class="times"><span></span>${slider('seek', 'Song position')}<span></span></div>
+    <div class="page"><div class="media">${player.replace('Punch Deck', 'Punch Deck · Microsoft Edge')}</div><div class="wave">${'<i></i>'.repeat(28)}</div><div class="times"><span></span>${slider('seek', 'Song position')}<span></span></div>
       <div class="keys">${g('shuffle')}<button data-do="prev" aria-label="Previous">${g('prev')}</button><button class="round" data-do="play" aria-label="Play or pause"></button><button data-do="next" aria-label="Next">${g('next')}</button>${g('repeat')}</div>
       <div class="quick"><button data-open="search">${g('search')}Search</button><button data-open="control">${g('cc')}Control Center</button><button data-do="widgets">${g('grid')}Widgets</button><button data-app="settings">${g('gear')}Settings</button></div></div>
     <div class="page list"></div></div></div>

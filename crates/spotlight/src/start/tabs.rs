@@ -513,6 +513,29 @@ impl StartState {
         }
     }
 
+    /// The app to hand over to Windows now that the pointer is at `x`, `y`: one dragged out of the
+    /// window, or one from a list that cannot be rearranged.
+    pub(super) fn take_drag_out(&mut self, x: f32, y: f32) -> Option<String> {
+        let path = match (&self.drag, &self.drag_out) {
+            (Some(DragState::App(d)), _) if d.active && !self.contains(x, y) => {
+                d.launch_path.clone()
+            }
+            (None, Some((path, x0, y0))) if (x - x0).hypot(y - y0) >= DRAG_THRESHOLD => {
+                path.clone()
+            }
+            _ => return None,
+        };
+        self.drag = None;
+        self.drag_out = None;
+        self.pressed = None;
+        self.press.set_target(1.0);
+        Some(path)
+    }
+
+    fn contains(&self, x: f32, y: f32) -> bool {
+        (0.0..self.width).contains(&x) && (0.0..self.height).contains(&y)
+    }
+
     pub(super) fn drag_update(&mut self, x: f32, y: f32) -> bool {
         let Some(drag) = self.drag.as_mut() else {
             return false;

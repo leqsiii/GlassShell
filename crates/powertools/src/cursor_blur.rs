@@ -826,8 +826,23 @@ fn run() -> Result<()> {
     listen(overlay.hwnd, false)
 }
 
+/// Leaves the pointer alone for a while; `false` when the thread has to end. Raw input stays off
+/// meanwhile, so a moving mouse costs two checks a second.
+fn rest(overlay: &mut Overlay) -> bool {
+    overlay.hide();
+    // SAFETY: waits for the time or for a message, no handles.
+    unsafe {
+        MsgWaitForMultipleObjects(None, false, GAME_CHECK.as_millis() as u32, QS_POSTMESSAGE)
+    };
+    pump()
+}
+
 /// Draws one frame per refresh until the mouse rests; `false` when the thread has to end.
 fn follow_pointer(overlay: &mut Overlay) -> bool {
+    // A laptop GPU on battery shows the frames too late, and the trail comes off the pointer.
+    if glass_gfx::runs_on_battery() {
+        return rest(overlay);
+    }
     let set = *SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     let mut samples: VecDeque<Sample> = VecDeque::new();
     let mut copies = Vec::with_capacity(MAX_COPIES);
@@ -857,18 +872,7 @@ fn follow_pointer(overlay: &mut Overlay) -> bool {
         if !set.in_fullscreen && game_checked.is_none_or(|t| now - t >= GAME_CHECK) {
             game_checked = Some(now);
             if is_monitor_in_fullscreen_game(mon.rect) {
-                overlay.hide();
-                // Raw input stays off meanwhile, so the mouse of a game costs two checks a second.
-                // SAFETY: waits for the time or for a message, no handles.
-                unsafe {
-                    MsgWaitForMultipleObjects(
-                        None,
-                        false,
-                        GAME_CHECK.as_millis() as u32,
-                        QS_POSTMESSAGE,
-                    )
-                };
-                return pump();
+                return rest(overlay);
             }
         }
 

@@ -583,151 +583,7 @@ pub(super) fn dispatch_topbar_click_target(target: ClickTarget) {
             });
         }
         HitZoneKind::ControlCenter => {
-            let mut cc_page = 0usize;
-            let mut awake_cur = awake_now || is_awake_enabled();
-            let mut theme_cur = theme.clone();
-            loop {
-                let on_theme_live: Box<dyn FnMut(bool)> = Box::new(apply_dark_mode_live);
-                let mut cc_cfg_cur = TOPBAR
-                    .with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.config.control_center.clone()))
-                    })
-                    .unwrap_or_default();
-                let outcome = show_control_center_with_config(
-                    right_px,
-                    anchor_y_px,
-                    cc_page,
-                    lang,
-                    &theme_cur,
-                    &cc_cfg_cur,
-                    Some(on_theme_live),
-                );
-                cc_page = outcome.last_page;
-                if let Some(updated_cc) = outcome.control_center_changed {
-                    cc_cfg_cur = updated_cc.clone();
-                    TOPBAR.with(|c| {
-                        if let Ok(mut guard) = c.try_borrow_mut() {
-                            if let Some(st) = guard.as_mut() {
-                                st.config.control_center = updated_cc;
-                                let cfg = st.config.clone();
-                                (st.callback)(TopBarAction::ConfigChanged(cfg));
-                            }
-                        }
-                    });
-                }
-                let _ = &cc_cfg_cur;
-                if let Some(next_dark) = outcome.theme_changed {
-                    theme_cur.dark_mode = next_dark;
-                    theme_cur.mode = Some(if next_dark {
-                        glass_core::ThemeMode::Dark
-                    } else {
-                        glass_core::ThemeMode::Light
-                    });
-                    TOPBAR.with(|c| {
-                        if let Ok(mut guard) = c.try_borrow_mut() {
-                            if let Some(st) = guard.as_mut() {
-                                st.config.apply_explicit_dark_mode(next_dark);
-                            }
-                        }
-                    });
-                }
-                if let Some(next_awake) = outcome.awake_changed {
-                    awake_cur = next_awake;
-                    TOPBAR.with(|c| {
-                        if let Ok(mut guard) = c.try_borrow_mut() {
-                            if let Some(st) = guard.as_mut() {
-                                st.config.powertools.awake = next_awake;
-                                let cfg = st.config.clone();
-                                (st.callback)(TopBarAction::ConfigChanged(cfg));
-                            }
-                        }
-                    });
-                }
-                match open_details(
-                    outcome.action,
-                    anchor_x_px,
-                    anchor_y_px,
-                    awake_cur,
-                    lang,
-                    &theme_cur,
-                ) {
-                    FlyoutOutcome::BackToControlCenter => {
-                        // The Display details have a theme switch too.
-                        if let Some(dark) = TOPBAR.with(|c| {
-                            let guard = c.try_borrow().ok()?;
-                            guard.as_ref().map(|st| st.config.theme.dark_mode)
-                        }) {
-                            theme_cur.dark_mode = dark;
-                        }
-                        continue;
-                    }
-                    FlyoutOutcome::ToggleAwake => {
-                        let next = !awake_cur;
-                        TOPBAR.with(|c| {
-                            if let Ok(mut guard) = c.try_borrow_mut() {
-                                if let Some(st) = guard.as_mut() {
-                                    st.config.powertools.awake = next;
-                                    let cfg = st.config.clone();
-                                    (st.callback)(TopBarAction::ConfigChanged(cfg));
-                                }
-                            }
-                        });
-                    }
-                    FlyoutOutcome::OpenBatterySettings => {
-                        TOPBAR.with(|c| {
-                            if let Ok(mut guard) = c.try_borrow_mut() {
-                                if let Some(st) = guard.as_mut() {
-                                    (st.callback)(TopBarAction::OpenBatterySettings);
-                                }
-                            }
-                        });
-                    }
-                    _ => {}
-                }
-                match outcome.action {
-                    ControlCenterAction::ToggleTheme => {
-                        TOPBAR.with(|c| {
-                            if let Ok(mut guard) = c.try_borrow_mut() {
-                                if let Some(st) = guard.as_mut() {
-                                    (st.callback)(TopBarAction::ToggleTheme);
-                                }
-                            }
-                        });
-                    }
-                    ControlCenterAction::OpenSettings => {
-                        TOPBAR.with(|c| {
-                            if let Ok(mut guard) = c.try_borrow_mut() {
-                                if let Some(st) = guard.as_mut() {
-                                    (st.callback)(TopBarAction::OpenSettings);
-                                }
-                            }
-                        });
-                    }
-                    ControlCenterAction::OpenPowerMenu => {
-                        show_power_menu(None, None, lang, &theme_cur);
-                    }
-                    ControlCenterAction::OpenWidgetGallery => {
-                        TOPBAR.with(|c| {
-                            if let Ok(mut guard) = c.try_borrow_mut() {
-                                if let Some(st) = guard.as_mut() {
-                                    (st.callback)(TopBarAction::OpenWidgetGallery);
-                                }
-                            }
-                        });
-                    }
-                    _ => {}
-                }
-                break;
-            }
-            TOPBAR.with(|c| {
-                if let Ok(mut guard) = c.try_borrow_mut() {
-                    if let Some(st) = guard.as_mut() {
-                        st.refresh_telemetry(true, false);
-                    }
-                }
-            });
+            run_control_center(anchor_x_px, anchor_y_px, right_px, awake_now, lang, &theme);
         }
         HitZoneKind::Clock => {
             if show_calendar_flyout(anchor_x_px, anchor_y_px, lang, &theme)
@@ -923,6 +779,163 @@ pub(super) fn hit_topbar_tray_icon(x_px: i32) -> Option<(TrayIconKey, i32, UiLan
             None
         }
     })
+}
+
+/// Shows the Control Center and does what was chosen in it, until nothing is left to open. The
+/// button of the bar and the Island in the bar both come here.
+pub(super) fn run_control_center(
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    right_px: i32,
+    awake_now: bool,
+    lang: UiLang,
+    theme: &ThemeConfig,
+) {
+    let mut cc_page = 0usize;
+    let mut awake_cur = awake_now || is_awake_enabled();
+    let mut theme_cur = theme.clone();
+    loop {
+        let on_theme_live: Box<dyn FnMut(bool)> = Box::new(apply_dark_mode_live);
+        let mut cc_cfg_cur = TOPBAR
+            .with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.config.control_center.clone()))
+            })
+            .unwrap_or_default();
+        let outcome = show_control_center_with_config(
+            right_px,
+            anchor_y_px,
+            cc_page,
+            lang,
+            &theme_cur,
+            &cc_cfg_cur,
+            Some(on_theme_live),
+        );
+        cc_page = outcome.last_page;
+        if let Some(updated_cc) = outcome.control_center_changed {
+            cc_cfg_cur = updated_cc.clone();
+            TOPBAR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.config.control_center = updated_cc;
+                        let cfg = st.config.clone();
+                        (st.callback)(TopBarAction::ConfigChanged(cfg));
+                    }
+                }
+            });
+        }
+        let _ = &cc_cfg_cur;
+        if let Some(next_dark) = outcome.theme_changed {
+            theme_cur.dark_mode = next_dark;
+            theme_cur.mode = Some(if next_dark {
+                glass_core::ThemeMode::Dark
+            } else {
+                glass_core::ThemeMode::Light
+            });
+            TOPBAR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.config.apply_explicit_dark_mode(next_dark);
+                    }
+                }
+            });
+        }
+        if let Some(next_awake) = outcome.awake_changed {
+            awake_cur = next_awake;
+            TOPBAR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.config.powertools.awake = next_awake;
+                        let cfg = st.config.clone();
+                        (st.callback)(TopBarAction::ConfigChanged(cfg));
+                    }
+                }
+            });
+        }
+        match open_details(
+            outcome.action,
+            anchor_x_px,
+            anchor_y_px,
+            awake_cur,
+            lang,
+            &theme_cur,
+        ) {
+            FlyoutOutcome::BackToControlCenter => {
+                // The Display details have a theme switch too.
+                if let Some(dark) = TOPBAR.with(|c| {
+                    let guard = c.try_borrow().ok()?;
+                    guard.as_ref().map(|st| st.config.theme.dark_mode)
+                }) {
+                    theme_cur.dark_mode = dark;
+                }
+                continue;
+            }
+            FlyoutOutcome::ToggleAwake => {
+                let next = !awake_cur;
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.config.powertools.awake = next;
+                            let cfg = st.config.clone();
+                            (st.callback)(TopBarAction::ConfigChanged(cfg));
+                        }
+                    }
+                });
+            }
+            FlyoutOutcome::OpenBatterySettings => {
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            (st.callback)(TopBarAction::OpenBatterySettings);
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
+        match outcome.action {
+            ControlCenterAction::ToggleTheme => {
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            (st.callback)(TopBarAction::ToggleTheme);
+                        }
+                    }
+                });
+            }
+            ControlCenterAction::OpenSettings => {
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            (st.callback)(TopBarAction::OpenSettings);
+                        }
+                    }
+                });
+            }
+            ControlCenterAction::OpenPowerMenu => {
+                show_power_menu(None, None, lang, &theme_cur);
+            }
+            ControlCenterAction::OpenWidgetGallery => {
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            (st.callback)(TopBarAction::OpenWidgetGallery);
+                        }
+                    }
+                });
+            }
+            _ => {}
+        }
+        break;
+    }
+    TOPBAR.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.refresh_telemetry(true, false);
+            }
+        }
+    });
 }
 
 /// Which way the texts of the player pill travel at the next track: 1 to the left, -1 to the right.

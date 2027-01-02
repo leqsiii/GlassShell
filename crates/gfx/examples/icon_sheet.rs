@@ -92,6 +92,7 @@ const ICONS: &[(&str, Draw)] = icons![
     "gamepad" => draw_vec_gamepad,
     "home" => draw_vec_home,
     "lyrics" => draw_vec_lyrics,
+    "swap" => draw_vec_swap,
     "phone" => draw_vec_phone,
     "earbud" => |s, x, y, z, c| draw_vec_earbud(s, x, y, z, c, true),
     "earbuds" => draw_vec_earbuds,

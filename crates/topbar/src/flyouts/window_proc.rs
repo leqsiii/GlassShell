@@ -35,10 +35,14 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                     if let Some(st) = guard.as_mut() {
                         if st.surface.recover_from_device_loss(hwnd, "flyout") {
                             st.media_thumbs.clear();
+                            st.media_swap.drop_cover();
+                            st.media_art = None;
+                            st.media_art_key = None;
                             st.tray_bitmaps.clear();
                             *st.app_icons.get_mut() =
                                 BoundedLruCache::new(APP_ICON_CACHE_MAX, 0, None);
                             st.ensure_app_icons_loaded();
+                            st.follow_media_track();
                             st.render();
                         }
                     }
@@ -972,7 +976,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                             let art_top = 16.0 + top_off;
                             let bar_y = art_top + 68.0 + viz_off;
                             let mt = media_transport_layout(st.width, art_top, viz_off);
-                            let vol_cy = art_top + 158.0 + viz_off;
+                            let vol_cy = art_top + MEDIA_VOL_CY_OFFSET + viz_off;
                             let sel_idx = selected.min(sessions.len().saturating_sub(1));
                             let (shuffle_sup, repeat_sup) = sessions
                                 .get(sel_idx)
@@ -986,34 +990,16 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                         && s.info.duration_secs > 0
                                 })
                                 .unwrap_or(false);
+                            let header = media_header_rect(st.width, art_top, lyrics.enabled);
                             let mut words = st.player_lyrics.borrow_mut();
                             let line = words.line_at(x, y).filter(|_| lyrics_on);
                             let line_changed = std::mem::replace(&mut words.hovered, line) != line;
                             drop(words);
                             let next = if sessions.len() > 1 && (8.0..=36.0).contains(&y) {
-                                let need_nav = sessions.len() > 3;
-                                let vis_count = sessions.len().min(3);
-                                let left_x = if need_nav { 38.0_f32 } else { 12.0_f32 };
-                                let right_x = if need_nav {
-                                    st.width - 74.0
-                                } else {
-                                    st.width - 12.0
-                                };
-                                let avail_w = (right_x - left_x).max(60.0);
-                                let track_pad = 2.5_f32;
-                                let seg_gap = 3.0_f32;
-                                let inner_w = (avail_w - track_pad * 2.0).max(48.0);
-                                let chip_w =
-                                    (inner_w - (vis_count - 1) as f32 * seg_gap) / vis_count as f32;
-                                let mut hit_seg = None;
-                                for slot in 0..vis_count {
-                                    let cx0 = left_x + track_pad + slot as f32 * (chip_w + seg_gap);
-                                    if x >= cx0 && x <= cx0 + chip_w {
-                                        hit_seg = Some(20 + slot as u8);
-                                        break;
-                                    }
-                                }
-                                hit_seg
+                                let (_, _, mut segments) = media_switcher(st.width, sessions.len());
+                                segments
+                                    .position(|(l, r)| (l..=r).contains(&x))
+                                    .map(|slot| 20 + slot as u8)
                             } else if let Some(hit_btn) = mt.hit_test(x, y, shuffle_sup, repeat_sup)
                             {
                                 Some(hit_btn as u8)
@@ -1023,24 +1009,26 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                 Some(11)
                             } else if line.is_some() {
                                 Some(12)
-                            } else if y >= art_top
-                                && y <= art_top + 20.0
-                                && x >= 86.0
-                                && x <= st.width - 16.0
-                            {
-                                Some(4)
                             } else if can_seek
                                 && y >= bar_y - 10.0
                                 && y <= bar_y + 10.0
-                                && x >= 56.0
-                                && x <= st.width - 56.0
+                                && x >= MEDIA_BAR_INSET
+                                && x <= st.width - MEDIA_BAR_INSET
                             {
                                 Some(5)
-                            } else if (y - vol_cy).abs() <= 14.0 && (14.0..=42.0).contains(&x) {
+                            } else if x >= header.left
+                                && x <= header.right
+                                && y >= header.top
+                                && y <= header.bottom
+                            {
+                                Some(4)
+                            } else if (y - vol_cy).abs() <= 13.0
+                                && (x - MEDIA_MUTE_CX).abs() <= 13.0
+                            {
                                 Some(9)
                             } else if (y - vol_cy).abs() <= 13.0
-                                && x >= 46.0
-                                && x <= st.width - 50.0
+                                && x >= MEDIA_VOL_LEFT - 2.0
+                                && x <= st.width - MEDIA_BAR_INSET + 2.0
                             {
                                 Some(10)
                             } else {
@@ -1253,7 +1241,6 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                 vol_level,
                                 vol_muted,
                                 vol_app_key,
-                                vol_app_label,
                                 ..
                             } => {
                                 let over_volume = matches!(*hovered_btn, Some(9) | Some(10));
@@ -1261,7 +1248,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                     if vol_app_key.is_none() {
                                         let sel = (*selected).min(sessions.len().saturating_sub(1));
                                         if let Some(s) = sessions.get(sel) {
-                                            let (vl, vm, vk, vlbl) = resolve_media_volume_state(
+                                            let (vl, vm, vk) = resolve_media_volume_state(
                                                 &s.info.source_app,
                                                 &s.info.title,
                                                 s.info.is_playing,
@@ -1270,7 +1257,6 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                                 *vol_level = vl;
                                                 *vol_muted = vm;
                                                 *vol_app_key = vk;
-                                                *vol_app_label = vlbl;
                                             }
                                         }
                                     }
@@ -1300,6 +1286,8 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                         (*selected + 1).min(sessions.len() - 1)
                                     };
                                     if next != *selected {
+                                        st.media_swap.dir =
+                                            if next > *selected { 1.0 } else { -1.0 };
                                         *selected = next;
                                         if *selected < *source_scroll {
                                             *source_scroll = *selected;
@@ -1310,7 +1298,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                         if let Some(s) = sessions.get(*selected) {
                                             *live_pos_secs =
                                                 s.info.position_ms_now() as f32 / 1000.0;
-                                            let (vl, vm, vk, vlbl) = resolve_media_volume_state(
+                                            let (vl, vm, vk) = resolve_media_volume_state(
                                                 &s.info.source_app,
                                                 &s.info.title,
                                                 s.info.is_playing,
@@ -1318,9 +1306,9 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                             *vol_level = vl;
                                             *vol_muted = vm;
                                             *vol_app_key = vk;
-                                            *vol_app_label = vlbl;
                                         }
                                         *last_tick = Instant::now();
+                                        st.sync_media_viz_runtime();
                                         st.render();
                                     }
                                 }
@@ -1670,7 +1658,6 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                 ref mut vol_level,
                                 ref mut vol_muted,
                                 ref mut vol_app_key,
-                                ref mut vol_app_label,
                                 viz_enabled,
                                 lyrics_on,
                                 ..
@@ -1730,7 +1717,7 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                     if let Some(cur) = sessions.get(*selected) {
                                         *live_pos_secs = cur.info.position_ms_now() as f32 / 1000.0;
                                         if vol_app_key.is_none() || rebuild_thumbs {
-                                            let (vl, vm, vk, vlbl) = resolve_media_volume_state(
+                                            let (vl, vm, vk) = resolve_media_volume_state(
                                                 &cur.info.source_app,
                                                 &cur.info.title,
                                                 cur.info.is_playing,
@@ -1739,7 +1726,6 @@ pub(super) unsafe fn flyout_wnd_proc_inner(
                                                 *vol_level = vl;
                                                 *vol_muted = vm;
                                                 *vol_app_key = vk;
-                                                *vol_app_label = vlbl;
                                             }
                                         }
                                     }

@@ -786,6 +786,21 @@ pub fn open_notifications_settings() {
     shell_exec("open", "ms-settings:notifications", "");
 }
 
+static NOTIFICATION_PANEL: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Registers our own notification panel. It answers `false` when it cannot open now.
+pub fn set_notification_panel(open: fn() -> bool) {
+    let _ = NOTIFICATION_PANEL.set(open);
+}
+
+/// Opens the notifications: our own panel, or the one of Windows when ours has nothing to show.
+/// Call on the UI thread.
+pub fn open_notification_panel() {
+    if !NOTIFICATION_PANEL.get().is_some_and(|open| open()) {
+        open_windows_notification_center();
+    }
+}
+
 pub fn open_windows_notification_center() {
     // Windows 10 opens its Action Center with Win+A and has nothing on Win+N.
     let key = if get_windows_build_number() >= 22_000 {

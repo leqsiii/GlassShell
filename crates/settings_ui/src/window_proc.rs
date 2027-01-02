@@ -104,6 +104,8 @@ pub(super) fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                     SET_ST.with(|c| {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
+                                // A color of their own ends "from the wallpaper", as a preset does.
+                                st.config.wallpaper.auto_accent_from_wallpaper = false;
                                 st.config.theme.accent_color = [
                                     picked.rgb[0] as f32 / 255.0,
                                     picked.rgb[1] as f32 / 255.0,

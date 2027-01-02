@@ -147,7 +147,7 @@ impl StandaloneState {
                 if let Some(nid) = id {
                     IslandHitOutcome::NotificationClick(nid)
                 } else {
-                    open_windows_notification_center();
+                    open_notification_panel();
                     IslandHitOutcome::None
                 }
             }

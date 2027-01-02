@@ -13,8 +13,8 @@ use glass_core::logging::log_once;
 use glass_core::lyrics::LyricLine;
 use glass_core::{LyricsPrefs, Spring};
 use glass_gfx::{
-    color_with_alpha, draw_lyrics, draw_synchronized_soundwave, draw_vec_lyrics, lyric_wake_ms,
-    lyrics_frame_at, FontWeight, GfxSurface, LyricsStyle, TextAlign,
+    color_with_alpha, draw_lyrics, draw_synchronized_soundwave, draw_vec_lyrics, draw_vec_swap,
+    lyric_wake_ms, lyrics_frame_at, FontWeight, GfxSurface, LyricsStyle, TextAlign,
 };
 use glass_win_shell::{format_media_duration, LyricsState, MediaTrackInfo};
 use std::time::{Duration, Instant};
@@ -281,6 +281,33 @@ pub(crate) unsafe fn draw_lyrics_button(
     state: &TabState,
     hits: &mut Vec<(D2D_RECT_F, NotchHitAction)>,
 ) {
+    let act = NotchHitAction::LyricsMode;
+    draw_row_button(paint, row, open, act, draw_vec_lyrics, state, hits);
+}
+
+/// The button that goes to the next player, in the look of the lyrics button.
+///
+/// # Safety
+/// Call between `BeginDraw` and `EndDraw` of `paint.surface`.
+pub(crate) unsafe fn draw_source_button(
+    paint: &IslandPaint,
+    row: D2D_RECT_F,
+    state: &TabState,
+    hits: &mut Vec<(D2D_RECT_F, NotchHitAction)>,
+) {
+    let act = NotchHitAction::CycleSource;
+    draw_row_button(paint, row, false, act, draw_vec_swap, state, hits);
+}
+
+unsafe fn draw_row_button(
+    paint: &IslandPaint,
+    row: D2D_RECT_F,
+    open: bool,
+    act: NotchHitAction,
+    icon: fn(&GfxSurface, f32, f32, f32, D2D1_COLOR_F) -> windows::core::Result<()>,
+    state: &TabState,
+    hits: &mut Vec<(D2D_RECT_F, NotchHitAction)>,
+) {
     let IslandPaint {
         surface,
         tokens,
@@ -302,7 +329,7 @@ pub(crate) unsafe fn draw_lyrics_button(
         right: left + LYRICS_BUTTON,
         bottom: cy + LYRICS_BUTTON * 0.5,
     };
-    (state.light)(NotchHitAction::LyricsMode).draw_fill(
+    (state.light)(act).draw_fill(
         surface,
         place,
         tokens.radii.control,
@@ -316,10 +343,10 @@ pub(crate) unsafe fn draw_lyrics_button(
         1.0,
     );
     let color = if open { fg_primary } else { fg_secondary };
-    if let Err(e) = draw_vec_lyrics(surface, cx, cy, 16.0, color) {
-        log_once(LogLevel::Warn, "island", &format!("lyrics button: {e}"));
+    if let Err(e) = icon(surface, cx, cy, 16.0, color) {
+        log_once(LogLevel::Warn, "island", &format!("{act:?} button: {e}"));
     }
-    hits.push((place, NotchHitAction::LyricsMode));
+    hits.push((place, act));
 }
 
 /// Everything but the cover, which each Island draws from its own cache at [`art_rect`].

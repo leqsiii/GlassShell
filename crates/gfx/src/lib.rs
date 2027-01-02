@@ -81,9 +81,9 @@ pub use icons_vec::{
     draw_vec_pods_case, draw_vec_power, draw_vec_progress_ring, draw_vec_projection_mode,
     draw_vec_pulse, draw_vec_refresh, draw_vec_repeat, draw_vec_reset_ccw, draw_vec_restart_arrow,
     draw_vec_search, draw_vec_shelf_tray, draw_vec_shuffle, draw_vec_sign_out, draw_vec_speaker,
-    draw_vec_spinner_ring, draw_vec_start_menu, draw_vec_sun, draw_vec_theme, draw_vec_timer,
-    draw_vec_top_bar, draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
-    draw_vec_wifi_strength, draw_vec_windows, icon_stroke,
+    draw_vec_spinner_ring, draw_vec_start_menu, draw_vec_sun, draw_vec_swap, draw_vec_theme,
+    draw_vec_timer, draw_vec_top_bar, draw_vec_transfer_arrow, draw_vec_wand,
+    draw_vec_widgets_grid, draw_vec_wifi, draw_vec_wifi_strength, draw_vec_windows, icon_stroke,
 };
 pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle};
 pub use monitor::{
@@ -118,15 +118,15 @@ pub use popover::{
     is_bg_shell_animating, is_bg_shell_ticks_paused, is_key_down, is_quiet_popup, is_user_input,
     persistent_modal_open, popup_keys_are_forwarded, present_popup, pump_messages_coalescing_mouse,
     quiet_popup_char, quits_on_close, register_bg_shell_tick, register_shell_close,
-    replace_open_submenu, request_text_focus, run_modal_frame_loop, set_bg_shell_ticks_paused,
-    set_start_menu_keep_dock_hwnd, set_start_menu_keep_dock_visible,
+    replace_open_submenu, request_text_focus, run_modal_frame_loop, run_os_modal,
+    set_bg_shell_ticks_paused, set_start_menu_keep_dock_hwnd, set_start_menu_keep_dock_visible,
     should_tick_background_in_modal, show_glass_popover, show_glass_popover_themed,
     show_glass_popover_themed_rtl, start_menu_keep_dock_visible, step_bg_shell_frame,
     take_text_focus, top_modal_stays_open, was_recently_dismissed_outside, ActiveModalGuard,
     DialogLayers, HookThread, PopoverAnchor, PopoverEntry, QuietPopup, WM_APP_POPUP_TEXT_FOCUS,
 };
 pub use surface::{
-    check_shared_device, is_device_loss_hr, set_d2d_max_texture_memory,
+    check_shared_device, is_device_loss_hr, runs_on_battery, set_d2d_max_texture_memory,
     set_default_hardware_acceleration, shared_gfx_active_ref_count, should_recover_surface,
     shutdown_shared_gfx, trim_gpu_memory, trim_process_working_set, validate_icon_bitmap_buffer,
     wait_for_vblank_or_fallback, BrushOpacityGuard, DwmFramePacer, FontWeight, FrameGuard,

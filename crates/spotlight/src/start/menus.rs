@@ -69,19 +69,63 @@ pub(super) fn link_menu(hwnd: HWND, index: usize, x_px: i32, y_px: i32) {
     }
 }
 
+/// The app of a menu and its row for the Dock.
+struct DockRow {
+    pins: DockPins,
+    name: String,
+    path: String,
+    label: &'static str,
+    done: &'static str,
+}
+
+impl DockRow {
+    fn new(st: &StartState, name: &str, path: &str) -> Self {
+        let pinned = (st.dock_pins.is_pinned)(path);
+        Self {
+            pins: st.dock_pins,
+            name: name.to_string(),
+            path: path.to_string(),
+            label: st.lang.t(if pinned { "dock.unpin" } else { "lp.pin_dock" }),
+            done: st.lang.t(if pinned {
+                "sm.dock_unpinned_toast"
+            } else {
+                "sm.dock_pinned_toast"
+            }),
+        }
+    }
+
+    fn entry(&self, id: usize) -> PopoverEntry {
+        PopoverEntry::Item {
+            id,
+            label: self.label.into(),
+            danger: false,
+        }
+    }
+
+    /// The Dock may be hidden behind Start, so Start says what happened.
+    fn toggle(&self) {
+        (self.pins.toggle)(&self.name, &self.path);
+        with_state(|st| st.show_toast(self.done));
+    }
+}
+
 pub(super) fn context_menu(hwnd: HWND, index: usize, x_px: i32, y_px: i32) {
-    let Some(actions) = with_state(|s| {
-        s.entries
-            .get(index)
-            .map(|(_, e)| s.actions_for(e))
-            .unwrap_or_default()
+    let Some((actions, dock)) = with_state(|s| {
+        let Some((_, entry)) = s.entries.get(index) else {
+            return (Vec::new(), None);
+        };
+        let dock = match entry {
+            Entry::App(a) => Some(DockRow::new(s, &a.name, &a.launch_path)),
+            _ => None,
+        };
+        (s.actions_for(entry), dock)
     }) else {
         return;
     };
     if actions.is_empty() {
         return;
     }
-    let entries = actions
+    let mut entries: Vec<_> = actions
         .iter()
         .enumerate()
         .map(|(i, (_, label))| PopoverEntry::Item {
@@ -90,8 +134,13 @@ pub(super) fn context_menu(hwnd: HWND, index: usize, x_px: i32, y_px: i32) {
             danger: false,
         })
         .collect();
-    let chosen =
-        popup(hwnd, x_px, y_px, entries).and_then(|id| actions.get(id.wrapping_sub(1)).copied());
+    let dock_id = actions.len() + 1;
+    entries.extend(dock.as_ref().map(|d| d.entry(dock_id)));
+    let id = popup(hwnd, x_px, y_px, entries);
+    if let Some(dock) = dock.filter(|_| id == Some(dock_id)) {
+        dock.toggle();
+    }
+    let chosen = id.and_then(|id| actions.get(id.wrapping_sub(1)).copied());
     with_state(|st| {
         if let Some((action, _)) = chosen {
             st.activate(index, action);
@@ -101,13 +150,18 @@ pub(super) fn context_menu(hwnd: HWND, index: usize, x_px: i32, y_px: i32) {
 }
 
 pub(super) fn tab_app_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize, app_idx: usize) {
-    let Some(lang) = with_state(|st| {
+    let Some((lang, dock)) = with_state(|st| {
         st.commit_rename();
-        st.lang
+        let page = st.prefs.active_page();
+        let app = page.groups.get(group_idx).and_then(|g| g.apps.get(app_idx));
+        (
+            st.lang,
+            app.map(|a| DockRow::new(st, &a.name, &a.launch_path)),
+        )
     }) else {
         return;
     };
-    let entries = vec![
+    let mut entries = vec![
         PopoverEntry::Item {
             id: 1,
             label: lang.t("common.open_verb").to_string(),
@@ -129,9 +183,13 @@ pub(super) fn tab_app_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize, a
             danger: false,
         },
     ];
+    entries.extend(dock.as_ref().map(|d| d.entry(5)));
     let Some(chosen) = popup(hwnd, x_px, y_px, entries) else {
         return;
     };
+    if let Some(dock) = dock.filter(|_| chosen == 5) {
+        dock.toggle();
+    }
     with_state(|st| {
         match chosen {
             1 => st.run_tab_app_action(group_idx, app_idx, Action::Open),

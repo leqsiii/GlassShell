@@ -47,20 +47,21 @@ impl StandaloneState {
             self.last_applied_rgn = None;
         }
         unsafe {
-            let _ = SetWindowPos(
+            if let Err(e) = SetWindowPos(
                 self.hwnd,
                 HWND_TOPMOST,
                 self.win_x,
                 self.win_y,
                 self.win_w,
                 self.win_h,
-                SWP_NOACTIVATE
-                    | if self.visible {
-                        SWP_SHOWWINDOW
-                    } else {
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
-                    },
-            );
+                SWP_NOACTIVATE,
+            ) {
+                log_msg(
+                    LogLevel::Warn,
+                    "island",
+                    &format!("Island placement failed: {e}"),
+                );
+            }
         }
     }
 
@@ -506,13 +507,22 @@ impl StandaloneState {
         self.update_window_geometry();
         self.visible = true;
         if self.surface.is_none() {
-            if let Ok(surf) = GfxSurface::new(
+            match GfxSurface::new(
                 self.hwnd,
                 self.win_w.max(1) as u32,
                 self.win_h.max(1) as u32,
                 self.eff_dpi,
             ) {
-                self.surface = Some(Rc::new(surf));
+                Ok(surf) => self.surface = Some(Rc::new(surf)),
+                Err(e) => {
+                    log_msg(
+                        LogLevel::Error,
+                        "island",
+                        &format!("Island surface failed: {e}"),
+                    );
+                    self.hide();
+                    return;
+                }
             }
         }
         self.backdrop.reconfigure(
@@ -525,10 +535,20 @@ impl StandaloneState {
         self.timer_snap = get_glass_island_timer_snapshot();
         self.sync_external_snapshots();
         self.retarget();
-        // Render & Present Frame 0 BEFORE revealing the HWND or backdrop visual (zero blank pill flash).
+        // Start at the live geometry, never at the last card from before fullscreen.
+        self.width_s.snap(self.width_s.target);
+        self.height_s.snap(self.height_s.target);
+        self.radius_s.snap(self.radius_s.target);
+        self.retract_s.snap(self.retract_s.target);
+        self.content_alpha.snap(self.content_alpha.target);
+        self.scale_s.snap(self.scale_s.target);
+        self.reveal.config = glass_gfx::morph_spring(true);
+        self.reveal.snap(0.0);
+        self.reveal.set_target(1.0);
         self.render();
-        unsafe {
-            let _ = SetWindowPos(
+        // SAFETY: the UI thread owns this live, positioned HWND.
+        if let Err(e) = unsafe {
+            SetWindowPos(
                 self.hwnd,
                 HWND_TOPMOST,
                 self.win_x,
@@ -536,8 +556,19 @@ impl StandaloneState {
                 self.win_w,
                 self.win_h,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        } {
+            log_msg(
+                LogLevel::Error,
+                "island",
+                &format!("Island reveal failed: {e}"),
             );
+            self.hide();
+            return;
         }
+        self.last_frame = Instant::now();
+        self.animating = true;
+        self.moving = true;
         self.sync_timers();
         self.report_obstacle();
     }

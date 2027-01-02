@@ -21,7 +21,7 @@ pub(super) fn render_appearance(
         0.0
     };
     let swatch_row_h = th;
-    let mut g1 = InsetGroup::begin(p, *y, tiles_row_h() + sched_row_h + swatch_row_h);
+    let mut g1 = InsetGroup::begin(p, *y, tiles_row_h() + sched_row_h + swatch_row_h + th);
     let items = [
         (p.lang.t("theme.system"), ThemeMode::System),
         (p.lang.t("theme.light"), ThemeMode::Light),
@@ -216,6 +216,17 @@ pub(super) fn render_appearance(
             push_row(p, hit, action, controls);
         }
     }
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "wp.auto_accent",
+        p.lang.t("wp.auto_accent"),
+        p.lang.t("wp.auto_accent_desc"),
+        cfg.wallpaper.auto_accent_from_wallpaper,
+        ControlAction::ToggleWallpaperAutoAccent,
+        controls,
+    );
 
     g1.end(p, y);
 

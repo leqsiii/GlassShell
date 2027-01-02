@@ -388,6 +388,89 @@ pub fn take_window_list_change() {
     WINDOW_LIST_CHANGE_POSTED.store(false, Ordering::Release);
 }
 
+/// Windows in the order the user last worked in them. Windows keeps such a list for its own
+/// Alt+Tab; the order on screen is not it: `Win+D` and restoring windows shuffle that.
+#[derive(Default)]
+struct FocusOrder {
+    /// The latest first.
+    order: Vec<isize>,
+    /// Minimized one by one, the latest last: after all others.
+    last: Vec<isize>,
+    /// The front window, if the user has just minimized it.
+    put_away: Option<isize>,
+}
+
+impl FocusOrder {
+    const MAX: usize = 128;
+
+    fn focused(&mut self, hwnd: isize, is_desktop: bool) {
+        let put_away = self.put_away.take();
+        if is_desktop {
+            // All windows went away at once: none of them was put away by itself.
+            return;
+        }
+        if let Some(gone) = put_away.filter(|&gone| gone != hwnd) {
+            self.order.retain(|&h| h != gone);
+            self.last.retain(|&h| h != gone);
+            self.last.push(gone);
+            if self.last.len() > Self::MAX {
+                self.last.remove(0);
+            }
+        }
+        self.order.retain(|&h| h != hwnd);
+        self.last.retain(|&h| h != hwnd);
+        self.order.insert(0, hwnd);
+        self.order.truncate(Self::MAX);
+    }
+
+    fn minimized(&mut self, hwnd: isize, desktop_in_front: bool) {
+        if !desktop_in_front && self.order.first() == Some(&hwnd) {
+            self.put_away = Some(hwnd);
+        }
+    }
+
+    /// Windows never seen in front (open before us) keep their order between the two groups.
+    fn rank(&self, hwnd: isize) -> (u8, usize) {
+        let place = |list: &[isize]| list.iter().position(|&h| h == hwnd);
+        match (place(&self.order), place(&self.last)) {
+            (Some(i), _) => (0, i),
+            (None, None) => (1, 0),
+            (None, Some(i)) => (2, i),
+        }
+    }
+}
+
+static FOCUS_ORDER: Mutex<FocusOrder> = Mutex::new(FocusOrder {
+    order: Vec::new(),
+    last: Vec::new(),
+    put_away: None,
+});
+
+fn focus_order() -> std::sync::MutexGuard<'static, FocusOrder> {
+    FOCUS_ORDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn is_desktop_window(hwnd: isize) -> bool {
+    let class = get_class_name(HWND(hwnd as *mut _));
+    matches!(class.as_str(), "Progman" | "WorkerW")
+}
+
+/// A window came to the front. Called for every such event of Windows.
+pub fn note_foreground(hwnd: isize) {
+    if hwnd != 0 {
+        focus_order().focused(hwnd, is_desktop_window(hwnd));
+    }
+}
+
+/// A window is being minimized.
+pub fn note_minimized(hwnd: isize) {
+    // SAFETY: a read-only query.
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    focus_order().minimized(hwnd, is_desktop_window(front));
+}
+
 /// Enumerates open application windows for `Alt+Tab`, guaranteeing that `explicit_fg_hwnd`
 /// (if it is a valid visible external non-shell window such as a borderless fullscreen game)
 /// is present at index `0` so the first `Alt+Tab` press always switches away from it.
@@ -399,6 +482,10 @@ pub fn enumerate_app_windows_including_fg(explicit_fg_hwnd: isize) -> Vec<Window
     } else {
         enumerate_app_windows_except_pid(0)
     };
+    {
+        let order = focus_order();
+        list.sort_by_key(|w| order.rank(w.hwnd));
+    }
     if explicit_fg_hwnd == 0 {
         return list;
     }
@@ -2661,6 +2748,47 @@ impl DesktopAttachMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_tab_order_survives_win_d_but_not_a_window_put_away() {
+        let order_of = |f: &FocusOrder| f.order.clone();
+        let mut f = FocusOrder::default();
+        for h in [3, 2, 1] {
+            f.focused(h, false);
+        }
+        assert_eq!(order_of(&f), [1, 2, 3]);
+
+        // Win+D, whichever event comes first, then another app from the Dock.
+        for desktop_first in [true, false] {
+            let mut f = FocusOrder {
+                order: vec![1, 2, 3],
+                ..FocusOrder::default()
+            };
+            if desktop_first {
+                f.focused(99, true);
+            }
+            for h in [1, 2, 3] {
+                f.minimized(h, desktop_first);
+            }
+            if !desktop_first {
+                f.focused(99, true);
+            }
+            assert_eq!(order_of(&f), [1, 2, 3]);
+            f.focused(2, false);
+            assert_eq!(order_of(&f), [2, 1, 3]);
+        }
+
+        // One window minimized by itself goes to the end, as Windows does it: also after 7, which
+        // was open before us and never in front.
+        f.minimized(1, false);
+        f.focused(2, false);
+        let mut windows = [1, 7, 3, 2];
+        windows.sort_by_key(|&h| f.rank(h));
+        assert_eq!(windows, [2, 3, 7, 1]);
+        f.focused(1, false);
+        windows.sort_by_key(|&h| f.rank(h));
+        assert_eq!(windows, [1, 2, 3, 7]);
+    }
 
     #[test]
     fn the_taskbar_and_the_switcher_do_not_rename_the_app_in_the_bar() {

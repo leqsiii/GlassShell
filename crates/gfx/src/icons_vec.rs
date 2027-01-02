@@ -5667,6 +5667,43 @@ pub fn draw_vec_lyrics(
     Ok(())
 }
 
+/// Two arrows past each other: one thing in the place of another.
+pub fn draw_vec_swap(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    let stroke = icon_stroke(size);
+    let (cx, cy, size) = fit(surface, cx, cy, size, [1.0, 0.0, 0.0]);
+    let s = size / 16.0;
+    // SAFETY: draws with cached resources inside the caller's frame.
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        let st = round_stroke(surface);
+        // The lower arrow is the upper one turned half around.
+        for side in [1.0, -1.0] {
+            let point = |x: f32, y: f32| D2D_POINT_2F {
+                x: cx + x * s * side,
+                y: cy + y * s * side,
+            };
+            let tip = (6.0, -3.0);
+            for from in [(-6.0, -3.0), (3.4, -5.6), (3.4, -0.4)] {
+                line(
+                    surface,
+                    point(from.0, from.1),
+                    point(tip.0, tip.1),
+                    &brush,
+                    stroke,
+                    Some(st),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Crisp vector smartphone icon (for Bluetooth Flyout & device rows).
 pub fn draw_vec_phone(
     surface: &GfxSurface,

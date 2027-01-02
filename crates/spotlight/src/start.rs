@@ -41,7 +41,8 @@ use glass_win_shell::user_profile::{quick_links, user_picture};
 use glass_win_shell::{
     enumerate_monitors, get_cached_installed_apps_with_rev, is_installed_apps_cache_fresh,
     launch_app, launch_app_as_admin, list_recent_items, lookup_cached_exe_display_name,
-    open_file_location, request_apps_scan_notify, ComApartmentGuard, InstalledApp, RecentItem,
+    open_file_location, request_apps_scan_notify, start_app_drag, ComApartmentGuard, InstalledApp,
+    RecentItem,
 };
 use menus::{context_menu, home_menu, link_menu, power_menu, tab_app_menu, tab_menu};
 use std::cell::{Cell, RefCell};
@@ -683,6 +684,15 @@ enum Pending {
 }
 
 /// Shows the shell's Power menu at a screen point; true when an action was chosen.
+/// The pins of the Dock, which lives in another crate.
+#[derive(Debug, Clone, Copy)]
+pub struct DockPins {
+    /// Takes the launch path of an app.
+    pub is_pinned: fn(&str) -> bool,
+    /// Takes the name and the launch path.
+    pub toggle: fn(&str, &str),
+}
+
 pub type PowerMenuFn = fn(Option<i32>, Option<i32>, UiLang, &ThemeConfig) -> bool;
 
 #[derive(Default)]
@@ -769,6 +779,7 @@ struct StartState {
     /// Menus opened from here use the same theme as the panel.
     theme: ThemeConfig,
     show_power: PowerMenuFn,
+    dock_pins: DockPins,
     lang: UiLang,
     dpi: f32,
     width: f32,
@@ -846,6 +857,8 @@ struct StartState {
     last_title_click: Option<Instant>,
     rename_group: Option<RenameState>,
     drag: Option<DragState>,
+    /// A pressed app that has no place to move to in Start: it leaves for the Dock or the desktop.
+    drag_out: Option<(String, f32, f32)>,
     pointer: Option<(f32, f32)>,
     reorder_springs: HashMap<String, ReorderPos>,
     resize_drag: Option<ResizeDrag>,
@@ -1746,6 +1759,7 @@ pub fn show_start(
     pins: &[String],
     start_menu: &StartMenuConfig,
     show_power: PowerMenuFn,
+    dock_pins: DockPins,
     dock_inset_dip: f32,
 ) -> StartResult {
     let none = || StartResult {
@@ -1764,8 +1778,15 @@ pub fn show_start(
     let _guard = Guard;
 
     let prefs = StartMenuPrefs::load_or_create_with_pins(pins);
-    let Some(state) = create_state(theme, lang, prefs, start_menu, show_power, dock_inset_dip)
-    else {
+    let Some(state) = create_state(
+        theme,
+        lang,
+        prefs,
+        start_menu,
+        show_power,
+        dock_pins,
+        dock_inset_dip,
+    ) else {
         return none();
     };
     let hwnd = state.hwnd;
@@ -1906,6 +1927,7 @@ fn create_state(
     prefs: StartMenuPrefs,
     start_menu: &StartMenuConfig,
     show_power: PowerMenuFn,
+    dock_pins: DockPins,
     dock_inset_dip: f32,
 ) -> Option<StartState> {
     let mon = start_menu_monitor(start_menu);
@@ -2026,6 +2048,7 @@ fn create_state(
             tokens,
             theme: theme.clone(),
             show_power,
+            dock_pins,
             lang,
             dpi,
             width: w_px as f32 * 96.0 / dpi,
@@ -2090,6 +2113,7 @@ fn create_state(
             last_title_click: None,
             rename_group: None,
             drag: None,
+            drag_out: None,
             pointer: None,
             reorder_springs: HashMap::new(),
             resize_drag: None,

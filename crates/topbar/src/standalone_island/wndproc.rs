@@ -405,7 +405,7 @@ pub(super) unsafe fn standalone_wnd_proc_inner(
             }
             // Execute modal OLE DoDragDrop strictly OUTSIDE `ISLAND_STATE` RefCell borrow!
             if let Some(paths) = start_drag_paths {
-                let _ = start_native_file_drag(&paths);
+                let _ = glass_gfx::run_os_modal(|| start_native_file_drag(&paths));
             }
             LRESULT(0)
         }

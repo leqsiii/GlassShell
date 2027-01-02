@@ -61,6 +61,7 @@ Rules of the stack (`gfx/popover.rs`):
 | PowerTools hotkeys, Settings open | run directly: `dispatch_live_powertool_hotkey_guarded` |
 | A lone Win tap, Settings open | Settings closes (`close_open_settings`), then the chosen menu opens; the answer "stay" drops the tap |
 | Win+P, Settings open | nothing |
+| Win+N | the calendar flyout, which lists the notifications; the panel of Windows while Settings is open or the bridge is off |
 | Timers and probes (`SlideshowTick`, `CheckLightSwitch`, `ScanPods`, …) | one of each waits, see `is_catch_up_command` |
 | Windows notifications, Settings open | Windows shows them itself; they are not shown again afterwards |
 
@@ -109,6 +110,7 @@ The bar and the standalone Island open the same panel with the same layout. An a
 |---|---|
 | Something the shell did (awake, power, focus) | `emit_system_status`, `emit_power_status`: the Island if it is on, else a toast |
 | An error or the result of a command | `queue_bg_toast`: also from a place that has no window. The Dock and the bar report it with `ShowError` |
+| "Open the notifications", from any surface | `open_notification_panel()` in `win_shell`: our calendar flyout, or the panel of Windows when ours has nothing to show. Only the button in the empty calendar calls the panel of Windows directly |
 | A notification of an app | the banner stack, through the bridge; the native popup is hidden only if ours will be shown (`will_show_app_banner`) |
 
 Every failed action that the user started says so on screen. A line in the log is not enough.

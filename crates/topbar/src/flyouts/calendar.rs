@@ -1042,6 +1042,7 @@ impl FlyoutState {
                     &title,
                     &body,
                     launch_arg.as_deref(),
+                    open_windows_notification_center,
                 );
                 self.closed = true;
                 return;

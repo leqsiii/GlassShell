@@ -13,7 +13,7 @@ use glass_gfx::{
     DesignTokens, FontWeight, GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
-    open_battery_settings, open_control_panel_power_options, open_windows_notification_center,
+    open_battery_settings, open_control_panel_power_options, open_notification_panel,
     search_weather_locations, WeatherLocation,
 };
 use std::cell::RefCell;
@@ -2438,7 +2438,7 @@ unsafe fn ws_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             match ext_action {
                 1 => open_battery_settings(),
                 2 => open_control_panel_power_options(),
-                3 => open_windows_notification_center(),
+                3 => open_notification_panel(),
                 _ => {}
             }
             LRESULT(0)

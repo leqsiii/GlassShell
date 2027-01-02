@@ -199,6 +199,9 @@ pub(super) fn show_flyout_window_ex(
             tray_bitmaps: HashMap::new(),
             tray_dispatcher,
             media_thumbs: Vec::new(),
+            media_swap: TrackSwap::default(),
+            media_art: None,
+            media_art_key: None,
             win_x_px: x_px,
             win_y_px: clamped_top_px + slide_y0,
             last_applied_y_px: clamped_top_px + slide_y0,
@@ -235,6 +238,7 @@ pub(super) fn show_flyout_window_ex(
         };
         let _ = SetWindowTextW(hwnd, accessible_title);
         st.ensure_app_icons_loaded();
+        st.follow_media_track();
         st.render();
         let initial_t = st.open_spring.value.clamp(0.0, 1.0);
         FLYOUT.with(|c| {
@@ -394,6 +398,8 @@ pub(super) fn show_flyout_window_ex(
                     items.truncate(4);
                     for item in items.iter_mut() {
                         item.thumbnail = None;
+                        // Or the next opening would take the cover for one it has already.
+                        item.info.cover_id = 0;
                     }
                 }
             }
@@ -559,16 +565,15 @@ pub(super) fn resolve_media_volume_state(
     source_app: &str,
     track_title: &str,
     is_playing: bool,
-) -> (f32, bool, Option<String>, String) {
+) -> (f32, bool, Option<String>) {
     if let Some(binding) = resolve_media_source_audio_binding(source_app, track_title, is_playing) {
         (
             binding.volume.clamp(0.0, 1.0),
             binding.muted,
             Some(binding.target_key),
-            binding.display_label,
         )
     } else {
-        (1.0, false, None, String::new())
+        (1.0, false, None)
     }
 }
 
@@ -642,7 +647,7 @@ pub fn show_media_flyout_with_palette(
             )
         })
         .unwrap_or(("", "", false));
-    let (vol_level, vol_muted, vol_app_key, vol_app_label) =
+    let (vol_level, vol_muted, vol_app_key) =
         resolve_media_volume_state(init_src, init_title, init_playing);
     let total_h = media_flyout_height_dip(sessions.len() > 1, visualizer_enabled, lyrics_on);
     let (init_bars, init_phase, init_pulse) = if visualizer_enabled && init_playing {
@@ -672,7 +677,6 @@ pub fn show_media_flyout_with_palette(
             vol_level,
             vol_muted,
             vol_app_key,
-            vol_app_label,
             viz_enabled: visualizer_enabled,
             beat_border_enabled,
             beat_rim_intensity,

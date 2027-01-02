@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
+    SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, KillTimer,
@@ -365,24 +365,32 @@ pub fn compute_expected_monitor_work_area(
     }
 }
 
-fn upsert_managed_appbar_entry(hwnd: HWND, edge: u32, monitor_rect: RECT, height_px: i32) {
-    let raw = hwnd.0 as isize;
-    if raw == 0 {
+/// Claims the edge for a guard and remembers the claim.
+fn first_claim(entry: ManagedAppBarEntry, registered: &mut bool) {
+    let new = entry.claim();
+    if !*registered {
+        *registered = true;
+        track_registered_appbar_hwnd(HWND(entry.hwnd as *mut _));
+        if !new {
+            log_msg(
+                LogLevel::Warn,
+                "appbar",
+                "Explorer did not take the space of a bar, it is asked again later",
+            );
+        }
+    }
+    upsert_managed_appbar_entry(entry);
+}
+
+fn upsert_managed_appbar_entry(entry: ManagedAppBarEntry) {
+    if entry.hwnd == 0 {
         return;
     }
-    let mr = rect_to_array(monitor_rect);
     if let Ok(mut g) = managed_entries_store().lock() {
-        if let Some(existing) = g.iter_mut().find(|e| e.hwnd == raw) {
-            existing.edge = edge;
-            existing.monitor_rect = mr;
-            existing.height_px = height_px.max(0);
+        if let Some(existing) = g.iter_mut().find(|e| e.hwnd == entry.hwnd) {
+            *existing = entry;
         } else {
-            g.push(ManagedAppBarEntry {
-                hwnd: raw,
-                edge,
-                monitor_rect: mr,
-                height_px: height_px.max(0),
-            });
+            g.push(entry);
         }
     }
 }
@@ -426,6 +434,7 @@ fn correct_work_areas(retry: bool) {
         .unwrap_or_default();
     let monitors = enumerate_monitors();
     let mut corrections = Vec::new();
+    let mut unknown: Vec<&ManagedAppBarEntry> = Vec::new();
     for mon in monitors {
         let mr = rect_to_array(mon.rect);
         let mut top_px = 0i32;
@@ -444,6 +453,7 @@ fn correct_work_areas(retry: bool) {
             && crate::taskbar::is_valid_monitor_work_area(expected, mon.rect)
         {
             corrections.push(expected);
+            unknown.extend(entries.iter().filter(|e| e.monitor_rect == mr));
         }
     }
     if corrections.is_empty() {
@@ -470,6 +480,20 @@ fn correct_work_areas(retry: bool) {
         BurstStep::Skip => return,
     }
     crate::taskbar::keep_taskbar_autohide();
+    // Explorer takes the space of a bar it does not know back at every change, so setting the work
+    // area alone would never end.
+    for entry in unknown {
+        if entry.claim() {
+            log_msg(
+                LogLevel::Info,
+                "appbar",
+                &format!(
+                    "Explorer did not know the bar at {:?}, claimed again",
+                    entry.strip()
+                ),
+            );
+        }
+    }
     for mut expected in corrections {
         // SAFETY: `expected` is a validated stack `RECT` inside its monitor.
         let set = unsafe {
@@ -554,6 +578,45 @@ fn capture_monitor_work_area_for_rect(target_rect: RECT) {
         });
     if let Some(all) = updated {
         crate::watchdog::update_recovery_monitor_work_areas(&all);
+    }
+}
+
+impl ManagedAppBarEntry {
+    /// The strip along its edge. The taskbar is hidden, so its thickness is never added.
+    fn strip(&self) -> RECT {
+        let [left, top, right, bottom] = self.monitor_rect;
+        let mut strip = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        if self.edge == ABE_TOP {
+            strip.bottom = top + self.height_px;
+        } else {
+            strip.top = bottom - self.height_px;
+        }
+        strip
+    }
+
+    /// Tells Explorer that the window holds its edge. Repeating it is harmless, and needed: while
+    /// Explorer is busy the first request can get lost, and a new Explorer knows none of them.
+    /// Returns `true` when Explorer did not know the window before.
+    fn claim(&self) -> bool {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: HWND(self.hwnd as *mut _),
+            uEdge: self.edge,
+            rc: self.strip(),
+            ..Default::default()
+        };
+        // SAFETY: `abd` lives on the stack for both calls; a stale window is refused.
+        unsafe {
+            let new = SHAppBarMessage(ABM_NEW, &mut abd) != 0;
+            abd.rc = self.strip();
+            SHAppBarMessage(ABM_SETPOS, &mut abd);
+            new
+        }
     }
 }
 
@@ -812,35 +875,14 @@ impl TopAppBarGuard {
         if !self.registered || self.last_monitor_rect != Some(monitor_rect) {
             capture_monitor_work_area_for_rect(monitor_rect);
         }
-        unsafe {
-            let h = height_px.max(20);
-            let mut abd = APPBARDATA {
-                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                uEdge: ABE_TOP,
-                rc: RECT {
-                    left: monitor_rect.left,
-                    top: monitor_rect.top,
-                    right: monitor_rect.right,
-                    bottom: monitor_rect.top + h,
-                },
-                ..Default::default()
-            };
-
-            if !self.registered {
-                SHAppBarMessage(ABM_NEW, &mut abd);
-                self.registered = true;
-                track_registered_appbar_hwnd(self.hwnd);
-            }
-            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-            abd.rc.left = monitor_rect.left;
-            abd.rc.right = monitor_rect.right;
-            abd.rc.top = monitor_rect.top;
-            abd.rc.bottom = monitor_rect.top + h;
-            SHAppBarMessage(ABM_SETPOS, &mut abd);
-            self.last_monitor_rect = Some(monitor_rect);
-            upsert_managed_appbar_entry(self.hwnd, ABE_TOP, monitor_rect, h);
-        }
+        let entry = ManagedAppBarEntry {
+            hwnd: self.hwnd.0 as isize,
+            edge: ABE_TOP,
+            monitor_rect: rect_to_array(monitor_rect),
+            height_px: height_px.max(20),
+        };
+        first_claim(entry, &mut self.registered);
+        self.last_monitor_rect = Some(monitor_rect);
         crate::taskbar::enforce_taskbar_hidden();
         sync_managed_monitor_work_areas();
     }
@@ -902,37 +944,15 @@ impl BottomAppBarGuard {
         if !self.registered || self.last_monitor_rect != Some(monitor_rect) {
             capture_monitor_work_area_for_rect(monitor_rect);
         }
-        unsafe {
-            let mut abd = APPBARDATA {
-                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                uEdge: ABE_BOTTOM,
-                rc: RECT {
-                    left: monitor_rect.left,
-                    top: monitor_rect.bottom - h,
-                    right: monitor_rect.right,
-                    bottom: monitor_rect.bottom,
-                },
-                ..Default::default()
-            };
-
-            if !self.registered {
-                SHAppBarMessage(ABM_NEW, &mut abd);
-                self.registered = true;
-                track_registered_appbar_hwnd(self.hwnd);
-            }
-            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-            // Anchor strictly to `monitor_rect.bottom` so Explorer's hidden taskbar thickness
-            // is NEVER stacked underneath `BottomAppBarGuard`.
-            abd.rc.left = monitor_rect.left;
-            abd.rc.right = monitor_rect.right;
-            abd.rc.bottom = monitor_rect.bottom;
-            abd.rc.top = monitor_rect.bottom - h;
-            SHAppBarMessage(ABM_SETPOS, &mut abd);
-            self.last_monitor_rect = Some(monitor_rect);
-            self.last_height_px = h;
-            upsert_managed_appbar_entry(self.hwnd, ABE_BOTTOM, monitor_rect, h);
-        }
+        let entry = ManagedAppBarEntry {
+            hwnd: self.hwnd.0 as isize,
+            edge: ABE_BOTTOM,
+            monitor_rect: rect_to_array(monitor_rect),
+            height_px: h,
+        };
+        first_claim(entry, &mut self.registered);
+        self.last_monitor_rect = Some(monitor_rect);
+        self.last_height_px = h;
         crate::taskbar::enforce_taskbar_hidden();
         sync_managed_monitor_work_areas();
     }
@@ -966,6 +986,24 @@ impl Drop for BottomAppBarGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bar_claims_only_its_own_edge_of_its_own_screen() {
+        let bar = |edge| ManagedAppBarEntry {
+            hwnd: 1,
+            edge,
+            monitor_rect: [2560, -160, 5120, 1440],
+            height_px: 35,
+        };
+        assert_eq!(
+            rect_to_array(bar(ABE_TOP).strip()),
+            [2560, -160, 5120, -125]
+        );
+        assert_eq!(
+            rect_to_array(bar(ABE_BOTTOM).strip()),
+            [2560, 1405, 5120, 1440]
+        );
+    }
 
     #[test]
     fn enumerates_at_least_one_valid_primary_monitor() {

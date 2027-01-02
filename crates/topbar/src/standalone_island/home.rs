@@ -5,7 +5,8 @@ use crate::island_tabs::{
     draw_quick_actions, draw_seek_row, draw_transfer_row, draw_transport_row,
 };
 use crate::lyrics_card::{
-    art_rect, draw_lyrics_button, draw_lyrics_card, media_clock_ms, LyricsCard, LYRICS_BUTTON,
+    art_rect, draw_lyrics_button, draw_lyrics_card, draw_source_button, media_clock_ms, LyricsCard,
+    LYRICS_BUTTON,
 };
 
 impl StandaloneState {
@@ -21,8 +22,6 @@ impl StandaloneState {
         seek_track: D2D1_COLOR_F,
     ) {
         let IslandPaint {
-            glass_hover,
-            glass_idle,
             viz_start,
             viz_end,
             accent,
@@ -37,7 +36,7 @@ impl StandaloneState {
         } = *paint;
         let mut y = body_r.top;
         if let Some(ref m) = media_live {
-            // Card 6D: 56×56 concentric 14 DIP art + Source ↗ + bold title + muted artist
+            // Card 6D: 56×56 concentric 14 DIP art + bold title + muted artist
             let art_sz = 56.0;
             let pulse_grow = if m.is_playing {
                 self.beat_pulse * 1.2
@@ -70,35 +69,28 @@ impl StandaloneState {
             } else {
                 (body_r.left + art_sz + 14.0, body_r.right - 4.0)
             };
-            // The lyrics button takes the far end of this row.
+            // The lyrics button takes the far end of this row, the switch of the player stands by it.
             let lyrics_on = self.config.media.lyrics_enabled;
-            let button_w = if lyrics_on { LYRICS_BUTTON + 4.0 } else { 0.0 };
+            let several = glass_win_shell::media_source_count() > 1;
+            let button_w =
+                (LYRICS_BUTTON + 4.0) * (usize::from(lyrics_on) + usize::from(several)) as f32;
             let (tl, tr) = if rtl {
                 (tl + button_w, tr)
             } else {
                 (tl, tr - button_w)
             };
-            let badge = source_badge(surface, ts, m, tl, tr, y, rtl);
-            self.light(NotchHitAction::CycleSource).draw_fill(
-                surface,
-                badge.rect,
-                tokens.radii.control,
-                glass_idle,
-                glass_hover,
-                tokens,
-                1.0,
-            );
-            glass_gfx::draw_frost_edge(surface, badge.rect, 8.5, tokens, 1.0);
-            draw_text_solid(
-                surface,
-                &badge.label,
-                (glass_core::T_CAPTION * ts).min(12.5),
-                FontWeight::Medium,
-                TextAlign::Center,
-                false,
-                badge.rect,
-                color_with_alpha(fg_primary, 0.85),
-            );
+            // Title and artist, together in the middle of the cover, as in the player window.
+            let title_r = D2D_RECT_F {
+                left: tl,
+                top: y + 9.0,
+                right: tr,
+                bottom: y + 29.0,
+            };
+            let artist_r = D2D_RECT_F {
+                top: y + 29.0,
+                bottom: y + 47.0,
+                ..title_r
+            };
             self.swap.draw_lines(
                 surface,
                 rtl,
@@ -106,23 +98,13 @@ impl StandaloneState {
                     (
                         (glass_core::T_TITLE * ts).min(17.0),
                         FontWeight::SemiBold,
-                        D2D_RECT_F {
-                            left: tl,
-                            top: y + 20.0,
-                            right: tr,
-                            bottom: y + 39.0,
-                        },
+                        title_r,
                         fg_primary,
                     ),
                     (
                         (glass_core::T_SECONDARY * ts).min(13.5),
                         FontWeight::Regular,
-                        D2D_RECT_F {
-                            left: tl,
-                            top: y + 39.0,
-                            right: tr,
-                            bottom: y + 56.0,
-                        },
+                        artist_r,
                         fg_secondary,
                     ),
                 ],
@@ -136,21 +118,24 @@ impl StandaloneState {
                 },
                 NotchHitAction::FocusMediaApp,
             ));
-            // Pushed last: it lies on top of the title area.
-            if let Some(area) = badge.switch_area {
-                self.hit_rects.push((area, NotchHitAction::CycleSource));
-            }
-
-            if lyrics_on {
-                let row = D2D_RECT_F {
-                    top: y,
-                    bottom: y + art_sz,
-                    ..body_r
-                };
-                self.with_tab_state(|_, state, hits| {
+            let mut row = D2D_RECT_F {
+                top: y,
+                bottom: y + art_sz,
+                ..body_r
+            };
+            self.with_tab_state(|_, state, hits| {
+                if lyrics_on {
                     draw_lyrics_button(paint, row, false, state, hits);
-                });
-            }
+                    if rtl {
+                        row.left += LYRICS_BUTTON + 4.0;
+                    } else {
+                        row.right -= LYRICS_BUTTON + 4.0;
+                    }
+                }
+                if several {
+                    draw_source_button(paint, row, state, hits);
+                }
+            });
             let wave_r = D2D_RECT_F {
                 left: body_r.left,
                 top: y + art_sz + 4.0,

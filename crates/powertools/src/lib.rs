@@ -138,8 +138,8 @@ pub fn step_overlays_frame() -> bool {
 pub use win_key_hook::{
     cancel_pending_win_key_tap, destroy_win_key_hook, eval_win_key_event,
     set_win_key_fullscreen_suppressed, set_win_key_menu_enabled, set_win_key_session_locked,
-    set_win_p_enabled, WinKeyAction, WinKeyEventInput, WinKeyState, WM_APP_WIN_KEY_MENU,
-    WM_APP_WIN_P,
+    set_win_n_enabled, set_win_p_enabled, WinKeyAction, WinKeyEventInput, WinKeyState,
+    WM_APP_WIN_KEY_MENU, WM_APP_WIN_N, WM_APP_WIN_P,
 };
 pub use window_tools::{
     center_active_window, cycle_same_app_windows, forget_centered_window, is_awake_enabled,

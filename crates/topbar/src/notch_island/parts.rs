@@ -1,4 +1,4 @@
-//! Small parts both Islands draw: shelf, transfers, player source, glyphs.
+//! Small parts both Islands draw: shelf, transfers, glyphs.
 
 use super::*;
 
@@ -45,75 +45,6 @@ pub(super) unsafe fn get_or_create_dashed_stroke(surface: &GfxSurface) -> Option
         }
     });
     Some(st)
-}
-
-/// The name of the player above the title. With a second player it switches between them.
-pub(crate) struct SourceBadge {
-    pub label: String,
-    pub rect: D2D_RECT_F,
-    /// Where a click switches the player; `None` while there is only one.
-    pub switch_area: Option<D2D_RECT_F>,
-}
-
-/// The badge of both Islands, in the row that starts at `top` between `left` and `right`.
-pub(crate) fn source_badge(
-    surface: &GfxSurface,
-    text_scale: f32,
-    m: &MediaTrackInfo,
-    left: f32,
-    right: f32,
-    top: f32,
-    rtl: bool,
-) -> SourceBadge {
-    let switchable = glass_win_shell::media_source_count() > 1;
-    let label = source_badge_label(&m.pretty_source_app(), switchable);
-    let text_w = surface
-        .create_font_ex(
-            (glass_core::T_CAPTION * text_scale).min(11.5),
-            FontWeight::Medium,
-            TextAlign::Center,
-            false,
-        )
-        .ok()
-        .map(|f| surface.measure_text_width(&label, &f));
-    let rect = source_badge_rect(text_w, left, right, top, rtl);
-    SourceBadge {
-        label,
-        rect,
-        switch_area: switchable.then_some(D2D_RECT_F {
-            top: rect.top - 4.0,
-            bottom: rect.bottom + 2.0,
-            ..rect
-        }),
-    }
-}
-
-pub(super) fn source_badge_label(app: &str, switchable: bool) -> String {
-    format!("{app}{}", if switchable { "  ‹ ›" } else { " ↗" })
-}
-
-pub(super) fn source_badge_rect(
-    text_w: Option<f32>,
-    left: f32,
-    right: f32,
-    top: f32,
-    rtl: bool,
-) -> D2D_RECT_F {
-    let room = (right - left).max(0.0);
-    let w = if room < 16.0 {
-        0.0
-    } else {
-        text_w.map_or(68.0_f32.min(room), |w| {
-            (w + 16.0).clamp(52.0_f32.min(room), room)
-        })
-    };
-    let left = if rtl { right - w } else { left };
-    D2D_RECT_F {
-        left,
-        top: top + 1.0,
-        right: left + w,
-        bottom: top + 18.0,
-    }
 }
 
 pub(crate) unsafe fn draw_shelf_file_badge(

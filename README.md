@@ -97,7 +97,7 @@ Pinned apps, recent files, all apps, your folders and power in one glass panel, 
   <img src="docs/screenshots/dock.webp" width="100%" alt="The Dock with magnified icons and live previews of three windows">
 </p>
 
-Icons grow under the pointer, and a running app shows its real windows. Pin apps with drag and drop, set the size and the wave, or let the Dock hide when a window needs the space. The light that follows the pointer comes as Halo, Fade or Off.
+Icons grow under the pointer, and a running app shows its real windows. Pin apps with drag and drop, also from the Start menu, set the size and the wave, or let the Dock hide when a window needs the space. The light that follows the pointer comes as Halo, Fade or Off.
 
 ### Search, apps and windows
 
@@ -208,17 +208,13 @@ English, Українська, Русский, العربية, Deutsch, Françai
 
 </details>
 
-## New in 1.2
+## New in 1.2.3
 
-- **ARM64:** a build of its own for PCs with Snapdragon and other ARM64 processors.
-- **Lyrics view:** large lines in place of the player; click a line to play from it.
-- **New Glass Island menu:** five pages in one row of icons, and notices show inside the open Island.
-- **App volume on the Dock:** turn the wheel over an app's icon.
-- **Pointer motion blur**, one style for all dialogs, one motion for the whole shell.
-
-**1.2.2** fixes a freeze and flicker of the Dock that follows the pointer between screens.
-
-**1.2.1** makes tray icons behave as in the Windows taskbar, smooths the track banner, fits the Top Bar to AMD Eyefinity and NVIDIA Surround screens, and fixes the Dock and Alt+Tab with virtual desktops.
+- **From Start to the Dock:** drag an app out of Start onto the Dock, or choose "Pin to Dock" in its menu.
+- **Notifications on `Win + N`:** the key opens the notifications of GlassShell. In fullscreen apps it stays with Windows.
+- **Accent color from the wallpaper:** one switch next to the accent colors.
+- **Tidier player and Glass Island:** no app pill above the title, one clean volume row in the player window, a quick player switch in the Glass Island, and a click on the cover opens the player.
+- **Fixes for several screens:** the Dock that follows the pointer no longer freezes or makes windows flicker, and the Top Bar keeps its space on a second screen.
 
 Everything else is in the [changelog](CHANGELOG.md).
 
@@ -271,6 +267,7 @@ Audio visualizers and the pointer motion blur cost the most while they move ([nu
 | Keys | What happens |
 |---|---|
 | `Win` | Start menu (you can change this in Settings) |
+| `Win + N` | Notifications of GlassShell, while it shows them itself |
 | `Alt + Space` | Spotlight |
 | `Alt + Tab` | Glass window switcher |
 | `Win + Ctrl + Alt + C` | Center the active window (optional) |

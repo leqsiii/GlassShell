@@ -155,6 +155,30 @@ pub fn step_bg_shell_frame() -> bool {
     res
 }
 
+unsafe extern "system" fn os_modal_tick(_: HWND, _: u32, _: usize, _: u32) {
+    step_bg_shell_frame();
+}
+
+/// Runs `f`, a modal loop of Windows such as a drag, and keeps the Dock and the bars moving
+/// meanwhile: our own frame loop stands still until `f` returns.
+pub fn run_os_modal<R>(f: impl FnOnce() -> R) -> R {
+    // SAFETY: a timer of this thread, stopped below; the callback catches panics inside the step.
+    let id = unsafe { SetTimer(None, 0, 10, Some(os_modal_tick)) };
+    if id == 0 {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Warn,
+            "popover",
+            "No timer for a drag, the Dock stands still until it ends",
+        );
+    }
+    let result = f();
+    if id != 0 {
+        // SAFETY: the timer created above.
+        let _ = unsafe { KillTimer(None, id) };
+    }
+    result
+}
+
 /// Pure predicate deciding whether background shell surfaces (`Island`, `Top Bar`, `Dock`, etc.)
 /// should keep animating inside an active modal loop.
 /// Only GlassShell's own Settings window, Game Silence, or explicit pause may suppress ticks.

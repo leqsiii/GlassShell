@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::{s, w, Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER,
@@ -59,14 +60,15 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{
     SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
 };
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 
 const MAX_SHARED_FONT_CACHE: usize = 96;
@@ -835,6 +837,8 @@ pub fn shared_gfx_active_ref_count() -> usize {
     })
 }
 
+/// A clone shares the bitmap.
+#[derive(Clone)]
 pub struct IconBitmap {
     pub bitmap: ID2D1Bitmap1,
     pub width: u32,
@@ -865,6 +869,7 @@ pub struct GfxSurface {
     /// The visual still shows the swap chain from before the last [`Self::resize`].
     content_waits: Cell<bool>,
     last_present: Cell<Option<(u64, Instant)>>,
+    damage: Cell<FrameDamage>,
     pointer: Cell<Option<D2D_POINT_2F>>,
     /// Where the last frame drew a glint; `None` when nothing on it follows the pointer.
     glint_at: Cell<Option<D2D_POINT_2F>>,
@@ -877,6 +882,69 @@ pub struct GfxSurface {
     width: u32,
     height: u32,
     dpi: f32,
+}
+
+/// What of the picture is out of date, in pixels. The two buffers of a swap chain take turns, so the
+/// one being painted also lacks what changed in the frame before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FrameDamage {
+    /// Changed since the frame on screen; grows while frames are dropped.
+    pending: RECT,
+    /// Changed by the frame on screen.
+    shown: RECT,
+}
+
+/// Asked while something moves, so that plugging in and out counts at once.
+pub fn runs_on_battery() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: writes into the local struct. Without an answer the full effect stays.
+    unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0
+}
+
+impl FrameDamage {
+    const EVERYTHING: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: i32::MAX,
+        bottom: i32::MAX,
+    };
+    const ALL: Self = Self {
+        pending: Self::EVERYTHING,
+        shown: Self::EVERYTHING,
+    };
+
+    fn union(a: RECT, b: RECT) -> RECT {
+        if a.right <= a.left {
+            return b;
+        }
+        if b.right <= b.left {
+            return a;
+        }
+        RECT {
+            left: a.left.min(b.left),
+            top: a.top.min(b.top),
+            right: a.right.max(b.right),
+            bottom: a.bottom.max(b.bottom),
+        }
+    }
+
+    fn change(self, changed: RECT) -> Self {
+        Self {
+            pending: Self::union(self.pending, changed),
+            ..self
+        }
+    }
+
+    fn to_paint(self) -> RECT {
+        Self::union(self.pending, self.shown)
+    }
+
+    fn presented(self) -> Self {
+        Self {
+            pending: RECT::default(),
+            shown: self.pending,
+        }
+    }
 }
 
 impl Drop for GfxSurface {
@@ -937,6 +1005,7 @@ impl GfxSurface {
             gradient_cache: RefCell::new(SurfaceGradientCache::new(MAX_SURFACE_GRADIENT_CACHE)),
             needs_recovery: Rc::new(Cell::new(false)),
             last_present: Cell::new(None),
+            damage: Cell::new(FrameDamage::ALL),
             content_waits: Cell::new(false),
             pointer: Cell::new(None),
             glint_at: Cell::new(None),
@@ -996,6 +1065,7 @@ impl GfxSurface {
             gradient_cache: RefCell::new(SurfaceGradientCache::new(MAX_SURFACE_GRADIENT_CACHE)),
             needs_recovery: Rc::new(Cell::new(false)),
             last_present: Cell::new(None),
+            damage: Cell::new(FrameDamage::ALL),
             content_waits: Cell::new(false),
             pointer: Cell::new(None),
             glint_at: Cell::new(None),
@@ -1366,6 +1436,10 @@ impl GfxSurface {
             return None;
         }
         let (deviation, angle) = crate::motion::global_motion().motion_blur(vx, vy)?;
+        // So does a laptop GPU: on battery it runs at a fraction of its speed.
+        if runs_on_battery() {
+            return None;
+        }
         self.begin_motion_blur(deviation, angle)
             .map_err(|e| {
                 glass_core::logging::log_once(
@@ -2377,6 +2451,7 @@ impl GfxSurface {
         self.height = height;
         self.dpi = dpi;
         self.last_present.set(None);
+        self.damage.set(FrameDamage::ALL);
         self.content_waits.set(true);
         // SAFETY: a plain property of the live context of this surface.
         unsafe { self.d2d_ctx.SetDpi(dpi, dpi) };
@@ -2409,6 +2484,7 @@ impl GfxSurface {
 
     pub fn begin_frame(&self) {
         self.wait_for_free_buffer();
+        self.damage.set(FrameDamage::ALL);
         self.glint_at.set(None);
         unsafe {
             self.d2d_ctx.BeginDraw();
@@ -2438,6 +2514,34 @@ impl GfxSurface {
     /// Callers MUST overwrite the entire backbuffer (e.g. using `D2D1_PRIMITIVE_BLEND_COPY`
     /// or an explicit `Clear`) before presenting so stale pixels never bleed through.
     pub fn begin_frame_guard_no_clear(&self) -> FrameGuard {
+        self.damage.set(FrameDamage::ALL);
+        self.begin_frame_kept()
+    }
+
+    /// Like [`Self::begin_frame_guard_no_clear`] when only `changed` (DIP) differs from the frame
+    /// before: the compositor blends just that part of the window again. Returns the part that must
+    /// be painted; what is painted outside it has to look as before.
+    pub fn begin_frame_guard_changed(&self, changed: D2D_RECT_F) -> (FrameGuard, D2D_RECT_F) {
+        let scale = self.dpi / 96.0;
+        let (w, h) = (self.width as i32, self.height as i32);
+        let damage = self.damage.get().change(RECT {
+            left: ((changed.left * scale).floor() as i32).clamp(0, w),
+            top: ((changed.top * scale).floor() as i32).clamp(0, h),
+            right: ((changed.right * scale).ceil() as i32).clamp(0, w),
+            bottom: ((changed.bottom * scale).ceil() as i32).clamp(0, h),
+        });
+        self.damage.set(damage);
+        let paint = damage.to_paint();
+        let area = D2D_RECT_F {
+            left: paint.left as f32 / scale,
+            top: paint.top as f32 / scale,
+            right: paint.right.min(w) as f32 / scale,
+            bottom: paint.bottom.min(h) as f32 / scale,
+        };
+        (self.begin_frame_kept(), area)
+    }
+
+    fn begin_frame_kept(&self) -> FrameGuard {
         self.wait_for_free_buffer();
         unsafe {
             self.d2d_ctx.BeginDraw();
@@ -2496,7 +2600,27 @@ impl GfxSurface {
             } else {
                 flags
             };
-            let pres = self.swap_chain.Present(sync_interval, flags);
+            let damage = self.damage.get();
+            let mut dirty = damage.pending;
+            dirty.right = dirty.right.min(self.width as i32);
+            dirty.bottom = dirty.bottom.min(self.height as i32);
+            let part = !self.content_waits.get()
+                && dirty.right > dirty.left
+                && dirty.bottom > dirty.top
+                && damage.pending != FrameDamage::EVERYTHING;
+            let params = DXGI_PRESENT_PARAMETERS {
+                DirtyRectsCount: u32::from(part),
+                pDirtyRects: if part {
+                    &mut dirty
+                } else {
+                    std::ptr::null_mut()
+                },
+                ..Default::default()
+            };
+            let pres = self.swap_chain.Present1(sync_interval, flags, &params);
+            if pres.is_ok() {
+                self.damage.set(damage.presented());
+            }
             self.last_present
                 .set(Some((REFRESH_COUNT.get(), Instant::now())));
             if pres.is_err() {
@@ -2806,6 +2930,26 @@ fn glint_is_stale(drawn: Option<D2D_POINT_2F>, pointer: Option<D2D_POINT_2F>) ->
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_partial_frame_also_repaints_what_the_other_buffer_missed() {
+        let tile = |left| RECT {
+            left,
+            top: 0,
+            right: left + 10,
+            bottom: 10,
+        };
+        let all = FrameDamage::ALL;
+        assert_eq!(all.change(tile(0)).to_paint(), FrameDamage::EVERYTHING);
+        // Both buffers have to be full before a part is enough.
+        let calm = all.presented().presented();
+        assert_eq!(calm.change(tile(0)).to_paint(), tile(0));
+        let next = calm.change(tile(0)).presented().change(tile(20));
+        assert_eq!((next.pending, next.to_paint().left), (tile(20), 0));
+        // A dropped frame stays due.
+        let dropped = next.change(tile(40));
+        assert_eq!((dropped.pending.left, dropped.pending.right), (20, 50));
+    }
     use std::sync::{Mutex, OnceLock};
     use windows::core::w;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;

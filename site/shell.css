@@ -117,4 +117,3 @@ kbd{font:600 11px/1 Consolas,monospace;padding:7px 8px;border-radius:6px;backgro
 /* the rim lights up on the beat: see music.css */
 .island:before,.dock:before{content:"";position:absolute;inset:0;padding:2.2px;border-radius:inherit;background:linear-gradient(90deg,#a855f7,#38bdf8);opacity:var(--beat,0);pointer-events:none;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
 .keys>svg{opacity:.4}
-.song em{justify-self:start;padding:1px 8px;border-radius:9px;background:var(--idle);font:600 11px/15px inherit;font-style:normal;font-size:11px;font-weight:600}

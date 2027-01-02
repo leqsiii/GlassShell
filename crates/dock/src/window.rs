@@ -6,7 +6,7 @@ mod preview;
 mod refresh;
 mod volume;
 
-use crate::drop_target::{DockDropTarget, DropCallbacks};
+use crate::drop_target::{is_app_path, DockDropTarget, DragContent, DropCallbacks};
 use crate::model::{DockItemKind, DockModel};
 use crate::preview::DwmPreviewPopup;
 use crate::renderer::DockRenderer;
@@ -117,20 +117,20 @@ pub(crate) const fn compute_dock_watchdog_interval_ms(
 
 /// The Dock goes from screen to screen with the pointer.
 ///
-/// Such a Dock reserves no space and lets windows cover it. Otherwise every move would resize the
-/// maximized windows of two screens and wait for Explorer.
+/// Such a Dock reserves no space. Otherwise every move would resize the maximized windows of two
+/// screens and wait for Explorer. When it hides is up to the settings, as on one screen.
 fn dock_roams(cfg: &DockConfig) -> bool {
     cfg.monitor_mode == DockMonitorMode::Follow && SEVERAL_SCREENS.get()
 }
 
 /// The Dock can leave the screen, always or under windows.
 fn dock_hides(cfg: &DockConfig) -> bool {
-    cfg.auto_hide || cfg.auto_hide_maximized || dock_roams(cfg)
+    cfg.auto_hide || cfg.auto_hide_maximized
 }
 
 /// Whether the Dock is on the screen. `held`: the pointer, a drag, a menu or a preview keeps it.
 fn dock_should_show(cfg: &DockConfig, desktop_free: bool, covered: bool, held: bool) -> bool {
-    let hides = cfg.auto_hide || ((cfg.auto_hide_maximized || dock_roams(cfg)) && covered);
+    let hides = cfg.auto_hide || (cfg.auto_hide_maximized && covered);
     !hides || held || (cfg.always_show_on_desktop && desktop_free && !covered)
 }
 
@@ -707,7 +707,7 @@ pub fn dock_monitor_rect(cfg: &DockConfig) -> RECT {
 /// In auto-hide or smart-hide-on-overlap modes it stays disabled so maximized windows use the full
 /// screen and never flicker/relayout on hover.
 pub fn should_dock_reserve_work_area(cfg: &DockConfig) -> bool {
-    cfg.enabled && cfg.reserve_work_area && !dock_hides(cfg)
+    cfg.enabled && cfg.reserve_work_area && !dock_hides(cfg) && !dock_roams(cfg)
 }
 
 struct DockHostState {
@@ -1792,23 +1792,23 @@ fn execute_dock_menu_command_unlocked(
 struct DockHostDropCallbacks;
 
 impl DropCallbacks for DockHostDropCallbacks {
-    fn on_drag_enter(&self, screen_x: i32, _screen_y: i32) {
+    fn on_drag_enter(&self, screen_x: i32, _screen_y: i32, content: DragContent) {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
                     host.drag_state.on_dock_enter_or_over();
-                    host.handle_drag_over_screen(screen_x);
+                    host.handle_drag_over_screen(screen_x, content);
                 }
             }
         });
     }
 
-    fn on_drag_over(&self, screen_x: i32, _screen_y: i32) {
+    fn on_drag_over(&self, screen_x: i32, _screen_y: i32, content: DragContent) {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
                     host.drag_state.on_dock_enter_or_over();
-                    host.handle_drag_over_screen(screen_x);
+                    host.handle_drag_over_screen(screen_x, content);
                 }
             }
         });
@@ -1842,7 +1842,7 @@ impl DropCallbacks for DockHostDropCallbacks {
 pub(super) struct SensorDropCallbacks(pub(super) HWND);
 
 impl DropCallbacks for SensorDropCallbacks {
-    fn on_drag_enter(&self, _screen_x: i32, _screen_y: i32) {
+    fn on_drag_enter(&self, _screen_x: i32, _screen_y: i32, _content: DragContent) {
         HOST.with(|cell| {
             if let Some(host) = cell.try_borrow().ok().as_deref().and_then(|h| h.as_ref()) {
                 let delay = host.model.config.dock.effective_reveal_delay_ms();
@@ -1854,7 +1854,7 @@ impl DropCallbacks for SensorDropCallbacks {
         });
     }
 
-    fn on_drag_over(&self, _screen_x: i32, _screen_y: i32) {}
+    fn on_drag_over(&self, _screen_x: i32, _screen_y: i32, _content: DragContent) {}
 
     fn on_drag_leave(&self) {
         // SAFETY: as above; no timer to stop is fine.
@@ -1870,24 +1870,35 @@ impl DropCallbacks for SensorDropCallbacks {
 
 struct EdgeDropCallbacks;
 
+/// Without its drop target the Dock takes no drags: say why in the log.
+fn log_drop_target(registered: windows::core::Result<()>) {
+    if let Err(e) = registered {
+        log_msg(
+            LogLevel::Warn,
+            "dock",
+            &format!("Dock takes no drag and drop: {e}"),
+        );
+    }
+}
+
 impl DropCallbacks for EdgeDropCallbacks {
-    fn on_drag_enter(&self, screen_x: i32, _screen_y: i32) {
+    fn on_drag_enter(&self, screen_x: i32, _screen_y: i32, content: DragContent) {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
                     host.drag_state.on_edge_enter_or_over();
-                    host.handle_drag_over_screen(screen_x);
+                    host.handle_drag_over_screen(screen_x, content);
                 }
             }
         });
     }
 
-    fn on_drag_over(&self, screen_x: i32, _screen_y: i32) {
+    fn on_drag_over(&self, screen_x: i32, _screen_y: i32, content: DragContent) {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
                     host.drag_state.on_edge_enter_or_over();
-                    host.handle_drag_over_screen(screen_x);
+                    host.handle_drag_over_screen(screen_x, content);
                 }
             }
         });
@@ -2925,9 +2936,9 @@ impl DockController {
 
             // Enable Desktop-to-Dock Drag & Drop (OLE IDropTarget + WM_DROPFILES fallback)
             let dock_drop_target = DockDropTarget::new(DockHostDropCallbacks);
-            let _ = RegisterDragDrop(dock_hwnd, &dock_drop_target);
+            log_drop_target(RegisterDragDrop(dock_hwnd, &dock_drop_target));
             let edge_drop_target = DockDropTarget::new(EdgeDropCallbacks);
-            let _ = RegisterDragDrop(edge_trigger_hwnd, &edge_drop_target);
+            log_drop_target(RegisterDragDrop(edge_trigger_hwnd, &edge_drop_target));
             DragAcceptFiles(dock_hwnd, true);
             let _ = ChangeWindowMessageFilterEx(dock_hwnd, WM_DROPFILES, MSGFLT_ALLOW, None);
             let _ = ChangeWindowMessageFilterEx(dock_hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
@@ -3214,6 +3225,62 @@ fn dock_hit_region_may_unclip(
 }
 
 /// Re-evaluates Dock auto-hide when the Start Menu asks to keep the Dock visible or releases it.
+/// The pin an app from Start would get, under the name Start shows.
+fn pin_of_app(name: &str, path: &str) -> PinnedApp {
+    match resolve_dropped_path(path) {
+        Some(app) => PinnedApp {
+            name: name.to_string(),
+            path: app.path,
+            args: app.args,
+            icon_path: app.icon_path,
+            aumid: app.aumid,
+        },
+        None => PinnedApp {
+            name: name.to_string(),
+            path: path.to_string(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        },
+    }
+}
+
+/// Whether the app Start launches by `path` stands in the Dock.
+pub fn is_pinned_to_dock(path: &str) -> bool {
+    let pin = pin_of_app("", path);
+    HOST.with(|c| {
+        c.try_borrow().is_ok_and(|host| {
+            host.as_ref().is_some_and(|h| {
+                let pins = &h.model.config.dock.pinned_apps;
+                pins.iter()
+                    .any(|p| crate::model::pinned_entries_match(p, &pin))
+            })
+        })
+    })
+}
+
+/// Pins the app at the end of the Dock, or takes it out.
+pub fn toggle_dock_pin(name: &str, path: &str) {
+    let pin = pin_of_app(name, path);
+    HOST.with(|c| {
+        let Ok(mut host) = c.try_borrow_mut() else {
+            log_msg(LogLevel::Warn, "dock", "The Dock is busy, a pin is lost");
+            return;
+        };
+        let Some(host) = host.as_mut() else { return };
+        let before = host.model.config.dock.pinned_apps.len();
+        host.model
+            .unpin_app_entry(&pin.path, &pin.args, pin.aumid.as_deref());
+        if host.model.config.dock.pinned_apps.len() == before {
+            host.model.pin_app_entry(pin, None);
+        }
+        let cfg = host.model.config.clone();
+        host.refresh_windows();
+        host.mark_animating();
+        (host.action_callback)(DockAction::ConfigChanged(cfg));
+    });
+}
+
 pub fn sync_start_menu_dock_override() {
     HOST.with(|c| {
         if let Ok(mut guard) = c.try_borrow_mut() {
@@ -3454,12 +3521,10 @@ mod tests {
         SEVERAL_SCREENS.set(false);
         assert!(should_dock_reserve_work_area(&cfg));
         assert!(dock_should_show(&cfg, false, true, false));
-        // Several: windows go over it, and the edge brings it back.
+        // Several: no reservation, but "Always show" still means always.
         SEVERAL_SCREENS.set(true);
         assert!(!should_dock_reserve_work_area(&cfg));
-        assert!(!dock_should_show(&cfg, false, true, false));
-        assert!(dock_should_show(&cfg, false, true, true));
-        assert!(dock_should_show(&cfg, false, false, false));
+        assert!(dock_should_show(&cfg, false, true, false));
         // A Dock that stays on its screen is not affected.
         let fixed = DockConfig {
             monitor_mode: DockMonitorMode::Primary,

@@ -45,6 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const SHELL_TRAY_SIGNATURE: u32 = 0x3475_3423;
 const SH_TRAY_NOTIFYICON: usize = 1;
 const SH_TRAY_GETRECT: usize = 3;
+/// How long a message passed on to Explorer may take.
+const FORWARD_MS: u32 = 200;
+const FORWARD_APPBAR_MS: u32 = 2_000;
 const NIN_SELECT: u32 = WM_USER;
 const NIN_POPUPOPEN: u32 = WM_USER + 6;
 const NIN_POPUPCLOSE: u32 = WM_USER + 7;
@@ -1257,6 +1260,7 @@ fn forward_to_explorer(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
+    timeout_ms: u32,
 ) -> Option<LRESULT> {
     let explorer_hwnd_raw = HOST_SHARED.with(|c| {
         c.try_borrow()
@@ -1299,7 +1303,7 @@ fn forward_to_explorer(
             wparam,
             lparam,
             SMTO_ABORTIFHUNG | SMTO_NORMAL,
-            200,
+            timeout_ms,
             Some(&mut res),
         );
         if ok.0 != 0 {
@@ -1727,7 +1731,7 @@ unsafe fn tray_host_wnd_proc_inner(
                     }
                 }
                 // Keep real Explorer taskbar in sync too
-                let _ = forward_to_explorer(hwnd, msg, wparam, lparam);
+                let _ = forward_to_explorer(hwnd, msg, wparam, lparam, FORWARD_MS);
                 return LRESULT(isize::from(accepted));
             }
             if cds.dwData == SH_TRAY_GETRECT {
@@ -1740,13 +1744,15 @@ unsafe fn tray_host_wnd_proc_inner(
                         }
                     }
                 }
-                return forward_to_explorer(hwnd, msg, wparam, lparam).unwrap_or(LRESULT(0));
+                return forward_to_explorer(hwnd, msg, wparam, lparam, FORWARD_MS)
+                    .unwrap_or(LRESULT(0));
             }
             // Forward AppBar (dwData == 0) and any other shell COPYDATA messages straight to Explorer!
-            forward_to_explorer(hwnd, msg, wparam, lparam).unwrap_or(LRESULT(0))
+            // A lost one costs a panel its space, and Explorer is slow while it starts.
+            forward_to_explorer(hwnd, msg, wparam, lparam, FORWARD_APPBAR_MS).unwrap_or(LRESULT(0))
         }
         WM_SYSCOMMAND => {
-            if let Some(res) = forward_to_explorer(hwnd, msg, wparam, lparam) {
+            if let Some(res) = forward_to_explorer(hwnd, msg, wparam, lparam, FORWARD_MS) {
                 return res;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)

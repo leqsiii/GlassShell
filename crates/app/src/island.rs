@@ -35,6 +35,7 @@ pub(super) fn sync_notification_bridge(
         clear_app_notification_banners();
     }
     NOTIF_BRIDGE_ACTIVE.store(notif_bridge.is_some(), Ordering::Release);
+    set_win_n_enabled(notif_bridge.is_some(), session_hwnd.0 as isize);
     // Channel 2 (App & OS notifications) ALWAYS routes to the top-right Glass Banner stack
     // when enabled, so native toast suppression follows `show_windows_banners` cleanly.
     if let Some(ref bridge) = notif_bridge {
@@ -96,9 +97,10 @@ pub(super) fn create_standalone_island(cfg: &AppConfig) -> Option<StandaloneIsla
                         &n.title,
                         &n.body,
                         n.launch_arg.as_deref(),
+                        open_notification_panel,
                     );
                 } else {
-                    open_windows_notification_center();
+                    open_notification_panel();
                 }
             }
         }),

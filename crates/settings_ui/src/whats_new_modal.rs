@@ -7,9 +7,9 @@ use crate::model::SettingsTab;
 use glass_core::{meta::APP_VERSION, SemanticBadgeTone, ThemeConfig, UiLang, CURRENT_HIGHLIGHTS};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_music_note,
-    draw_vec_widgets_grid, is_device_loss_hr, monitor_from_cursor, ActiveModalGuard, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
+    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_music_note, is_device_loss_hr,
+    monitor_from_cursor, ActiveModalGuard, ButtonVariant, ControlState, DesignTokens, FontWeight,
+    GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -276,22 +276,7 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             };
             let icon_cy = ry + row_h * 0.5;
             let icon_c = t.accent;
-            let _ = match item.id {
-                "tray" => glass_gfx::draw_vec_shelf_tray(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "usable_width" => {
-                    glass_gfx::draw_vec_top_bar(surface, icon_cx, icon_cy, 24.0, icon_c)
-                }
-                "lyrics" => draw_vec_music_note(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "island_menu" => {
-                    glass_gfx::draw_vec_island(surface, icon_cx, icon_cy, 24.0, icon_c)
-                }
-                "dock_volume" => {
-                    glass_gfx::draw_vec_speaker(surface, icon_cx, icon_cy, 24.0, icon_c, false)
-                }
-                "arm64" => glass_gfx::draw_vec_gauge(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "since_1_2" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
-                _ => draw_vec_check(surface, icon_cx, icon_cy, 24.0, icon_c),
-            };
+            let _ = draw_highlight_icon(item.id, surface, icon_cx, icon_cy, icon_c);
 
             let tl = if rtl { g_rect.left } else { g_rect.left + 52.0 };
             let tr = if rtl {
@@ -300,8 +285,6 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                 g_rect.right
             };
             let show_beta = item.id == "lyrics";
-            // A quiet credit for the contribution; a name and a heart need no translation.
-            let credit = (item.id == "usable_width").then_some("♥ xCDZ4");
             let beta_txt = st.lang.t("common.beta");
             let beta_w = if show_beta {
                 badge_font
@@ -336,21 +319,6 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                         }),
                     )
                 }
-            } else if let Some(credit) = credit {
-                // The title makes room for the name.
-                let w = surface
-                    .create_font_ex(
-                        t.typography.caption,
-                        FontWeight::Regular,
-                        TextAlign::Leading,
-                        false,
-                    )
-                    .map_or(0.0, |f| surface.measure_text_width(credit, &f).ceil() + 8.0);
-                if rtl {
-                    (tl + w, tr, None)
-                } else {
-                    (tl, tr - w, None)
-                }
             } else {
                 (tl, tr, None)
             };
@@ -374,29 +342,6 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     },
                     &tb,
                 );
-            }
-            if let Some(credit) = credit {
-                let align = if rtl {
-                    TextAlign::Leading
-                } else {
-                    TextAlign::Trailing
-                };
-                if let (Ok(f), Ok(b)) = (
-                    surface.create_font_ex(t.typography.caption, FontWeight::Regular, align, rtl),
-                    surface.get_or_create_brush(t.text_secondary),
-                ) {
-                    surface.draw_text_wrapped_ellipsis(
-                        credit,
-                        &f,
-                        D2D_RECT_F {
-                            left: tl,
-                            top: ry + 8.0,
-                            right: tr,
-                            bottom: ry + 27.0,
-                        },
-                        &b,
-                    );
-                }
             }
             if let Some(br) = beta_r {
                 draw_semantic_badge(surface, br, beta_txt, SemanticBadgeTone::Amber, t);
@@ -910,5 +855,64 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
         }
         glass_gfx::trim_gpu_memory();
         jump
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HighlightIcon {
+    Dock,
+    Bell,
+    Theme,
+    Player,
+    Tray,
+    Music,
+    Island,
+}
+
+fn highlight_icon(id: &str) -> Option<HighlightIcon> {
+    match id {
+        "start_dock" => Some(HighlightIcon::Dock),
+        "win_n" => Some(HighlightIcon::Bell),
+        "wallpaper_accent" => Some(HighlightIcon::Theme),
+        "media_player" => Some(HighlightIcon::Player),
+        "tray" => Some(HighlightIcon::Tray),
+        "lyrics" => Some(HighlightIcon::Music),
+        "island_menu" => Some(HighlightIcon::Island),
+        _ => None,
+    }
+}
+
+fn draw_highlight_icon(
+    id: &str,
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+) -> windows::core::Result<()> {
+    match highlight_icon(id) {
+        Some(HighlightIcon::Dock) => glass_gfx::draw_vec_dock_glyph(surface, cx, cy, 24.0, color),
+        Some(HighlightIcon::Bell) => glass_gfx::draw_vec_bell(surface, cx, cy, 24.0, color),
+        Some(HighlightIcon::Theme) => glass_gfx::draw_vec_theme(surface, cx, cy, 24.0, color),
+        Some(HighlightIcon::Player) => glass_gfx::draw_vec_media_play(surface, cx, cy, 22.0, color),
+        Some(HighlightIcon::Tray) => glass_gfx::draw_vec_shelf_tray(surface, cx, cy, 24.0, color),
+        Some(HighlightIcon::Music) => draw_vec_music_note(surface, cx, cy, 24.0, color),
+        Some(HighlightIcon::Island) => glass_gfx::draw_vec_island(surface, cx, cy, 24.0, color),
+        None => draw_vec_check(surface, cx, cy, 24.0, color),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_highlight_has_a_dedicated_icon() {
+        for item in CURRENT_HIGHLIGHTS {
+            assert!(
+                highlight_icon(item.id).is_some(),
+                "add an icon in whats_new_modal.rs for highlight `{}`",
+                item.id
+            );
+        }
     }
 }

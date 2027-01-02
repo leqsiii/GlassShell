@@ -476,6 +476,8 @@ struct LaunchpadState {
     drag_active: bool,
     drag_moved: bool,
     pointer_moved: bool,
+    /// Where the last frame had a tile out of its resting look.
+    lit_area: Option<D2D_RECT_F>,
     drag_start_x_dip: f32,
     drag_start_y_dip: f32,
     drag_last_x_dip: f32,
@@ -1106,6 +1108,8 @@ impl LaunchpadState {
 
         let motion = self.tokens.motion;
         let mut still = more_icons_pending;
+        // What the springs below move is painted alone; any other change repaints the window.
+        let all_changed = self.content_dirty || uploaded;
         let open_moving = motion.step_presence(&mut self.open_spring, dt);
         if open_moving {
             still = true;
@@ -1113,10 +1117,8 @@ impl LaunchpadState {
         let page_moving = !self.drag_active && motion.step_spring(&mut self.page_spring, dt);
         if page_moving {
             still = true;
-            self.content_dirty = true;
         }
         if self.drag_active && self.drag_moved {
-            self.content_dirty = true;
             still = true;
         }
         let mut hover_moving = false;
@@ -1166,9 +1168,6 @@ impl LaunchpadState {
                 still = true;
             }
         }
-        if hover_moving {
-            self.content_dirty = true;
-        }
 
         if self.closing && self.open_spring.value <= 0.02 {
             self.closed = true;
@@ -1181,13 +1180,16 @@ impl LaunchpadState {
             && motion.enabled;
         if loading_empty {
             still = true;
-            self.content_dirty = true;
         }
 
-        if self.content_dirty || uploaded {
+        if all_changed || loading_empty {
             self.render();
-            self.content_dirty = false;
+        } else if page_moving || (self.drag_active && self.drag_moved) {
+            self.render_changed(Some(self.pages_area()));
+        } else if hover_moving || self.lit_area() != self.lit_area {
+            self.render_changed(None);
         }
+        self.content_dirty = false;
         self.apply_compositor_transforms();
         self.animating = still;
     }
@@ -1239,7 +1241,58 @@ impl LaunchpadState {
         );
     }
 
+    /// The pages with the dots under them; they slide over the whole width.
+    fn pages_area(&self) -> D2D_RECT_F {
+        let (_, gt, _, _) = self.grid_metrics();
+        D2D_RECT_F {
+            left: 0.0,
+            top: gt - 8.0,
+            right: self.w_dip,
+            bottom: self.dots_y() + 14.0,
+        }
+    }
+
+    /// The tiles that are not at rest and the plate behind them.
+    fn lit_area(&self) -> Option<D2D_RECT_F> {
+        let (_, _, cw, ch) = self.grid_metrics();
+        let half = (cw * 0.5).max(58.0);
+        let tiles = self
+            .hover_springs
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.value != 1.0)
+            .map(|(slot, _)| self.slot_origin(slot));
+        let plate = (self.plate_alpha.value > 0.0).then(|| self.plate.each_ref().map(|s| s.value));
+        tiles
+            .chain(plate)
+            .map(|[cx, top]| D2D_RECT_F {
+                left: cx - half,
+                top: top - 8.0,
+                right: cx + half,
+                bottom: top + ch.max(116.0),
+            })
+            .reduce(union_rect)
+    }
+
     fn render(&mut self) {
+        self.lit_area = self.lit_area();
+        let frame = self.surface.begin_frame_guard_no_clear();
+        self.paint(frame, None);
+    }
+
+    /// Paints when only `area` changed, or only the tiles under the pointer with `None`. On a wide
+    /// screen a full repaint for one tile is more than a laptop GPU on battery can do.
+    fn render_changed(&mut self, area: Option<D2D_RECT_F>) {
+        let lit = self.lit_area();
+        let before = std::mem::replace(&mut self.lit_area, lit);
+        let Some(changed) = [area, before, lit].into_iter().flatten().reduce(union_rect) else {
+            return;
+        };
+        let (frame, clip) = self.surface.begin_frame_guard_changed(changed);
+        self.paint(frame, Some(clip));
+    }
+
+    fn paint(&mut self, frame: glass_gfx::FrameGuard, clip: Option<D2D_RECT_F>) {
         let ctx = &self.surface.d2d_ctx;
         let (gl, gt, cw, ch) = self.grid_metrics();
         let pages = self.page_count();
@@ -1258,8 +1311,11 @@ impl LaunchpadState {
                 .is_some_and(|b| b.is_blur_enabled()))
             && !matches!(self.backdrop_tier, OsBackdropTier::BasicFallback)
             && tokens.effects.blur_enabled;
-        let frame = self.surface.begin_frame_guard_no_clear();
         unsafe {
+            let clipped = std::cell::Cell::new(clip.is_some());
+            if let Some(clip) = clip {
+                ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
             // Pure live-glass translucent frost (Dark 0.34–0.46, Light 0.56–0.68) with ZERO muddy washes.
             let base_alpha = compute_launchpad_frost_alpha(
                 tokens.dark,
@@ -1625,6 +1681,10 @@ impl LaunchpadState {
                 let text_brush: ID2D1Brush = text_b.cast().ok()?;
                 let label_shadow_brush: ID2D1Brush = label_shadow_b.cast().ok()?;
 
+                // The motion blur of a page cannot be drawn inside a clip.
+                if page_moving && clipped.replace(false) {
+                    ctx.PopAxisAlignedClip();
+                }
                 let page_blur = self
                     .surface
                     .push_motion_blur(-self.page_spring.velocity * page_stride_x, 0.0);
@@ -1938,6 +1998,9 @@ impl LaunchpadState {
                 Some(())
             })();
             let _ = draw_ok;
+            if clipped.get() {
+                ctx.PopAxisAlignedClip();
+            }
         }
         if let Err(e) = frame.finish_immediate(&self.surface) {
             if matches!(
@@ -1970,6 +2033,15 @@ enum KeyStep {
     NextPage,
     PrevPage,
     Stay,
+}
+
+fn union_rect(a: D2D_RECT_F, b: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
 }
 
 fn key_step(from: Option<usize>, dx: i32, dy: i32, len: usize) -> KeyStep {
@@ -2520,11 +2592,12 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             || next_sh != st.search_hovered
                             || next_ch != st.clear_hovered
                         {
+                            st.content_dirty |=
+                                next_sh != st.search_hovered || next_ch != st.clear_hovered;
                             st.hovered = next;
                             st.key_slot = None;
                             st.search_hovered = next_sh;
                             st.clear_hovered = next_ch;
-                            st.content_dirty = true;
                             st.mark_animating();
                         }
                     }
@@ -2542,11 +2615,11 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             || st.search_hovered
                             || st.clear_hovered
                         {
+                            st.content_dirty |= st.search_hovered || st.clear_hovered;
                             st.hovered = None;
                             st.pressed_slot = None;
                             st.search_hovered = false;
                             st.clear_hovered = false;
-                            st.content_dirty = true;
                             st.mark_animating();
                         }
                     }
@@ -3180,6 +3253,7 @@ pub fn show_launchpad_themed(
             drag_active: false,
             drag_moved: false,
             pointer_moved: false,
+            lit_area: None,
             drag_start_x_dip: 0.0,
             drag_start_y_dip: 0.0,
             drag_last_x_dip: 0.0,

@@ -22,8 +22,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_P, VK_RBUTTON, VK_RWIN,
-    VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
+    VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_N, VK_P, VK_RBUTTON,
+    VK_RWIN, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
@@ -48,11 +48,40 @@ const WIN_TRIGGER_DEBOUNCE_MS: u32 = 140;
 
 /// Posted to the target HWND when a physical `Win+P` was taken over from Windows.
 pub const WM_APP_WIN_P: u32 = WM_APP + 256;
+/// The same for `Win+N`.
+pub const WM_APP_WIN_N: u32 = WM_APP + 258;
 
 static WIN_MENU_ENABLED: AtomicBool = AtomicBool::new(false);
-static WIN_P_ENABLED: AtomicBool = AtomicBool::new(false);
-/// Set between a swallowed `P` press and its release.
-static WIN_P_HELD: AtomicBool = AtomicBool::new(false);
+
+/// A `Win` chord taken over from Windows.
+struct Takeover {
+    key: VIRTUAL_KEY,
+    msg: u32,
+    enabled: AtomicBool,
+    /// Whether we can answer at this moment. Called in the hook: must not wait.
+    ready: fn() -> bool,
+    /// Set between a swallowed press and its release.
+    held: AtomicBool,
+}
+
+impl Takeover {
+    const fn new(key: VIRTUAL_KEY, msg: u32, ready: fn() -> bool) -> Self {
+        Self {
+            key,
+            msg,
+            ready,
+            enabled: AtomicBool::new(false),
+            held: AtomicBool::new(false),
+        }
+    }
+}
+
+static WIN_P: Takeover = Takeover::new(VK_P, WM_APP_WIN_P, || true);
+static WIN_N: Takeover = Takeover::new(
+    VK_N,
+    WM_APP_WIN_N,
+    glass_win_shell::notification_bridge_works,
+);
 static WIN_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static WIN_FULLSCREEN_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 static WIN_SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
@@ -166,7 +195,8 @@ pub fn eval_win_key_event(state: &mut WinKeyState, ev: WinKeyEventInput) -> WinK
 
 fn reset_tap_state() {
     // A release lost on the secure desktop must not swallow the next `P`.
-    WIN_P_HELD.store(false, Ordering::Release);
+    WIN_P.held.store(false, Ordering::Release);
+    WIN_N.held.store(false, Ordering::Release);
     WIN_ARMED_VK.store(0, Ordering::Release);
     WIN_CANCELLED.store(false, Ordering::Release);
     WIN_DOWN_TICK_MS.store(0, Ordering::Release);
@@ -304,19 +334,20 @@ pub(crate) unsafe fn is_foreground_elevated_other_process(fg: HWND) -> bool {
     elev.TokenIsElevated != 0
 }
 
-/// Takes `Win+P` (no other modifiers) over from Windows. `true` means "swallow this event":
+/// Takes `chord` (no other modifiers) over from Windows. `true` means "swallow this event":
 /// the press, its auto-repeats and the release.
-unsafe fn take_win_p(kb: &KBDLLHOOKSTRUCT, is_down: bool) -> bool {
-    if kb.vkCode != VK_P.0 as u32 || (kb.flags.0 & LLKHF_INJECTED.0) != 0 {
+unsafe fn take_chord(chord: &Takeover, kb: &KBDLLHOOKSTRUCT, is_down: bool) -> bool {
+    if kb.vkCode != chord.key.0 as u32 || (kb.flags.0 & LLKHF_INJECTED.0) != 0 {
         return false;
     }
     if !is_down {
-        return WIN_P_HELD.swap(false, Ordering::AcqRel);
+        return chord.held.swap(false, Ordering::AcqRel);
     }
-    if WIN_P_HELD.load(Ordering::Acquire) {
+    if chord.held.load(Ordering::Acquire) {
         return true;
     }
-    if !WIN_P_ENABLED.load(Ordering::Acquire)
+    if !chord.enabled.load(Ordering::Acquire)
+        || !(chord.ready)()
         || !(vk_down(VK_LWIN) || vk_down(VK_RWIN))
         || vk_down(VK_CONTROL)
         || vk_down(VK_MENU)
@@ -328,12 +359,11 @@ unsafe fn take_win_p(kb: &KBDLLHOOKSTRUCT, is_down: bool) -> bool {
         return false;
     }
     let target = HWND(WIN_TARGET_HWND.load(Ordering::Acquire) as *mut _);
-    if !IsWindow(target).as_bool()
-        || PostMessageW(target, WM_APP_WIN_P, WPARAM(0), LPARAM(0)).is_err()
+    if !IsWindow(target).as_bool() || PostMessageW(target, chord.msg, WPARAM(0), LPARAM(0)).is_err()
     {
         return false;
     }
-    WIN_P_HELD.store(true, Ordering::Release);
+    chord.held.store(true, Ordering::Release);
     // Without another key in between, releasing `Win` would open Start.
     send_win_menu_mask();
     true
@@ -374,7 +404,7 @@ unsafe extern "system" fn win_key_ll_proc(code: i32, wparam: WPARAM, lparam: LPA
         WIN_CANCELLED.store(state.cancelled, Ordering::Release);
         WIN_DOWN_TICK_MS.store(state.down_tick_ms, Ordering::Release);
 
-        swallow = take_win_p(kb, is_down);
+        swallow = take_chord(&WIN_P, kb, is_down) || take_chord(&WIN_N, kb, is_down);
 
         if action == WinKeyAction::TriggerMenu && WIN_MENU_ENABLED.load(Ordering::Acquire) {
             let prev_valid = WIN_LAST_TRIGGER_VALID.load(Ordering::Acquire);
@@ -419,13 +449,21 @@ pub fn set_win_key_menu_enabled(enabled: bool, target_hwnd: isize) {
 
 /// Takes `Win+P` over from Windows, or gives it back.
 pub fn set_win_p_enabled(enabled: bool, target_hwnd: isize) {
-    WIN_P_ENABLED.store(enabled, Ordering::Release);
+    WIN_P.enabled.store(enabled, Ordering::Release);
     sync_win_key_hook(target_hwnd);
 }
 
-/// The hook exists only while one of its two features is on.
+/// Takes `Win+N` over from Windows, or gives it back.
+pub fn set_win_n_enabled(enabled: bool, target_hwnd: isize) {
+    WIN_N.enabled.store(enabled, Ordering::Release);
+    sync_win_key_hook(target_hwnd);
+}
+
+/// The hook exists only while one of its features is on.
 fn sync_win_key_hook(target_hwnd: isize) {
-    let wanted = WIN_MENU_ENABLED.load(Ordering::Acquire) || WIN_P_ENABLED.load(Ordering::Acquire);
+    let wanted = WIN_MENU_ENABLED.load(Ordering::Acquire)
+        || WIN_P.enabled.load(Ordering::Acquire)
+        || WIN_N.enabled.load(Ordering::Acquire);
     if !wanted || target_hwnd == 0 {
         destroy_win_key_hook();
         return;

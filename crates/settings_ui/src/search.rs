@@ -914,7 +914,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "wp.auto_accent",
-        tab: SettingsTab::Wallpaper,
+        tab: SettingsTab::Appearance,
         title_key: "wp.auto_accent",
         fallback_title: None,
         desc_key: "wp.auto_accent_desc",

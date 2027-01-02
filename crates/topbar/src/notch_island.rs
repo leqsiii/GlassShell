@@ -74,10 +74,8 @@ use palette::readable_notch_accent_on;
 pub(crate) use palette::{compute_adaptive_notch_palette, NotchPalette};
 pub(crate) use parts::{
     clear_stroke_cache, draw_dashed_drop_zone, draw_flat_transfer_strip, draw_mini_transfer_bar,
-    draw_quick_action_glyph, draw_shelf_file_badge, draw_transfer_card, source_badge,
+    draw_quick_action_glyph, draw_shelf_file_badge, draw_transfer_card,
 };
-#[cfg(test)]
-use parts::{source_badge_label, source_badge_rect};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -1061,8 +1059,14 @@ impl NotchIsland {
             blur.set_visible(false);
             return;
         }
-        blur.set_opacity(ca);
-        blur.update_pill(lx as f32, ty as f32, w_px as f32, h_px as f32, r_px as f32);
+        blur.update_pill_opacity(
+            lx as f32,
+            ty as f32,
+            w_px as f32,
+            h_px as f32,
+            r_px as f32,
+            ca,
+        );
     }
 
     /// Updates OS click-through `HRGN` so browser/IDE tabs left & right of the notch stay
@@ -1789,16 +1793,37 @@ pub(crate) fn compute_island_shell_and_inner_radii(
     (outer, inner)
 }
 
+/// The album, unless it only repeats the title, as that of a single does.
+pub(crate) fn distinct_album(m: &MediaTrackInfo) -> Option<&str> {
+    // Without what follows the name: "(feat. …)", "[Remix]", "- Single".
+    let name = |s: &str| {
+        let end = [" (", " [", " - "]
+            .iter()
+            .filter_map(|mark| s.find(mark))
+            .min();
+        s[..end.unwrap_or(s.len())].trim().to_lowercase()
+    };
+    let album = m.album.trim();
+    (!album.is_empty() && name(album) != name(m.title.trim())).then_some(album)
+}
+
+/// The artist, and with `several` players the one the track comes from.
+pub(crate) fn media_second_line(m: &MediaTrackInfo, several: bool) -> String {
+    let artist = media_artist_display(m);
+    let app = m.pretty_source_app();
+    if several && artist != app {
+        format!("{artist} · {app}")
+    } else {
+        artist
+    }
+}
+
 pub(crate) fn media_artist_display(m: &MediaTrackInfo) -> String {
     let artist = m.artist.trim();
     if !artist.is_empty() {
         return artist.to_string();
     }
-    let album = m.album.trim();
-    if !album.is_empty() {
-        return album.to_string();
-    }
-    m.pretty_source_app()
+    distinct_album(m).map_or_else(|| m.pretty_source_app(), str::to_string)
 }
 
 #[cfg(test)]
@@ -1806,26 +1831,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_source_badge_stays_in_its_row() {
-        for rtl in [false, true] {
-            for (text_w, room, want) in [
-                (Some(100.0), 300.0, 116.0),
-                (Some(10.0), 300.0, 52.0),
-                (Some(500.0), 120.0, 120.0),
-                (None, 300.0, 68.0),
-                (Some(100.0), 10.0, 0.0),
-            ] {
-                let r = source_badge_rect(text_w, 40.0, 40.0 + room, 8.0, rtl);
-                assert_eq!(r.right - r.left, want);
-                let edge = if rtl { r.right - room } else { r.left };
-                assert_eq!(edge, 40.0, "starts at its side of the row");
-                assert_eq!((r.top, r.bottom), (9.0, 26.0));
-            }
+    fn an_album_that_repeats_the_title_is_left_out() {
+        for (title, album, want) in [
+            ("Night", "Night", None),
+            ("Night", "night - Single", None),
+            ("Night (feat. Someone)", "Night", None),
+            ("Night", "  ", None),
+            ("Night", "Night Songs", Some("Night Songs")),
+        ] {
+            let m = MediaTrackInfo {
+                title: title.into(),
+                album: album.into(),
+                ..Default::default()
+            };
+            assert_eq!(distinct_album(&m), want);
         }
-        assert_ne!(
-            source_badge_label("Player", true),
-            source_badge_label("Player", false)
-        );
+    }
+
+    #[test]
+    fn the_second_line_names_the_player_only_among_several() {
+        let mut m = MediaTrackInfo {
+            source_app: "Spotify.exe".into(),
+            artist: "Aaliyah".into(),
+            ..Default::default()
+        };
+        assert_eq!(media_second_line(&m, false), "Aaliyah");
+        assert_eq!(media_second_line(&m, true), "Aaliyah · Spotify");
+        m.artist.clear();
+        assert_eq!(media_second_line(&m, true), "Spotify", "named once");
     }
 
     #[test]

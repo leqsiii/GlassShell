@@ -856,7 +856,7 @@ pub(super) fn render_wallpaper(
 
     // 6. Lightweight Pre-Rendered Effects & Accent Matching
     section_heading(p, y, p.lang.t("wp.sec_effects"));
-    let gfx_h = sh * 2.0 + th + info_row_h(p.tokens);
+    let gfx_h = sh * 2.0 + info_row_h(p.tokens);
     let mut gg = InsetGroup::begin(p, *y, gfx_h);
     group_slider_row(
         &mut gg,
@@ -881,17 +881,6 @@ pub(super) fn render_wallpaper(
         cfg,
         bat,
         sliders,
-    );
-    group_toggle_row(
-        &mut gg,
-        p,
-        y,
-        "wp.auto_accent",
-        p.lang.t("wp.auto_accent"),
-        p.lang.t("wp.auto_accent_desc"),
-        wp.auto_accent_from_wallpaper,
-        ControlAction::ToggleWallpaperAutoAccent,
-        controls,
     );
     {
         let h = info_row_h(p.tokens);

@@ -25,13 +25,13 @@ if (typeof document !== 'undefined') (() => {
       ${line(16, 103, 332)}${text(16, 117.5, 'num now', '')}${right(16, 117.5, 'num left', '')}${ic('prev', 132, 149, 1)}${playKey(182, 149)}${ic('next', 232, 149, 1)}</div>
     <div class="t-card t-island" role="group" aria-label="Glass Island">${rim}<div class="t-tabs" ${at(15, 29.5, 296, 28)}></div><div class="t-tab" ${at(17, 29.5, 76, 24)}></div>
       ${ic('home', 35, 29.5)}${text(48, 29.5, 'tab', 'Home')}${ic('shelf', 120, 29.5)}${ic('ears', 174, 29.5)}${ic('bell', 228, 29.5)}${ic('sound', 282, 29.5)}${ic('timer', 337, 29.5)}${ic('mic', 373, 29.5)}
-      ${art(15, 83.5, 56)}${text(85, 65, 't-src', 'Microsoft Edge ‹ ›')}${text(85, 86, 'big', 'Flow State')}${text(85, 104, 'mid faint', 'Punch Deck')}${wave(15, 129.5, 372, 32, 28)}
+      ${art(15, 83.5, 56)}${text(85, 74.5, 'big', 'Flow State')}${text(85, 93.5, 'mid faint', 'Punch Deck · Microsoft Edge')}${ic('swap', 373, 83.5, 1)}${wave(15, 129.5, 372, 32, 28)}
       ${text(15, 156, 'num now', '')}${line(55, 156, 292)}${right(15, 156, 'num all', '')}${ic('shuffle', 103, 188.5, 1)}${ic('prev', 151, 188.5, 1)}${playKey(183, 188.5, 36)}${ic('next', 251, 188.5, 1)}${ic('repeat', 299, 188.5, 1)}${cut(15, 214.5, 372)}
       ${[['search', 'Search', 58], ['cc', 'Control Center', 153], ['grid', 'Widgets', 248], ['gear', 'Settings', 343]].map(([n, t, x]) => ic(n, x, 240) + text(x, 258.5, 'mid c', t)).join('')}</div>
     <div class="t-card t-player" role="group" aria-label="Media player">${rim}<div class="t-tabs" ${at(11.5, 22, 320, 24)}></div><div class="t-tab on" ${at(14, 22, 156, 19)}></div>${text(92, 22, 'tab c', '● Microsoft Edge')}${text(250, 22, 'tab c', 'Spotify')}
-      ${art(15.5, 78, 56)}${text(85.5, 59.5, 't-src', 'Microsoft Edge ↗')}${text(85.5, 79.5, 'big less', 'Flow State')}${text(85.5, 98.5, 'mid', 'Punch Deck')}${wave(15.5, 133, 312, 34, 28)}
+      ${art(15.5, 78, 56)}${text(85.5, 69, 'big less', 'Flow State')}${text(85.5, 88, 'mid', 'Punch Deck')}${wave(15.5, 133, 312, 34, 28)}
       ${text(15.5, 162.5, 'num now', '')}${line(55.5, 162.5, 232)}${right(15.5, 162.5, 'num all', '')}${ic('prev', 121.5, 194, 1)}${playKey(155.5, 194, 32)}${ic('next', 221.5, 194, 1)}${cut(15.5, 218.5, 312)}
-      ${text(15.5, 231, 'mid', 'Microsoft Edge • Stream')}${ic('sound', 27.5, 252)}<input type="range" min="0" max="100" value="40" aria-label="Song volume" ${at(47.5, 252, 244, 28)}>${right(15.5, 252, 'num vol', '')}</div>`;
+      ${ic('sound', 23, 238.5)}<input type="range" min="0" max="100" value="40" aria-label="Song volume" ${at(40, 238.5, 248, 28)}>${right(16, 238.5, 'num vol', '')}</div>`;
   const all = s => [...stage.querySelectorAll(s)], waves = all('canvas').map(c => ({ c, g: c.getContext('2d'), n: +c.dataset.n }));
   const buttons = all('[data-play]'), fills = all('.t-line u'), now = all('.now'), left = all('.left'), state = stage.querySelector('.t-state'), volume = stage.querySelector('input'), volText = stage.querySelector('.vol');
   const loud = () => volume.value / 100 * .7, put = (els, s) => els.forEach(e => { if (e.textContent !== s) e.textContent = s; });

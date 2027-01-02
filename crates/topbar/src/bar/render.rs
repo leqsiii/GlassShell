@@ -3262,7 +3262,9 @@ impl TopBarState {
             }
         }
         self.draw_eq_slots(&audio_viz_frame());
-        self.present(frame);
+        if !self.present(frame) {
+            return;
+        }
         // Sync expanded notch backdrop strictly AFTER D2D Present() so blur never precedes text.
         if self.notch_mode_active()
             && self.effective_blur_enabled()

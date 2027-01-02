@@ -259,6 +259,28 @@ pub(super) unsafe fn start_wnd_proc_inner(
         }
         WM_MOUSEMOVE => {
             let (x_px, y_px) = point_of(lparam);
+            let out = with_state(|st| {
+                let (x, y) = (x_px as f32 * 96.0 / st.dpi, y_px as f32 * 96.0 / st.dpi);
+                let out = st.take_drag_out(x, y);
+                if out.is_some() {
+                    // Now: the frame loop stands still during the drag.
+                    st.render();
+                }
+                out
+            })
+            .flatten();
+            if let Some(path) = out {
+                // Outside the borrow: the drag runs its own message loop.
+                let _ = ReleaseCapture();
+                if let Err(e) = glass_gfx::run_os_modal(|| start_app_drag(hwnd, &path)) {
+                    log_msg(
+                        LogLevel::Warn,
+                        "start",
+                        &format!("An app was not dragged out: {e}"),
+                    );
+                }
+                return LRESULT(0);
+            }
             with_state(|st| {
                 if !st.tracking_mouse {
                     let mut tme = TRACKMOUSEEVENT {
@@ -485,12 +507,27 @@ pub(super) unsafe fn start_wnd_proc_inner(
                         }
                     }
                 }
+                if let (None, Some(Target::Entry(i))) = (&st.drag, target) {
+                    if let Some((_, Entry::App(a))) = st.entries.get(i) {
+                        st.drag_out = Some((a.launch_path.clone(), x, y));
+                    }
+                }
                 st.refresh();
             });
         }
         WM_LBUTTONUP => {
             let (x_px, y_px) = point_of(lparam);
             let power = with_state(|st| {
+                let moved = st.drag_out.take().is_some_and(|(_, x0, y0)| {
+                    let (x, y) = (x_px as f32 * 96.0 / st.dpi, y_px as f32 * 96.0 / st.dpi);
+                    (x - x0).hypot(y - y0) >= DRAG_THRESHOLD
+                });
+                if moved {
+                    // A flick too short for a drag is not a click on what lies under it now.
+                    st.press.set_target(1.0);
+                    st.refresh();
+                    return false;
+                }
                 if st.resize_drag.is_some() {
                     st.finish_resize();
                     st.refresh();

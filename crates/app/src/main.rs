@@ -68,15 +68,16 @@ use glass_powertools::{
     set_layout_indicator_fullscreen_hidden, set_notification_banner_callbacks,
     set_notification_banner_click_info_callback, set_notification_banner_fullscreen_hidden,
     set_notification_routing_config, set_overlay_wake_hwnd, set_win_key_fullscreen_suppressed,
-    set_win_key_menu_enabled, set_win_key_session_locked, set_win_p_enabled, show_alt_tab_switcher,
-    show_notification_banner_ex, show_spaces_grid_editor, show_update_offer_toast_themed,
-    show_update_toast_themed, shutdown_input_hooks, spaces_snap_on_drag_end,
-    spaces_snap_on_drag_start, step_overlays_frame, sync_spaces_snap_config,
-    update_notification_banner_style, BannerPayload, IslandBluetoothCard, IslandPowerCard,
-    IslandTransferSnapshot, LayoutIndicatorConfig, PowerToolsManager, SemanticBadgeTone,
-    SpacesEditorOutcome, StatusEventKind, StatusNoticePayload, WM_APP_ALT_TAB_OPEN,
-    WM_APP_ISLAND_EVENT, WM_APP_LAYOUT_OBSTACLES, WM_APP_POWERTOOL_HOTKEY, WM_APP_QUICK_LOOK_READY,
-    WM_APP_QUICK_LOOK_SPACE, WM_APP_WIN_KEY_MENU, WM_APP_WIN_P,
+    set_win_key_menu_enabled, set_win_key_session_locked, set_win_n_enabled, set_win_p_enabled,
+    show_alt_tab_switcher, show_notification_banner_ex, show_spaces_grid_editor,
+    show_update_offer_toast_themed, show_update_toast_themed, shutdown_input_hooks,
+    spaces_snap_on_drag_end, spaces_snap_on_drag_start, step_overlays_frame,
+    sync_spaces_snap_config, update_notification_banner_style, BannerPayload, IslandBluetoothCard,
+    IslandPowerCard, IslandTransferSnapshot, LayoutIndicatorConfig, PowerToolsManager,
+    SemanticBadgeTone, SpacesEditorOutcome, StatusEventKind, StatusNoticePayload,
+    WM_APP_ALT_TAB_OPEN, WM_APP_ISLAND_EVENT, WM_APP_LAYOUT_OBSTACLES, WM_APP_POWERTOOL_HOTKEY,
+    WM_APP_QUICK_LOOK_READY, WM_APP_QUICK_LOOK_SPACE, WM_APP_WIN_KEY_MENU, WM_APP_WIN_N,
+    WM_APP_WIN_P,
 };
 use glass_settings_ui::{
     set_auto_start_update_download, set_cached_update_check, set_test_notification_handler,
@@ -84,7 +85,7 @@ use glass_settings_ui::{
 };
 use glass_spotlight::{
     close_spotlight_if_open, close_start_if_open, is_spotlight_open, show_spotlight_themed,
-    show_start, start_menu_monitor_rect, SpotlightOutcome, StartOutcome,
+    show_start, start_menu_monitor_rect, DockPins, SpotlightOutcome, StartOutcome,
 };
 use glass_topbar::{
     apply_standalone_island_config_global, is_logo_menu_open,
@@ -110,8 +111,8 @@ use glass_win_shell::{
     is_high_contrast_enabled, is_monitor_fullscreen, is_monitor_in_fullscreen_game,
     is_os_reduced_motion_enabled, is_proximity_model, is_real_explorer_taskbar_hwnd,
     is_taskbar_hidden, is_windows_dark_theme_enabled, is_windows_transparency_enabled,
-    launch_staged_updater, list_bluetooth_devices, on_worn_change, open_notification_target,
-    open_url_in_browser, open_windows_notification_center, parse_acdc_power_source_broadcast,
+    launch_staged_updater, list_bluetooth_devices, on_worn_change, open_notification_panel,
+    open_notification_target, open_url_in_browser, parse_acdc_power_source_broadcast,
     parse_display_state_broadcast, parse_energy_saver_broadcast,
     parse_monitor_brightness_broadcast, parse_wts_session_change, pick_export_zip_path,
     pick_import_backup_path, pods_worn, press_volume_key, prewarm_installed_apps_async,
@@ -259,6 +260,7 @@ const _: () = {
         WM_APP_NETWORK_STATUS_CHANGED,
         WM_APP_SYSTEM_TOGGLES,
         WM_APP_WIN_P,
+        WM_APP_WIN_N,
         WM_APP_WALLPAPER_APPLIED,
         WM_APP_HARDWARE_VOLUME,
         WM_APP_BACKDROP_SETTLED,
@@ -437,6 +439,7 @@ fn message_may_open_ui(msg: u32) -> bool {
     ) || msg == WM_APP_ALT_TAB_OPEN
         || msg == WM_APP_WIN_KEY_MENU
         || msg == WM_APP_WIN_P
+        || msg == WM_APP_WIN_N
 }
 
 /// "Feature: On / Off" status pill for a system switch. `name` is a localization key, or a brand
@@ -641,6 +644,21 @@ fn open_settings_ipc_msg() -> u32 {
         WM_OPEN_SETTINGS_IPC.store(msg, Ordering::Relaxed);
     }
     msg
+}
+
+/// The calendar flyout lists the notifications. Not without a working bridge, which fills the list, and
+/// not behind Settings or another lasting window, where the command would wait.
+fn open_own_notification_panel() -> bool {
+    if !NOTIF_BRIDGE_ACTIVE.load(Ordering::Acquire)
+        || !glass_win_shell::notification_bridge_works()
+        || IN_SETTINGS_MODAL.load(Ordering::Acquire)
+        || glass_gfx::persistent_modal_open()
+    {
+        return false;
+    }
+    push_cmd(ShellCommand::OpenCalendarFlyout);
+    wake_main_loop();
+    true
 }
 
 fn wake_main_loop() {
@@ -1620,6 +1638,8 @@ fn main() {
             None
         };
     NOTIF_BRIDGE_ACTIVE.store(notif_bridge.is_some(), Ordering::Release);
+    set_win_n_enabled(notif_bridge.is_some(), session_hwnd.0 as isize);
+    glass_win_shell::set_notification_panel(open_own_notification_panel);
     let open_notif_by_id = |id: u32| {
         if let Some(n) = glass_win_shell::latest_notifications_snapshot()
             .into_iter()
@@ -1631,9 +1651,10 @@ fn main() {
                 &n.title,
                 &n.body,
                 n.launch_arg.as_deref(),
+                open_notification_panel,
             );
         } else {
-            open_windows_notification_center();
+            open_notification_panel();
         }
     };
     set_notification_banner_click_info_callback(Box::new(|info| {
@@ -1643,6 +1664,7 @@ fn main() {
             &info.title,
             &info.body,
             info.launch_arg.as_deref(),
+            open_notification_panel,
         );
     }));
     set_notification_banner_callbacks(
@@ -1715,9 +1737,10 @@ fn main() {
                     &n.title,
                     &n.body,
                     n.launch_arg.as_deref(),
+                    open_notification_panel,
                 );
             } else {
-                open_windows_notification_center();
+                open_notification_panel();
             }
         })));
         // The shell is up, so an update that waited for its first start has worked.
@@ -2653,6 +2676,10 @@ fn main() {
                                 &config.own_start_pins(),
                                 &config.start_menu,
                                 glass_topbar::show_power_menu,
+                                DockPins {
+                                    is_pinned: glass_dock::window::is_pinned_to_dock,
+                                    toggle: glass_dock::window::toggle_dock_pin,
+                                },
                                 // Only the screen with the Dock has to leave room for it.
                                 if glass_dock::window::dock_monitor_rect(&config.dock)
                                     == start_menu_monitor_rect(&config.start_menu)

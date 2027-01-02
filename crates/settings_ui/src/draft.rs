@@ -1698,7 +1698,7 @@ impl SettingsDraftManager {
             old_c.wallpaper.blur_pct != new_c.wallpaper.blur_pct,
         );
         push_bool!(
-            SettingsTab::Wallpaper,
+            SettingsTab::Appearance,
             "wp.auto_accent",
             "wp.auto_accent",
             old_c.wallpaper.auto_accent_from_wallpaper,

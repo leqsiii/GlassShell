@@ -526,7 +526,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 }
             });
             if let Some(paths) = notch_drag_paths {
-                let _ = start_native_file_drag(&paths);
+                let _ = glass_gfx::run_os_modal(|| start_native_file_drag(&paths));
                 return LRESULT(0);
             }
             TOPBAR.with(|c| {
@@ -664,14 +664,8 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut need_capture = false;
             let mut handled_edit = false;
-            let mut pending_notch_act: Option<(
-                NotchActionResult,
-                i32,
-                i32,
-                UiLang,
-                ThemeConfig,
-                glass_core::ControlCenterConfig,
-            )> = None;
+            let mut pending_notch_act: Option<(NotchActionResult, i32, i32, UiLang, ThemeConfig)> =
+                None;
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -726,7 +720,6 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                                 ar,
                                                 st.lang,
                                                 st.effective_theme(),
-                                                st.config.control_center.clone(),
                                             ));
                                         }
                                     }
@@ -839,7 +832,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                     }
                 }
             });
-            if let Some((act, ay, ar, lang, theme, cc_cfg)) = pending_notch_act {
+            if let Some((act, ay, ar, lang, theme)) = pending_notch_act {
                 let _popup_bounds_guard = active_bar_popup_bounds();
                 match act {
                     NotchActionResult::ToggleMicMute => {
@@ -862,7 +855,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                             .map(glass_powertools::fire_glass_island_notification_click)
                             .unwrap_or(false);
                         if !handled {
-                            glass_win_shell::open_windows_notification_center();
+                            glass_win_shell::open_notification_panel();
                         }
                         TOPBAR.with(|c| {
                             if let Ok(mut g) = c.try_borrow_mut() {
@@ -912,8 +905,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 let _ = dismiss_active_modal();
                 match act {
                     NotchActionResult::OpenControlCenter => {
-                        let _ =
-                            show_control_center_with_config(ar, ay, 0, lang, &theme, &cc_cfg, None);
+                        run_control_center(ar, ay, ar, false, lang, &theme);
                     }
                     NotchActionResult::OpenSpotlight => {
                         TOPBAR.with(|c| {

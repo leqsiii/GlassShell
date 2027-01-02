@@ -4,10 +4,33 @@ All notable changes to GlassShell are documented in this file.
 
 ## [Unreleased]
 
-## [1.2.2] - 2026-12-31
+## [1.2.3] - 2027-01-02
+
+Version 1.2.2 was skipped as an internal test build; all of its fixes are included here.
+
+### Added
+- **Start: apps go to the Dock.** Drag an app out of Start, from the pinned apps, "All apps" or the results, onto the Dock or the desktop. The menu of an app also has "Pin to Dock".
+- **Win+N** opens the notifications of GlassShell while it shows notifications itself. In fullscreen apps, and when GlassShell leaves notifications to Windows, the key stays with Windows.
+- **Accent color from the wallpaper** is now a switch in Settings → Appearance, next to the accent colors. Choosing a color by hand turns it off.
+
+### Changed
+- **Player window:** the title and the artist stand next to the cover without the pill of the app above them, and the volume row sits on one line without the app name above it. A click on the cover or the title opens its window, and the whole area lights up under the pointer.
+- **Player in the Glass Island:** the title and the artist stand in the middle of the cover, without the pill of the app above them. With several players, the artist's line also names the app, and a button next to the lyrics switches to the next one.
+- **Player window, new track:** it slides in and its cover fades over the old one, as in the Top Bar and the Glass Island. Switching between the players does the same.
+- **Launchpad does less work:** pointing at an app repaints only its tile, and turning a page only the pages. Before, every frame repainted the whole screen.
+- **On battery** the motion blur of the pointer and of the Launchpad pages rests.
 
 ### Fixed
-- **Dock that follows the pointer to another screen:** it no longer freezes the shell or makes windows flicker. A pinned Dock took its reserved space along, so every move resized the maximized windows of both screens and waited for Explorer. With several screens it now reserves no space: a window can cover it, and the bottom edge brings it back. A Dock that stays on one screen works as before.
+- **Dock that follows the pointer to another screen:** it no longer freezes the shell or makes windows flicker. A pinned Dock took its reserved space along, so every move resized the maximized windows of both screens and waited for Explorer. With several screens it now reserves no space. It hides only if the settings say so: "Always show" keeps it on the screen. A Dock that stays on one screen works as before.
+- **Top Bar on a second screen:** its space stays reserved. Before, Windows could miss the reservation of that bar and gave its space back whenever something changed, so windows and desktop icons slid under the bar for seconds.
+- **Glass Island:** its shape, content and glass appear together at the start and after a fullscreen app. Before, the glass could come first.
+- **Cover in the player window:** it stays when the window is opened again during the same track. Before, a note took its place.
+- **Singles:** the name of the track is no longer repeated after the artist as the name of the album.
+- **Notifications** opened from the Glass Island, a widget or a notification banner open in the panel of GlassShell. Before, the panel of Windows opened.
+- **Control Center opened from the Glass Island in the Top Bar:** the arrows of Wi-Fi, Bluetooth and the other tiles, and the changes made there, work. Before, they did nothing.
+- **Alt+Tab after Win+D:** the apps stand in the order you last used them. Before, Win+D shuffled the order and the wrong app was chosen.
+- **Dragging an app to the Dock:** apps from the Start menu can be dropped, and the gap that shows the place of the new icon appears over the icons too. Before, only files were accepted, and the gap showed only between icons.
+- **Dragging files out of the Glass Island:** the Dock and the bars keep moving during the drag. Before, they stood still until the drop.
 - **Reset button of a Settings section:** its tooltip shows in full. Before, the first card of the page covered the lower half of it.
 
 ## [1.2.1] - 2026-12-31

@@ -18,7 +18,7 @@ pub(super) fn execute_deferred_modal(modal: DeferredModal) {
             open_battery_settings();
         }
         DeferredModal::OpenNotificationCenter => {
-            open_windows_notification_center();
+            open_notification_panel();
         }
         DeferredModal::EnterEditMode => {
             enter_desktop_edit_mode(None);

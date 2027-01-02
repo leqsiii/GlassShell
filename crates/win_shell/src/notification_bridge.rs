@@ -1000,13 +1000,14 @@ pub enum NotificationOpenOutcome {
 /// 2. Allowlisted Toast XML `launch` URI -> opens safe URI scheme only.
 /// 3. Running source app matching AUMID/process -> restores & focuses existing window.
 /// 4. Closed source app with validated AUMID -> launches via `shell:AppsFolder\<AUMID>`.
-/// 5. Safe fallback -> opens Windows Notification Center.
+/// 5. Safe fallback -> calls `open_panel`.
 pub fn open_notification_target(
     app_name: &str,
     aumid: &str,
     title: &str,
     body: &str,
     launch_arg: Option<&str>,
+    open_panel: fn(),
 ) -> NotificationOpenOutcome {
     if is_snipping_tool_notification(app_name, aumid, title, body) {
         if let Some(dir) = resolve_screenshots_folder() {
@@ -1036,7 +1037,7 @@ pub fn open_notification_target(
         return NotificationOpenOutcome::LaunchedAppsFolder(trimmed_aumid.to_string());
     }
 
-    crate::system_ops::open_windows_notification_center();
+    open_panel();
     NotificationOpenOutcome::OpenedNotificationCenter
 }
 
@@ -1106,6 +1107,8 @@ static GLOBAL_SNAPSHOT: OnceLock<Mutex<Vec<CapturedNotification>>> = OnceLock::n
 static GLOBAL_STATUS: OnceLock<Mutex<NotificationBridgeStatus>> = OnceLock::new();
 static GLOBAL_WAKE: OnceLock<Mutex<Option<std::sync::Weak<(Mutex<WakeState>, Condvar)>>>> =
     OnceLock::new();
+/// The bridge shows notifications right now. Read in the keyboard hook, which must not wait for a lock.
+static BRIDGE_WORKS: AtomicBool = AtomicBool::new(false);
 static GLOBAL_CMD_EVENT: AtomicIsize = AtomicIsize::new(0);
 static TEST_NOTIF_SEQ: AtomicU32 = AtomicU32::new(0x7F00_0001);
 
@@ -1119,6 +1122,21 @@ fn global_snapshot_cell() -> &'static Mutex<Vec<CapturedNotification>> {
 
 fn global_status_cell() -> &'static Mutex<NotificationBridgeStatus> {
     GLOBAL_STATUS.get_or_init(|| Mutex::new(NotificationBridgeStatus::Disabled))
+}
+
+fn set_global_status(status: NotificationBridgeStatus) {
+    BRIDGE_WORKS.store(
+        matches!(status, NotificationBridgeStatus::ActivePortable { .. }),
+        Ordering::Release,
+    );
+    if let Ok(mut g) = global_status_cell().lock() {
+        *g = status;
+    }
+}
+
+/// `false` while the bridge is off, starts, lacks access or has failed.
+pub fn notification_bridge_works() -> bool {
+    BRIDGE_WORKS.load(Ordering::Acquire)
 }
 
 fn signal_event_raw(raw: isize) {
@@ -1636,9 +1654,7 @@ fn update_global_state(list: &[CapturedNotification], status: NotificationBridge
     if let Ok(mut g) = global_snapshot_cell().lock() {
         *g = list.to_vec();
     }
-    if let Ok(mut s) = global_status_cell().lock() {
-        *s = status;
-    }
+    set_global_status(status);
 }
 
 fn clear_global_state(status: NotificationBridgeStatus) {
@@ -1646,9 +1662,7 @@ fn clear_global_state(status: NotificationBridgeStatus) {
         g.clear();
         g.shrink_to_fit();
     }
-    if let Ok(mut s) = global_status_cell().lock() {
-        *s = status;
-    }
+    set_global_status(status);
 }
 
 fn post_notify(alive: &AtomicBool, hwnd_raw: isize, msg: u32) {
@@ -1819,9 +1833,7 @@ fn set_status(shared: &SharedState, status: NotificationBridgeStatus) {
     if let Ok(mut g) = shared.status.lock() {
         *g = status.clone();
     }
-    if let Ok(mut g) = global_status_cell().lock() {
-        *g = status;
-    }
+    set_global_status(status);
 }
 
 /// Decision trace for "why was this toast (not) replaced". Never logs titles or bodies.

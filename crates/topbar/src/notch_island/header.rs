@@ -91,6 +91,7 @@ pub(crate) fn glyph_tip(
             }
         }
         NotchHitAction::LyricsMode => "lyrics.title",
+        NotchHitAction::CycleSource => "media.switch_player",
         _ => return None,
     };
     let (rect, _) = hits.iter().find(|(_, hit)| *hit == act)?;

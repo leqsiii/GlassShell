@@ -111,7 +111,7 @@ impl DockHostState {
         }
     }
 
-    pub(super) fn handle_drag_over_screen(&mut self, screen_x: i32) {
+    pub(super) fn handle_drag_over_screen(&mut self, screen_x: i32, content: DragContent) {
         self.drag_active = true;
         self.edge_revealed = true;
         self.cancel_pending_preview();
@@ -124,9 +124,9 @@ impl DockHostState {
         let x_dip = px_to_dip(screen_x - self.overlay_x_px, self.dpi);
         self.model.set_mouse_position(Some(x_dip));
 
-        // Detect whether cursor is hovering directly over a Dock app icon during OLE drag
+        // An app is pinned next to the icon under it, a file would be opened by that icon.
         let hit_item_idx = self.model.items.iter().enumerate().find_map(|(i, it)| {
-            if it.is_separator() {
+            if content == DragContent::Apps || it.is_separator() {
                 return None;
             }
             let half = (it.layout_size * 0.50).max(18.0);
@@ -147,8 +147,8 @@ impl DockHostState {
             })
             .unwrap_or(false);
 
-        // Only show pin-insertion gap bar when NOT hovering squarely over a running app
-        self.model.drop_hover_x = if hover_is_running_app {
+        // The gap shows where the pin lands, so not when nothing would be pinned.
+        self.model.drop_hover_x = if hover_is_running_app || content == DragContent::Other {
             None
         } else {
             Some(x_dip)
@@ -238,11 +238,7 @@ impl DockHostState {
 
         // If dropped directly onto an existing app icon with document/media/folder files
         // (i.e. not pinning a new .exe/.lnk shortcut), open those files directly in that app!
-        let all_pin_shortcuts = !paths.is_empty()
-            && paths.iter().all(|p| {
-                let lower = p.to_ascii_lowercase();
-                lower.ends_with(".exe") || lower.ends_with(".lnk") || lower.ends_with(".url")
-            });
+        let all_pin_shortcuts = !paths.is_empty() && paths.iter().all(|p| is_app_path(p));
 
         let direct_hit_app = self.model.items.iter().enumerate().find_map(|(i, it)| {
             let half = (it.layout_size * 0.50).max(18.0);

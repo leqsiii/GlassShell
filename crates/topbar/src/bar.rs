@@ -33,8 +33,8 @@ use crate::tray_tooltip::{destroy_tray_tooltip, hide_tray_tooltip, show_tray_too
 use crate::weather_flyout::show_weather_flyout;
 use clicks::{
     current_cursor_screen_pos, double_click_is_on_the_bar, handle_topbar_click_safe,
-    hit_topbar_tray_icon, is_weather_recently_failed, set_topbar_tray_pin_state,
-    trigger_topbar_weather_refresh,
+    hit_topbar_tray_icon, is_weather_recently_failed, run_control_center,
+    set_topbar_tray_pin_state, trigger_topbar_weather_refresh,
 };
 pub use controller::TopBarController;
 use create::{create_extra_bar, new_bar_state};

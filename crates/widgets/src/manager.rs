@@ -41,7 +41,7 @@ use glass_win_shell::{
     detach_desktop_popup_owner, detect_os_lang, discover_desktop_host, enumerate_app_windows,
     enumerate_monitors, fetch_weather_forecast, focus_media_source_window, get_cached_weather,
     is_energy_saver_effective, lyrics_for, monitor_device_name_for_hmonitor, open_battery_settings,
-    open_windows_notification_center, parse_energy_saver_broadcast, pick_image_path,
+    open_notification_panel, parse_energy_saver_broadcast, pick_image_path,
     request_clear_all_bridged_notifications, request_dismiss_bridged_notification,
     restore_and_focus_window, sample_viz_bars, seek_media_session, should_strip_external_hide,
     store_cached_weather, BatteryDetails, DesktopHostInfo, LocalDateTime, LyricsState,

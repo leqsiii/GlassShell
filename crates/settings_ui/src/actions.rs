@@ -724,6 +724,8 @@ impl SettingsState {
             }
             ControlAction::SetAccentColor(rgba) => {
                 self.config.theme.accent_color = rgba;
+                // Otherwise the next wallpaper would throw the choice away.
+                self.config.wallpaper.auto_accent_from_wallpaper = false;
                 self.on_draft_mutated();
             }
             ControlAction::OpenColorEditor => {

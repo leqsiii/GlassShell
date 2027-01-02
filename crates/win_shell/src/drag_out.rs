@@ -25,7 +25,8 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, ILFree, SHCreateShellItemArrayFromIDLists, SHParseDisplayName, DROPFILES,
+    BHID_DataObject, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName,
+    DROPFILES,
 };
 
 const MAX_SHELF_DRAG_FILES: usize = 32;
@@ -118,10 +119,39 @@ pub fn start_native_file_drag(paths: &[String]) -> bool {
     if existing.is_empty() {
         return false;
     }
+    let Some(data_obj) = data_object_for(&existing) else {
+        return false;
+    };
+    let source: IDropSource = NativeDropSource.into();
+    let mut effect = DROPEFFECT(0);
+    // SAFETY: live COM objects and a stack out value; the UI thread is an OLE apartment.
+    let hr = unsafe {
+        DoDragDrop(
+            &data_obj,
+            &source,
+            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+            &mut effect,
+        )
+    };
+    hr == DRAGDROP_S_DROP || hr == S_OK
+}
+
+/// Drags an installed app out of `hwnd` under its own icon: a file or `shell:AppsFolder\<id>`.
+/// Never as a move, which would take the shortcut out of the Start menu folder.
+/// The same caller invariant as [`start_native_file_drag`].
+pub fn start_app_drag(hwnd: HWND, launch_path: &str) -> Result<()> {
+    let data_obj = data_object_for(&[launch_path.to_string()])
+        .ok_or_else(|| windows::core::Error::new(E_FAIL, "the app has no shell item"))?;
+    // SAFETY: a live data object; without a source of ours the shell brings its own.
+    unsafe { SHDoDragDrop(hwnd, &data_obj, None, DROPEFFECT_COPY | DROPEFFECT_LINK) }.map(|_| ())
+}
+
+fn data_object_for(paths: &[String]) -> Option<IDataObject> {
+    // SAFETY: every id list is owned by its guard until the array has copied it.
     unsafe {
-        let mut owned_pidls: Vec<PidlGuard> = Vec::with_capacity(existing.len());
-        let mut raw_pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(existing.len());
-        for p in &existing {
+        let mut owned_pidls: Vec<PidlGuard> = Vec::with_capacity(paths.len());
+        let mut raw_pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(paths.len());
+        for p in paths {
             let wide: Vec<u16> = p.encode_utf16().chain(std::iter::once(0)).collect();
             let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
             let mut sfgao = 0u32;
@@ -134,24 +164,10 @@ pub fn start_native_file_drag(paths: &[String]) -> bool {
             }
         }
         if raw_pidls.is_empty() {
-            return false;
+            return None;
         }
-        let Ok(item_array) = SHCreateShellItemArrayFromIDLists(&raw_pidls) else {
-            return false;
-        };
-        let Ok(data_obj): Result<IDataObject> = item_array.BindToHandler(None, &BHID_DataObject)
-        else {
-            return false;
-        };
-        let source: IDropSource = NativeDropSource.into();
-        let mut effect = DROPEFFECT(0);
-        let hr = DoDragDrop(
-            &data_obj,
-            &source,
-            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-            &mut effect,
-        );
-        hr == DRAGDROP_S_DROP || hr == S_OK
+        let items = SHCreateShellItemArrayFromIDLists(&raw_pidls).ok()?;
+        items.BindToHandler(None, &BHID_DataObject).ok()
     }
 }
 
